@@ -20,6 +20,22 @@ function TfcNetLog(s)
         try { Networking.Broadcast(::TfcNet.player, "TfcLog", false, "client: " + s); } catch (e) {}
 }
 
+// test item: the route bonus water arrow, by name (ids in the save differ from the mission file);
+// fallback: the first loose water arrow
+function TfcTestItem()
+{
+    if ("testItem" in ::TfcNet && Object.Exists(::TfcNet.testItem)) return ::TfcNet.testItem;
+    local o = 0;
+    try { o = Object.Named("TPR_bonus_miss2_B5_3"); } catch (e) { o = 0; }
+    if (!o) {
+        local water = Object.Named("Water");
+        for (local i = 1; i < 12000 && !o; i++)
+            if (Object.Exists(i) && Object.InheritsFrom(i, water) && !Link.AnyExist("Contains", 0, i)) o = i;
+    }
+    ::TfcNet.testItem <- o;
+    return o;
+}
+
 // test helper: what does the marking pass see for one object?
 function TfcDescribe(o)
 {
@@ -34,7 +50,7 @@ function TfcDescribe(o)
 function TfcMarkWorld()
 {
     local n = 0, held = 0;
-    TfcNetLog("net: test item before marking: " + TfcDescribe(1840));
+    TfcNetLog("net: test item before marking: " + TfcDescribe(TfcTestItem()));
     for (local i = 1; i < 12000; i++) {
         if (i == ::TfcNet.player || !Object.Exists(i)) continue;
         if (Object.InheritsFrom(i, "Creature") || Object.InheritsFrom(i, "Avatar") || Object.InheritsFrom(i, "Door")) continue;
@@ -49,7 +65,7 @@ function TfcMarkWorld()
     }
     ::TfcNet.marked = true;
     TfcNetLog("net: marked " + n + " loose world items Hosted; " + held + " contained items left Local Only");
-    TfcNetLog("net: test item after marking: " + TfcDescribe(1840));
+    TfcNetLog("net: test item after marking: " + TfcDescribe(TfcTestItem()));
 }
 
 function TfcItemState(o)
@@ -109,12 +125,12 @@ class ZZCoopNet extends SqRootScript
             }
             foreach (o, st in clone ::TfcNet.watch) if (st == "gone") delete ::TfcNet.watch[o];   // ids get reused
             if (::TfcNet.tick == 10) TfcMarkWorld();   // catch objects created after load (route bonuses?)
-            // test helper: once both players are in, put each next to the test item (water arrow 1840)
-            if (!("teleported" in ::TfcNet) && ::TfcNet.tick >= 5 && Networking.NumPlayers() >= 2 && Object.Exists(1840)) {
+            // test helper: once both players are in, put each next to the test item (route bonus water arrow, by name)
+            if (!("teleported" in ::TfcNet) && ::TfcNet.tick >= 5 && Networking.NumPlayers() >= 2 && TfcTestItem() && Object.Exists(TfcTestItem())) {
                 ::TfcNet.teleported <- true;
-                local ip = Object.Position(1840), side = (Networking.MyPlayerNum() == 1) ? 2.0 : -2.0;
+                local ip = Object.Position(TfcTestItem()), side = (Networking.MyPlayerNum() == 1) ? 2.0 : -2.0;
                 Object.Teleport(self, vector(ip.x + side, ip.y, ip.z + 3.0), vector(0, 0, (side > 0) ? 180 : 0));
-                TfcNetLog("test: teleported next to " + TfcDescribe(1840));
+                TfcNetLog("test: teleported next to " + TfcDescribe(TfcTestItem()));
             }
             SetOneShotTimer("TfcNetWatch", 1.0);
         }
