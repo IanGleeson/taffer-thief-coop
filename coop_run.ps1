@@ -41,6 +41,18 @@ try {
   Start-Sleep -Seconds 2
   "--- client loads"; $env:TG_PID = "$B"; & powershell -NoProfile -File $T load; $env:TG_PID = $null
   Start-Sleep -Seconds 6
+  if ($args -contains 'manual') {
+    # hand over to the user: no input from here; wait until both windows are closed (or wait=N seconds)
+    $limit = if ($wait -gt 0) { $wait } else { 900 }
+    "--- MANUAL: both copies are in the mission. Play, then close both Thief windows (limit $limit s)."
+    $t0 = Get-Date
+    while (((Get-Date) - $t0).TotalSeconds -lt $limit) {
+      if (-not @($A, $B | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue })) { break }
+      Start-Sleep -Seconds 2
+    }
+    "--- manual session ended after $([int]((Get-Date) - $t0).TotalSeconds) s"
+    $wait = 0
+  } else {
   Shot $A 'host1'; Shot $B 'client1'
   "--- host walks forward 2 s"; & powershell -NoProfile -File $M front $A | Out-Null; $env:TG_PID = "$A"; & powershell -NoProfile -File $T hold 11 2000 | Out-Null; $env:TG_PID = $null
   Start-Sleep -Milliseconds 500
@@ -53,6 +65,7 @@ try {
     $alive = @($A, $B | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue }); "--- watch $k (+$($k*10) s): alive $($alive -join ',')"
     Shot $A "hostw$k"; Shot $B "clientw$k"; Shot $B "clientw${k}b"
     if ($alive.Count -lt 2) { break }
+  }
   }
   & powershell -NoProfile -File $M list
   "=== tfcoop host ($A):"; CoopLog $A

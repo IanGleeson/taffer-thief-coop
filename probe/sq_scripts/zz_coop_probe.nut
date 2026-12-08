@@ -67,6 +67,8 @@ function CPSeen(obj, who, m)
 class ZZAvatarPuppet extends SqRootScript
 {
     function OnMessage() { CPSeen(self, "avatar", message()); }
+    // the client's probe sends its log lines here (its own darkscript.log is lost); the host prints them
+    function OnTfcLog() { print("[COOP][remote] " + message().data); }
 
     function OnTfcPos()
     {
@@ -204,7 +206,7 @@ class ZZCoopProbe extends SqRootScript
         // on a spot the guard itself walked through, looking down the route (heading 270 = -y)
         // From tick 22 the client follows guard 252: every second Garrett goes to where the guard was a
         // second ago (open floor by definition) and faces the guard, so the guard stays in view.
-        local follow = ::CP.tick >= 22 && Networking.MyPlayerNum() == 2 && Object.Exists(252);
+        local follow = ("CP_FOLLOW" in getroottable()) && ::CP.tick >= 22 && Networking.MyPlayerNum() == 2 && Object.Exists(252);   // define ::CP_FOLLOW to enable
         if (follow) {
             local gp = Object.Position(252);
             if ("prev252" in ::CP) {
@@ -225,6 +227,53 @@ class ZZCoopProbe extends SqRootScript
             ai += format(" %d %.1f %.1f h%d%s;", o, p.x, p.y, f.z.tointeger(), Networking.IsProxy(o) ? "p" : "");
         }
         shown = ai + "\n" + shown;   // first, so the on-screen length limit never cuts it
+        // play test: watch every door and every loot object; log each change. The client also sends its
+        // lines to the host (OnTfcLog on the avatar), so both sides end up in the host's darkscript.log.
+        local mine = Networking.MyPlayerNum();
+        if (!("watch" in ::CP)) {
+            ::CP.watch <- {};
+            for (local i = 2; i < 6000; i++) {
+                if (!Object.Exists(i) || Object.InheritsFrom(i, "Avatar")) continue;
+                if (Object.InheritsFrom(i, "Door")) ::CP.watch[i] <- "";
+                else if (Object.InheritsFrom(i, "IsLoot")) ::CP.watch[i] <- "";
+            }
+            print("[COOP] watching " + ::CP.watch.len() + " doors and loot objects");
+        }
+        local who = (mine == 1) ? "host" : "client";
+        foreach (o, last in ::CP.watch) {
+            local st;
+            if (!Object.Exists(o)) st = "gone";
+            else if (Object.InheritsFrom(o, "Door")) st = "door state " + Door.GetDoorState(o);
+            else {
+                local lk = Link.GetOne("Contains", 0, o);
+                st = "loot in " + (lk ? sLink(lk).source : 0);
+            }
+            if (st != last) {
+                if (last != "") {
+                    local line = format("%s t%d: %d %s -> %s", who, ::CP.tick, o, last, st);
+                    print("[COOP] " + line);
+                    ::CP.lastChange <- line;
+                    if (mine != 1) try { Networking.Broadcast(self, "TfcLog", false, line); } catch (e) {}
+                }
+                ::CP.watch[o] <- st;
+            }
+        }
+        if ("lastChange" in ::CP) shown = "last change: " + ::CP.lastChange + "\n" + shown;
+        if ("CP_DLTEST" in getroottable()) try {   // scripted actions (run g8); define ::CP_DLTEST to enable
+            if (::CP.tick == 24 && mine == 1) { Door.OpenDoor(1379); print("[COOP] host opens door 1379"); }
+            if (::CP.tick == 30 && mine == 1) { Container.Add(885, me); print("[COOP] host takes loot 885"); }
+            if (::CP.tick == 36 && mine == 2) { Door.OpenDoor(1072); print("[COOP] client opens door 1072"); }
+            if (::CP.tick == 42 && mine == 2) { Container.Add(610, me); print("[COOP] client takes loot 610"); }
+        } catch (e) { print("[COOP] DL action error " + e); }
+        local dl = "DL t" + ::CP.tick + ":";
+        foreach (d in [1379, 1072]) dl += format(" door %d st %d%s;", d, Object.Exists(d) ? Door.GetDoorState(d) : -1, Networking.IsProxy(d) ? "p" : "");
+        foreach (l in [885, 610]) {
+            if (!Object.Exists(l)) { dl += " loot " + l + " gone;"; continue; }
+            local p = Object.Position(l);
+            dl += format(" loot %d held %d at %.1f %.1f %.1f%s;", l, Link.AnyExist("Contains", 0, l) ? 1 : 0, p.x, p.y, p.z, Networking.IsProxy(l) ? "p" : "");
+        }
+        shown = dl + "\n" + shown;
+        print("[COOP] " + dl);
         if (follow) shown = "following guard 252 at " + Object.Position(252);   // keep the view clear
         print("[COOP] t" + ::CP.tick + " " + ai);
         DarkUI.TextMessage(shown, 0, 1200);
