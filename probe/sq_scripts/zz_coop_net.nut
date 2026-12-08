@@ -60,14 +60,16 @@ function TfcMarkWorld()
         local wa = 0;
         try { wa = Property.Get(i, "FrobInfo", "World Action"); wa = (wa == null) ? 0 : wa.tointeger(); } catch (e) { wa = 0; }
         if ((wa & 1) == 0) continue;   // world action Move = can be picked up
-        if (Link.AnyExist("Contains", 0, i)) { held++; continue; }
+        local clk = Link.GetOne("Contains", 0, i), by = clk ? sLink(clk).source : 0;
+        if (by && (by == ::TfcNet.player || Object.InheritsFrom(by, "Avatar"))) { held++; continue; }   // carried by a player
+        if (by) TfcNetLog("net: marking " + i + " " + Object.GetName(Object.Archetype(i)) + " inside " + by + " " + Object.GetName(Object.Archetype(by)));
         if (Object.HasMetaProperty(i, "TFC_NetHosted")) continue;   // marked by an earlier pass
         Object.AddMetaProperty(i, "TFC_NetHosted");
         ::TfcNet.watch[i] <- "";
         n++;
     }
     ::TfcNet.marked = true;
-    TfcNetLog("net: marked " + n + " loose world items Hosted; " + held + " contained items left Local Only");
+    TfcNetLog("net: marked " + n + " loose world items Hosted; " + held + " items carried by players left Local Only");
     TfcNetLog("net: test item after marking: " + TfcDescribe(TfcTestItem()));
 }
 
