@@ -28,9 +28,8 @@ function TfcTestItem()
     local o = 0;
     try { o = Object.Named("TPR_bonus_miss2_B5_3"); } catch (e) { o = 0; }
     if (!o) {
-        local water = Object.Named("Water");
         for (local i = 1; i < 12000 && !o; i++)
-            if (Object.Exists(i) && Object.InheritsFrom(i, water) && !Link.AnyExist("Contains", 0, i)) o = i;
+            if (Object.Exists(i) && Object.InheritsFrom(i, "Water") && !Link.AnyExist("Contains", 0, i)) o = i;
     }
     ::TfcNet.testItem <- o;
     return o;
