@@ -12,11 +12,29 @@
 
 ::TfcNet <- { player = 0, marked = false, remote = {}, watch = {}, tick = 0, shots = 0 };
 
-function TfcNetLog(s) { print("[COOP] " + s); }
+function TfcNetLog(s)
+{
+    print("[COOP] " + s);
+    // the client's own darkscript.log is lost (both copies share it): send its lines to the host
+    if (::TfcNet.player && Networking.IsMultiplayer() && Networking.MyPlayerNum() != 1)
+        try { Networking.Broadcast(::TfcNet.player, "TfcLog", false, "client: " + s); } catch (e) {}
+}
+
+// test helper: what does the marking pass see for one object?
+function TfcDescribe(o)
+{
+    if (!Object.Exists(o)) return o + " does not exist";
+    local wa = "?";
+    try { wa = Property.Get(o, "FrobInfo", "World Action"); } catch (e) {}
+    return o + " " + Object.GetName(Object.Archetype(o)) + " worldAction " + wa + " contained " + Link.AnyExist("Contains", 0, o)
+         + " hostedMeta " + Object.HasMetaProperty(o, "TFC_NetHosted") + " cat " + Property.Get(o, "NetworkCategory")
+         + " at " + Object.Position(o);
+}
 
 function TfcMarkWorld()
 {
     local n = 0, held = 0;
+    TfcNetLog("net: test item before marking: " + TfcDescribe(1840));
     for (local i = 1; i < 12000; i++) {
         if (i == ::TfcNet.player || !Object.Exists(i)) continue;
         if (Object.InheritsFrom(i, "Creature") || Object.InheritsFrom(i, "Avatar") || Object.InheritsFrom(i, "Door")) continue;
@@ -24,12 +42,14 @@ function TfcMarkWorld()
         try { wa = Property.Get(i, "FrobInfo", "World Action"); wa = (wa == null) ? 0 : wa.tointeger(); } catch (e) { wa = 0; }
         if ((wa & 1) == 0) continue;   // world action Move = can be picked up
         if (Link.AnyExist("Contains", 0, i)) { held++; continue; }
+        if (Object.HasMetaProperty(i, "TFC_NetHosted")) continue;   // marked by an earlier pass
         Object.AddMetaProperty(i, "TFC_NetHosted");
         ::TfcNet.watch[i] <- "";
         n++;
     }
     ::TfcNet.marked = true;
     TfcNetLog("net: marked " + n + " loose world items Hosted; " + held + " contained items left Local Only");
+    TfcNetLog("net: test item after marking: " + TfcDescribe(1840));
 }
 
 function TfcItemState(o)
@@ -83,10 +103,18 @@ class ZZCoopNet extends SqRootScript
                         local line = format("%s t%d: item %d %s: %s -> %s", who, ::TfcNet.tick, o,
                                             Object.Exists(o) ? Object.GetName(Object.Archetype(o)) : "?", last, st);
                         TfcNetLog(line);
-                        if (Networking.MyPlayerNum() != 1) try { Networking.Broadcast(self, "TfcLog", false, line); } catch (e) {}
                     }
                     ::TfcNet.watch[o] <- st;
                 }
+            }
+            foreach (o, st in clone ::TfcNet.watch) if (st == "gone") delete ::TfcNet.watch[o];   // ids get reused
+            if (::TfcNet.tick == 10) TfcMarkWorld();   // catch objects created after load (route bonuses?)
+            // test helper: once both players are in, put each next to the test item (water arrow 1840)
+            if (!("teleported" in ::TfcNet) && ::TfcNet.tick >= 5 && Networking.NumPlayers() >= 2 && Object.Exists(1840)) {
+                ::TfcNet.teleported <- true;
+                local ip = Object.Position(1840), side = (Networking.MyPlayerNum() == 1) ? 2.0 : -2.0;
+                Object.Teleport(self, vector(ip.x + side, ip.y, ip.z + 3.0), vector(0, 0, (side > 0) ? 180 : 0));
+                TfcNetLog("test: teleported next to " + TfcDescribe(1840));
             }
             SetOneShotTimer("TfcNetWatch", 1.0);
         }
