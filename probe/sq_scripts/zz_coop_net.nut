@@ -28,8 +28,14 @@ function TfcTestItem()
     local o = 0;
     try { o = Object.Named("TPR_bonus_miss2_B5_3"); } catch (e) { o = 0; }
     if (!o) {
-        for (local i = 1; i < 12000 && !o; i++)
-            if (Object.Exists(i) && Object.InheritsFrom(i, "Water") && !Link.AnyExist("Contains", 0, i)) o = i;
+        // list every water arrow with where it is; pick the first one that isn't in Garrett's inventory
+        for (local i = 1; i < 12000; i++) {
+            if (!Object.Exists(i) || !Object.InheritsFrom(i, "Water")) continue;
+            local lk = Link.GetOne("Contains", 0, i), by = lk ? sLink(lk).source : 0;
+            TfcNetLog("test: water arrow " + i + " at " + Object.Position(i) + " contained by " + by
+                      + (by ? " (" + Object.GetName(Object.Archetype(by)) + " at " + Object.Position(by) + ")" : ""));
+            if (!o && by != ::TfcNet.player) o = i;
+        }
     }
     ::TfcNet.testItem <- o;
     return o;
@@ -127,7 +133,7 @@ class ZZCoopNet extends SqRootScript
             // test helper: once both players are in, put each next to the test item (route bonus water arrow, by name)
             if (!("teleported" in ::TfcNet) && ::TfcNet.tick >= 5 && Networking.NumPlayers() >= 2 && TfcTestItem() && Object.Exists(TfcTestItem())) {
                 ::TfcNet.teleported <- true;
-                local ip = Object.Position(TfcTestItem()), side = (Networking.MyPlayerNum() == 1) ? 2.0 : -2.0;
+                local ti = TfcTestItem(), tl = Link.GetOne("Contains", 0, ti), ip = Object.Position(tl ? sLink(tl).source : ti), side = (Networking.MyPlayerNum() == 1) ? 2.0 : -2.0;
                 Object.Teleport(self, vector(ip.x + side, ip.y, ip.z + 3.0), vector(0, 0, (side > 0) ? 180 : 0));
                 TfcNetLog("test: teleported next to " + TfcDescribe(TfcTestItem()));
             }
