@@ -208,6 +208,14 @@ function TfcApplyLid(d)
         try { Property.Set(o, "StTweqJoints", "AnimS", v); } catch (e) { ok = false; }
     }
     ::TfcNet.lids[o] <- TfcLidState(o);
+    // the open/close sound: the Container script plays it as an env schema with these tags (gen.dll 0x11B70);
+    // reverse bit (2) clear = opening
+    local tags = (v & 2) ? "Event StateChange, OpenState Closing, OldOpenState Open"
+                         : "Event StateChange, OpenState Opening, OldOpenState Closed";
+    local snd = "?";
+    try { snd = Sound.PlayEnvSchema(o, tags, o, 0, eEnvSoundLoc.kEnvSoundOnObj); }
+    catch (e) { try { snd = Sound.PlayEnvSchema(o, tags, o); } catch (e2) { snd = "ERR " + e2; } }
+    TfcNetLog("lid: remote " + o + " sound '" + tags + "' -> " + snd);
     TfcNetLog("lid: remote " + o + " AnimS " + v + " via " + how + (ok ? " applied" : " FAILED") + " (now " + ::TfcNet.lids[o] + ", proxy " + Networking.IsProxy(o) + ")");
 }
 
