@@ -52,14 +52,18 @@ function TfcDescribe(o)
 
 function TfcMarkWorld()
 {
-    local n = 0, held = 0;
+    local n = 0, held = 0, watched = 0;
     TfcNetLog("net: test item before marking: " + TfcDescribe(TfcTestItem()));
     for (local i = 1; i < 12000; i++) {
         if (i == ::TfcNet.player || !Object.Exists(i)) continue;
         if (Object.InheritsFrom(i, "Creature") || Object.InheritsFrom(i, "Avatar") || Object.InheritsFrom(i, "Door")) continue;
         local wa = 0;
         try { wa = Property.Get(i, "FrobInfo", "World Action"); wa = (wa == null) ? 0 : wa.tointeger(); } catch (e) { wa = 0; }
-        if ((wa & 1) == 0) continue;   // world action Move = can be picked up
+        if (wa == 0) continue;
+        if ((wa & 1) == 0) {   // frob does something else (script, delete, tool): watch it, don't mark it
+            if (!Link.AnyExist("Contains", 0, i) && !(i in ::TfcNet.watch)) { ::TfcNet.watch[i] <- ""; watched++; }
+            continue;
+        }   // world action Move = can be picked up
         local clk = Link.GetOne("Contains", 0, i), by = clk ? sLink(clk).source : 0;
         if (by && (by == ::TfcNet.player || Object.InheritsFrom(by, "Avatar"))) { held++; continue; }   // carried by a player
         if (by) TfcNetLog("net: marking " + i + " " + Object.GetName(Object.Archetype(i)) + " inside " + by + " " + Object.GetName(Object.Archetype(by)));
@@ -69,7 +73,7 @@ function TfcMarkWorld()
         n++;
     }
     ::TfcNet.marked = true;
-    TfcNetLog("net: marked " + n + " loose world items Hosted; " + held + " items carried by players left Local Only");
+    TfcNetLog("net: marked " + n + " loose world items Hosted; " + held + " items carried by players left Local Only; " + watched + " other frobbable objects watched");
     TfcNetLog("net: test item after marking: " + TfcDescribe(TfcTestItem()));
 }
 
