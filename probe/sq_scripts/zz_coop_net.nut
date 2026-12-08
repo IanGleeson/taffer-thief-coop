@@ -152,12 +152,15 @@ class ZZCoopNet extends SqRootScript
             }
             foreach (o, st in clone ::TfcNet.watch) if (st == "gone") delete ::TfcNet.watch[o];   // ids get reused
             if (::TfcNet.tick == 10) TfcMarkWorld();   // catch objects created after load (route bonuses?)
-            // test helper: once both players are in, put each next to the test item (route bonus water arrow, by name)
-            if (!("teleported" in ::TfcNet) && ::TfcNet.tick >= 5 && Networking.NumPlayers() >= 2 && TfcTestItem() && Object.Exists(TfcTestItem())) {
+            // test helper (driven crystal test): once both players are in, put them in front of the water
+            // crystal's alcove (Bafford, crystal at 104.5 -150.7 -3.6, alcove opens to the south). The spots
+            // are where arrows were launched earlier (open air), so the player drops to the floor.
+            if (!("teleported" in ::TfcNet) && ::TfcNet.tick >= 8 && Networking.NumPlayers() >= 2) {
                 ::TfcNet.teleported <- true;
-                local ti = TfcTestItem(), tl = Link.GetOne("Contains", 0, ti), ip = Object.Position(tl ? sLink(tl).source : ti), side = (Networking.MyPlayerNum() == 1) ? 2.0 : -2.0;
-                Object.Teleport(self, vector(ip.x + side, ip.y, ip.z + 3.0), vector(0, 0, (side > 0) ? 180 : 0));
-                TfcNetLog("test: teleported next to " + TfcDescribe(TfcTestItem()));
+                local me = Networking.MyPlayerNum();
+                local p = (me == 1) ? vector(106.0, -158.5, -2.2) : vector(104.45, -154.6, -2.2);
+                Object.Teleport(self, p, vector(0, 0, (me == 1) ? 100 : 90));
+                TfcNetLog("test: player " + me + " placed at " + p + "; crystal " + TfcDescribe(TfcTestItem()));
             }
             SetOneShotTimer("TfcNetWatch", 1.0);
         }
