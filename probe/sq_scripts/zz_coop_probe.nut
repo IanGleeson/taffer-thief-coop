@@ -4,6 +4,7 @@
 // object created since the probe started, with archetype, position and model.
 
 ::CP <- { tag = null, started = false, hi = 0, tick = 0 };
+::CP_QUIET <- true;   // play sessions: no probe text on screen except a short line per door/loot change
 
 function CPWrite(s)
 {
@@ -274,6 +275,13 @@ class ZZCoopProbe extends SqRootScript
         }
         shown = dl + "\n" + shown;
         print("[COOP] " + dl);
+        if ("CP_QUIET" in getroottable()) {   // play sessions: only a short line when something changes
+            if ("lastChange" in ::CP && ::CP.lastChange != (("shownChange" in ::CP) ? ::CP.shownChange : "")) {
+                DarkUI.TextMessage(::CP.lastChange, 0, 3000);
+                ::CP.shownChange <- ::CP.lastChange;
+            }
+            return;
+        }
         if (follow) shown = "following guard 252 at " + Object.Position(252);   // keep the view clear
         print("[COOP] t" + ::CP.tick + " " + ai);
         DarkUI.TextMessage(shown, 0, 1200);

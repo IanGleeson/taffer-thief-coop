@@ -10,9 +10,9 @@ TOOLS=/c/Users/Ian_G/tools
 export JAVA_HOME=$(cygpath -w "$(ls -d $TOOLS/jdk-25*)")
 export PATH="$(cygpath -u "$JAVA_HOME")/bin:$PATH"
 HEADLESS=$(cygpath -w $TOOLS/ghidra_12.2_PUBLIC/support/analyzeHeadless.bat)
-PROJ=$(cygpath -w $TOOLS/ghidra_proj)
+PROJ=$(cygpath -w "${GH_PROJ:-$TOOLS/ghidra_proj}")   # set GH_PROJ to use a copy (one headless run per project at a time)
 SCRIPTS=$(cygpath -w "$(cd "$(dirname "$0")" && pwd)")
-mkdir -p $TOOLS/ghidra_proj
+mkdir -p "$(cygpath -u "$PROJ")"
 run() { cmd //c "$HEADLESS" "$PROJ" tfcoop "$@" -scriptPath "$SCRIPTS" 2>&1 | grep -v -E "^\s*$|INFO  (Using|Loading|Searching|Packed|Reading|ClassSearcher)" ; }
 case "$1" in
   import)
