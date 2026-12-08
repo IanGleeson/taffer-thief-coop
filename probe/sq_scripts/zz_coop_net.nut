@@ -10,7 +10,7 @@
 //    player's own shot, Garrett broadcasts archetype/position/facing/velocity, and the other machine's
 //    avatar script fires a local copy with the same flight. Each copy then sticks or breaks on its own.
 
-::TfcNet <- { hostScripts = ["StdLever", "StdButton", "Container", "gong"], player = 0, marked = false, remote = {}, watch = {}, tick = 0, shots = 0 };
+::TfcNet <- { hostScripts = ["StdLever", "StdButton", "gong"], player = 0, marked = false, remote = {}, watch = {}, tick = 0, shots = 0 };
 
 function TfcNetLog(s)
 {
@@ -77,7 +77,7 @@ function TfcPlaceTest(plr, kind)
 {
     local dev = 0, info = "";
     for (local i = 1; i < 12000 && !dev; i++) {
-        if (!Object.Exists(i) || !Object.HasMetaProperty(i, "TFC_NetHosted")) continue;
+        if (!Object.Exists(i) || !(Object.HasMetaProperty(i, "TFC_NetHosted") || Object.HasMetaProperty(i, "TFC_NetHostedLocalFrob"))) continue;
         if (kind == "lever" && TfcHasScript(i, ["StdLever", "StdButton"])) {
             try { foreach (l in Link.GetAll("ControlDevice", i)) if (Object.InheritsFrom(sLink(l).dest, "Door")) { dev = i; break; } } catch (e) {}
             if (dev) info = "controls" + TfcTargets(dev);
@@ -108,6 +108,15 @@ function TfcMarkWorld()
             Object.AddMetaProperty(i, "TFC_NetHostedLocalFrob");
             ::TfcNet.watch[i] <- "";
             TfcNetLog("net: marking scripted pickup " + i + " " + Object.GetName(Object.Archetype(i)) + " (hosted, local frob)");
+            n++;
+            continue;
+        }
+        if ((wa & 1) == 0 && !Link.AnyExist("Contains", 0, i) && !Object.HasMetaProperty(i, "TFC_NetHostedLocalFrob") && TfcHasScript(i, ["Container"])) {
+            // footlocker: the frob runs on the opener's machine, so the contents go into that player's own
+            // inventory (inventory changes then sync); a host-run frob gave them to the avatar instead (test d5)
+            Object.AddMetaProperty(i, "TFC_NetHostedLocalFrob");
+            ::TfcNet.watch[i] <- "";
+            TfcNetLog("net: marking container " + i + " " + Object.GetName(Object.Archetype(i)) + " (hosted, local frob)");
             n++;
             continue;
         }
