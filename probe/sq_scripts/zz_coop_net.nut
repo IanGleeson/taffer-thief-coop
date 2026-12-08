@@ -155,7 +155,7 @@ class ZZCoopNet extends SqRootScript
             // test helper (driven crystal test): once both players are in, put them in front of the water
             // crystal's alcove (Bafford, crystal at 104.5 -150.7 -3.6, alcove opens to the south). The spots
             // are where arrows were launched earlier (open air), so the player drops to the floor.
-            if (!("teleported" in ::TfcNet) && ::TfcNet.tick >= 8 && Networking.NumPlayers() >= 2) {
+            if (("TFC_TP" in getroottable()) && !("teleported" in ::TfcNet) && ::TfcNet.tick >= 8 && Networking.NumPlayers() >= 2) {   // define ::TFC_TP to enable
                 ::TfcNet.teleported <- true;
                 local me = Networking.MyPlayerNum();
                 local p = (me == 1) ? vector(106.0, -158.5, -2.2) : vector(104.45, -154.6, -2.2);
