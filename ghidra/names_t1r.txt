@@ -1,0 +1,84 @@
+# Known functions and globals in Thief1Remastered.exe 1.1.7314 (RVA kind name [comment])
+# Applied by ApplyNames.java. Keep in step with README.md / dxgi_proxy.c.
+# --- net / netman
+4AEB90 f Netman_StartSynch Thief never calls it; the proxy does once per mission
+4AE9A0 f Netman_DoSynch sends avatar archetype, GhostAddLocal(player)
+4AAB10 f Netman_FlushPlayerQueue (net, queueNode, guaranteed)
+4ABE9C d Netman_LoopFrameBranch proxy detour site (cmp [synching],0)
+4AC6D0 f Netman_IsNetworkGame netActive && synchDone
+4AC720 f Netman_MyPlayerNum returns [net+0x200], 1 if no net game
+4B3EC0 f Net_PauseCheck pause until all players in game mode
+4B4070 f Net_GameModeHandler ignores msgs while [F722A28]==0
+4A8F50 f Net_CreatePlayerAvatar
+4495E0 f DarkNetServices_AvatarArchetype net_avatar or "Default Avatar N"
+1624F0 f DPlay_InitializeConnection net_media -> lan/playfab
+161F64 d DPlay_ResetMaxPlayers writes 0 to session+0x54
+169213 d DPlay_MaxPlayerCheck kick "Maximum players reached"
+F722954 d g_netSynching
+F72295C d g_netActive
+F722968 d g_netSynchDone
+F722970 d g_netman
+F722A18 d g_remoteInGame
+F722A1C d g_localInGame
+F722A28 d g_gameModeOk
+F722A2C d g_netPauseFeature
+14AA870 d g_dplaySession slots 0x40 bytes, count +0xC, max players byte +0x54
+# --- ghosts
+18FDD0 f GhostLoop loop msg 0x400 = send local ghosts (Thief never sends 0x400), 0x80 = process remote
+18EE60 f GhostAddLocal (int obj, float rate, int flags)
+18EFA0 f GhostAddRemote (int obj, float rate, int flags) zero-filled state
+195670 f GhostSendLocal per local ghost
+194520 f GhostSendKexDelta KexPos/Rot/Vel only on change
+194270 f GhostSendClassic
+193F10 f GhostProcessRemote may send GhostKexQuery
+191FD0 f GhostRecvHeartbeat common receive; auto GhostAddRemote
+190A30 f GhostInitMsgs creates the heartbeat cNetMsg objects
+1903C0 f GhostMsg_FullHB
+1903D0 f GhostMsg_NormHB
+1903F0 f GhostMsg_MiniHB
+1904C0 f GhostMsg_ObjHB
+190570 f GhostMsg_RotHB
+190610 f GhostMsg_AIHB
+1906B0 f GhostMsg_KexRotHB
+190760 f GhostMsg_KexPosHB
+190810 f GhostMsg_KexVelHB
+1908B0 f GhostMsg_KexFcsObj
+1909A0 f GhostMsg_KexQuery
+19C61B0 d g_ghostLocalHash
+19C61D0 d g_ghostRemoteHash
+19DAF50 d g_simTimeMs
+19DAF54 d g_ghostFrame
+F71EA48 d g_msgGhostKexVel
+F71EA50 d g_msgGhostKexRot
+F71EA58 d g_msgGhostKexQuery
+F71EA60 d g_msgGhostKexFcsObj
+F71EA68 d g_msgGhostAIHB
+F71EA70 d g_msgGhostObjHB
+F71EA78 d g_msgGhostKexPos
+F71EA80 d g_msgGhostRotHB
+F71EA88 d g_msgGhostNormHB
+F71EA90 d g_msgGhostFullHB
+F71EA98 d g_msgGhostMiniHB
+F71EAA0 d g_msgGhostTerseHB
+# --- objects / AI
+509C60 f ObjNet_GhostOnOwnerChangeA
+509CE0 f ObjNet_GhostOnOwnerChangeB
+50A920 f ObjNet_GhostAllPhysObjs skips AIs
+19E5880 d g_objNet vtable +0x38 IsProxy(obj), +0x40 HostedHere(obj)
+1578C98 d g_aiManager +0x58 IAI* array, +0x60 count, IAI+0xC obj
+3E7550 f AIManager_CreateAI registers AI ghosts if IsNetworkGame
+3E6F60 f AIManager_IsAI
+3E80C0 f AIManager_OnLoopMsg
+3E9690 f AIManager_Frame
+3D3CB0 f AIConvMgr_Start proxy v4 blocks this on clients
+3D3EF0 f AIConvMgr_Frame
+3D47B0 f AIConversation_ctor
+3D4990 f AIConversation_AddActor actor+8 = conversation component (null for net proxies)
+3D4FC0 f AIConversation_End crash site 0x3D4FE8 when a component is null
+3D5100 f AIConversation_Step4
+3D5190 f AIConversation_Step3
+# --- app / loop
+9580E0 f AppCore_Main
+99ACC0 f Loop_DispatchFrame sends 0x10, 0x40, mode msg, 0x200 to loop clients
+15F4E0 f Kex_GameThreadStart
+40210 f HashSet_Lookup
