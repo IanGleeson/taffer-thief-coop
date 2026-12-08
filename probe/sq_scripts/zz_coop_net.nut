@@ -80,7 +80,7 @@ function TfcLeverTest(plr)
         try { foreach (l in Link.GetAll("ControlDevice", i)) if (Object.InheritsFrom(sLink(l).dest, "Door")) { dev = i; break; } } catch (e) {}
     }
     if (!dev) { TfcNetLog("test: no lever/button controls a door"); return; }
-    local at = Object.ObjectToWorld(plr, vector(2.5, 0, 1.6));   // 2.5 ft ahead, about eye height
+    local at = Object.ObjectToWorld(plr, vector(2.0, 0, 2.3));   // 2 ft ahead, eye height (1.6 was below the view centre)
     Object.Teleport(dev, at, vector(0, 0, Object.Facing(plr).z + 180));
     ::TfcNet.leverDev <- dev;
     TfcNetLog("test: lever test device " + dev + " " + Object.GetName(Object.Archetype(dev)) + " moved to " + at + "; controls" + TfcTargets(dev));
