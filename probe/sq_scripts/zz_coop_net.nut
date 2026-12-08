@@ -10,7 +10,7 @@
 //    player's own shot, Garrett broadcasts archetype/position/facing/velocity, and the other machine's
 //    avatar script fires a local copy with the same flight. Each copy then sticks or breaks on its own.
 
-::TfcNet <- { hostScripts = ["StdLever", "StdButton", "gong"], player = 0, marked = false, remote = {}, watch = {}, tick = 0, shots = 0 };
+::TfcNet <- { lids = {}, hostScripts = ["StdLever", "StdButton", "gong"], player = 0, marked = false, remote = {}, watch = {}, tick = 0, shots = 0 };
 
 function TfcNetLog(s)
 {
@@ -116,6 +116,7 @@ function TfcMarkWorld()
             // inventory (inventory changes then sync); a host-run frob gave them to the avatar instead (test d5)
             Object.AddMetaProperty(i, "TFC_NetHostedLocalFrob");
             ::TfcNet.watch[i] <- "";
+            ::TfcNet.lids[i] <- TfcLidState(i);
             TfcNetLog("net: marking container " + i + " " + Object.GetName(Object.Archetype(i)) + " (hosted, local frob)");
             n++;
             continue;
@@ -161,6 +162,48 @@ function TfcItemState(o)
     return an + " " + where + " (cat " + Property.Get(o, "NetworkCategory") + " proxy " + Networking.IsProxy(o) + " hostedHere " + Networking.HostedHere(o) + ")";
 }
 
+// Footlocker lids: the Container script only animates the lid (StTweqJoints) and plays sounds; the engine
+// moves the contents. Each copy polls the lids; when one starts moving (On bit set, or the direction bit
+// flips while on) the new AnimS value is sent and the other copy sets the same value, so its engine plays the
+// same movement. Ends of movements are never sent (each copy finishes on its own).
+function TfcLidState(o)
+{
+    local v = 0;
+    try { v = Property.Get(o, "StTweqJoints", "AnimS"); v = (v == null) ? 0 : v.tointeger(); } catch (e) { v = 0; }
+    return v;
+}
+
+function TfcPollLids()
+{
+    foreach (o, last in ::TfcNet.lids) {
+        if (!Object.Exists(o)) continue;
+        local v = TfcLidState(o);
+        if (v == last) continue;
+        ::TfcNet.lids[o] <- v;
+        local started = (v & 1) && (!(last & 1) || ((v & 2) != (last & 2)));
+        if (started && !(("lidApplied" in ::TfcNet) && (o in ::TfcNet.lidApplied) && ::TfcNet.lidApplied[o] == v)) {
+            local ok = 0;
+            try { ok = Networking.Broadcast(::TfcNet.player, "TfcLid", false, o + " " + v); } catch (e) {}
+            TfcNetLog("lid: " + o + " started moving (AnimS " + last + " -> " + v + "), sent " + ok);
+        }
+    }
+}
+
+// called on the receiving machine by the avatar's script (ZZAvatarPuppet.OnTfcLid)
+function TfcApplyLid(d)
+{
+    local p = split(d.tostring(), " ");
+    if (p.len() < 2) return;
+    local o = p[0].tointeger(), v = p[1].tointeger();
+    if (!Object.Exists(o)) return;
+    if (!("lidApplied" in ::TfcNet)) ::TfcNet.lidApplied <- {};
+    ::TfcNet.lidApplied[o] <- v;
+    local ok = true;
+    try { Property.Set(o, "StTweqJoints", "AnimS", v); } catch (e) { ok = false; }
+    ::TfcNet.lids[o] <- TfcLidState(o);
+    TfcNetLog("lid: remote " + o + " AnimS " + v + (ok ? " applied" : " FAILED") + " (now " + ::TfcNet.lids[o] + ", proxy " + Networking.IsProxy(o) + ")");
+}
+
 // called on the receiving machine by the avatar's script (ZZAvatarPuppet.OnTfcShot)
 function TfcSpawnShot(d)
 {
@@ -194,6 +237,10 @@ class ZZCoopNet extends SqRootScript
         if (n == "TfcNetStart") {
             if (!::TfcNet.marked) TfcMarkWorld();
             SetOneShotTimer("TfcNetWatch", 1.0);
+            SetOneShotTimer("TfcLidPoll", 0.25);
+        } else if (n == "TfcLidPoll") {
+            try { TfcPollLids(); } catch (e) { TfcNetLog("lid poll error " + e); }
+            SetOneShotTimer("TfcLidPoll", 0.25);
         } else if (n == "TfcNetWatch") {
             ::TfcNet.tick++;
             local who = (Networking.MyPlayerNum() == 1) ? "host" : "client";
