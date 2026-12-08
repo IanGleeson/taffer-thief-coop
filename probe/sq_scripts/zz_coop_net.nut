@@ -1,0 +1,138 @@
+// Co-op network layer, script side (test only; copied into res\ by coop_run.ps1 and removed afterwards).
+//
+// 1. World items. At load both copies give every loose item that a player can pick up (FrobInfo World
+//    Action has Move) the TFC_NetHosted metaproperty (NetworkCategory = Hosted), so pickups go through
+//    the host and the other copy disappears. Contained items (inventories, chests) are left alone: at
+//    synch the client claims every proxy in its own inventory, and with a shared save those would be
+//    the host's items. The proxy DLL waits 1.5 s after load before starting the synch so this runs first.
+// 2. Pickup log. Every marked item's state is logged when it changes (client lines go to the host's log).
+// 3. Shots. The bow sends nothing over the network, so ZZShotWatch (on every projectile) notices the
+//    player's own shot, Garrett broadcasts archetype/position/facing/velocity, and the other machine's
+//    avatar script fires a local copy with the same flight. Each copy then sticks or breaks on its own.
+
+::TfcNet <- { player = 0, marked = false, remote = {}, watch = {}, tick = 0, shots = 0 };
+
+function TfcNetLog(s) { print("[COOP] " + s); }
+
+function TfcMarkWorld()
+{
+    local n = 0, held = 0;
+    for (local i = 1; i < 12000; i++) {
+        if (i == ::TfcNet.player || !Object.Exists(i)) continue;
+        if (Object.InheritsFrom(i, "Creature") || Object.InheritsFrom(i, "Avatar") || Object.InheritsFrom(i, "Door")) continue;
+        local wa = 0;
+        try { wa = Property.Get(i, "FrobInfo", "World Action"); wa = (wa == null) ? 0 : wa.tointeger(); } catch (e) { wa = 0; }
+        if ((wa & 1) == 0) continue;   // world action Move = can be picked up
+        if (Link.AnyExist("Contains", 0, i)) { held++; continue; }
+        Object.AddMetaProperty(i, "TFC_NetHosted");
+        ::TfcNet.watch[i] <- "";
+        n++;
+    }
+    ::TfcNet.marked = true;
+    TfcNetLog("net: marked " + n + " loose world items Hosted; " + held + " contained items left Local Only");
+}
+
+function TfcItemState(o)
+{
+    if (!Object.Exists(o)) return "gone";
+    local lk = Link.GetOne("Contains", 0, o);
+    local where = lk ? ("held by " + sLink(lk).source) : "in world";
+    return where + " (cat " + Property.Get(o, "NetworkCategory") + " proxy " + Networking.IsProxy(o) + " hostedHere " + Networking.HostedHere(o) + ")";
+}
+
+// called on the receiving machine by the avatar's script (ZZAvatarPuppet.OnTfcShot)
+function TfcSpawnShot(d)
+{
+    local p = split(d.tostring(), " ");
+    if (p.len() < 10) return;
+    local arch = p[0].tointeger();
+    local pos = vector(p[1].tofloat(), p[2].tofloat(), p[3].tofloat());
+    local fac = vector(p[4].tofloat(), p[5].tofloat(), p[6].tofloat());
+    local vel = vector(p[7].tofloat(), p[8].tofloat(), p[9].tofloat());
+    local o = Object.BeginCreate(arch);
+    if (!o) { TfcNetLog("shot: could not create " + arch); return; }
+    ::TfcNet.remote[o] <- true;   // our own shot watcher must not send it back
+    Object.Teleport(o, pos, fac);
+    Object.EndCreate(o);
+    local ok = true;
+    try { Physics.SetVelocity(o, vel); } catch (e) { ok = false; }
+    TfcNetLog("shot: remote " + Object.GetName(arch) + " fired as obj " + o + (ok ? "" : " (no velocity: no physics model?)"));
+}
+
+class ZZCoopNet extends SqRootScript
+{
+    function OnBeginScript()
+    {
+        ::TfcNet.player = self;
+        if (Networking.IsMultiplayer()) SetOneShotTimer("TfcNetStart", 0.05);
+    }
+
+    function OnTimer()
+    {
+        local n = message().name;
+        if (n == "TfcNetStart") {
+            if (!::TfcNet.marked) TfcMarkWorld();
+            SetOneShotTimer("TfcNetWatch", 1.0);
+        } else if (n == "TfcNetWatch") {
+            ::TfcNet.tick++;
+            local who = (Networking.MyPlayerNum() == 1) ? "host" : "client";
+            foreach (o, last in ::TfcNet.watch) {
+                local st = TfcItemState(o);
+                if (st != last) {
+                    if (last != "") {
+                        local line = format("%s t%d: item %d %s: %s -> %s", who, ::TfcNet.tick, o,
+                                            Object.Exists(o) ? Object.GetName(Object.Archetype(o)) : "?", last, st);
+                        TfcNetLog(line);
+                        if (Networking.MyPlayerNum() != 1) try { Networking.Broadcast(self, "TfcLog", false, line); } catch (e) {}
+                    }
+                    ::TfcNet.watch[o] <- st;
+                }
+            }
+            SetOneShotTimer("TfcNetWatch", 1.0);
+        }
+    }
+
+    // from ZZShotWatch on one of our own arrows
+    function OnTfcShotOut()
+    {
+        ::TfcNet.shots++;
+        local ok = 0;
+        try { ok = Networking.Broadcast(self, "TfcShot", false, message().data); } catch (e) {}
+        TfcNetLog("shot: sent " + message().data + " (broadcast " + ok + ")");
+    }
+}
+
+class ZZShotWatch extends SqRootScript
+{
+    function OnBeginScript()
+    {
+        if (!Networking.IsMultiplayer()) return;
+        try { Physics.SubscribeMsg(self, ePhysScriptMsgType.kMadePhysMsg); } catch (e) {}
+        SetOneShotTimer("TfcShotPoll", 0.05, 0);
+    }
+
+    function OnPhysMadePhysical() { if (!IsDataSet("tfcShotDone")) SetOneShotTimer("TfcShotPoll", 0.02, 0); }
+
+    function OnTimer()
+    {
+        if (message().name != "TfcShotPoll") return;
+        if ((self in ::TfcNet.remote) || IsDataSet("tfcShotDone")) return;
+        local n = message().data;
+        if (n == null) n = 0;
+        if (n > 400) return;   // about 20 s without flying: not a shot
+        if (!Link.AnyExist("Contains", 0, self) && !Object.HasMetaProperty(self, "TFC_NetHosted")) {
+            local v = vector();
+            try { Physics.GetVelocity(self, v); } catch (e) {}
+            if (v.Length() > 8.0) {
+                SetData("tfcShotDone", true);
+                local plr = ::TfcNet.player;
+                if (!plr || (Object.Position(self) - Object.Position(plr)).Length() > 12.0) return;   // not our shot
+                local p = Object.Position(self), f = Object.Facing(self);
+                SendMessage(plr, "TfcShotOut", format("%d %.3f %.3f %.3f %.2f %.2f %.2f %.3f %.3f %.3f",
+                    Object.Archetype(self), p.x, p.y, p.z, f.x, f.y, f.z, v.x, v.y, v.z));
+                return;
+            }
+        }
+        SetOneShotTimer("TfcShotPoll", 0.05, n + 1);
+    }
+}

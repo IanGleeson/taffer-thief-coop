@@ -1,0 +1,34 @@
+DML1
+
+// Co-op network layer, data side (test only; copied into res\ by coop_run.ps1 and removed afterwards).
+#script "Squirrel"
+
+// Hosted network category for loose world items. Added per object by ZZCoopNet at load (never by
+// archetype: anything a player already carries must stay Local Only, see analysis/pickup.md).
+CreateArch "MetaProperty" "TFC_NetHosted"
+{
+	+ObjProp "NetworkCategory" = Hosted
+}
+
+// Garrett: ZZCoopNet marks the world items, relays shots and logs pickups.
+CreateArch "MetaProperty" "ZZ_CoopNetMP"
+{
+	+ObjProp "Scripts"
+	{
+		"Script 0" "ZZCoopNet"
+		"Don't Inherit" FALSE
+	}
+}
++MetaProp "Garrett" "ZZ_CoopNetMP"
+
+// Every projectile: ZZShotWatch reports the player's own shots so the other machine fires a copy.
+// "Don't Inherit" FALSE keeps the archetype's own scripts (CollisionStick, DeployRope, ...).
+CreateArch "MetaProperty" "TFC_ShotWatch"
+{
+	+ObjProp "Scripts"
+	{
+		"Script 0" "ZZShotWatch"
+		"Don't Inherit" FALSE
+	}
+}
++MetaProp "Projectile" "TFC_ShotWatch"

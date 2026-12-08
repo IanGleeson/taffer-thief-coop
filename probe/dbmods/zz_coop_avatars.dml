@@ -12,7 +12,8 @@ DML1
 
 // Ownership test: what do doors, loot and AI look like on each copy once they are "Hosted"?
 +ObjProp "Door" "NetworkCategory" = Hosted
-+ObjProp "IsLoot" "NetworkCategory" = Hosted
+// IsLoot is no longer Hosted by archetype: zz_coop_net.nut marks loose world items (loot included) per object,
+// so items a player already carries at load stay Local Only (see analysis/pickup.md).
 // Creature (AI) as Hosted makes guards proxies on the client. That crashed in AI conversations (RVA 0x3D4FE8);
 // proxy v4 stops clients from starting conversations.
 +ObjProp "Creature" "NetworkCategory" = Hosted

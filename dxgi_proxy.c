@@ -15,6 +15,7 @@
 //    so a different exe build is left alone;
 //  - logs to Saved Games\Nightdive Studios\Thief Remastered\tfcoop_<pid>.log.
 //
+// v7 patches the frob pickup gate (41FEB3) and waits 1.5 s after load before the synch.
 // v6 sends loop message 0x400 from the main loop like System Shock 2 (see LoopExtra).
 // v3 adds a detour (see TfcHook below and tfc_stub.asm) that calls the game's own netman StartSynch
 // once per mission load on the game thread, because Thief never calls it, and logs the synch state.
@@ -105,6 +106,7 @@ extern unsigned long long g_jmpZero, g_jmpNonZero;
 
 static unsigned char *g_img;
 static volatile int g_armed = 1, g_nudged = 0;
+static ULONGLONG g_playerSince;   // when the player object appeared (v7 delays StartSynch by 1.5 s)
 static volatile unsigned long g_hookCalls, g_flushes;
 #define RVA_FN_FLUSHPLAYER 0x4AAB10u  // void Flush(netman, playerQueueNode, guaranteed)
 
@@ -166,8 +168,10 @@ void TfcHook(void *netFromRdi)
     if (g_hookCalls == 1) Log("hook: first call on the game thread (rdi %p, netman %p)", netFromRdi, net);
     if (!playerObj) {
         if (!g_armed) Log("hook: no player object -> re-armed for the next mission");
-        g_armed = 1; g_nudged = 0; g_aiGhosted = 0;
-    } else if (net && g_armed && !synching && !done) {
+        g_armed = 1; g_nudged = 0; g_aiGhosted = 0; g_playerSince = 0;
+    } else if (!g_playerSince) {
+        g_playerSince = GetTickCount64();   // v7: give mission scripts 1.5 s (net marking) before the synch
+    } else if (net && g_armed && !synching && !done && GetTickCount64() - g_playerSince >= 1500) {
         g_armed = 0;
         Log("hook: calling StartSynch(netman %p)", net);
         ((void (*)(void *))(img + RVA_FN_STARTSYNCH))(net);
@@ -346,6 +350,31 @@ static int InstallHook(unsigned char *img)
     return 1;
 }
 
+// --- frob pickup gate (v7) ---------------------------------------------------------------------------
+// 41FE20 (world-frob "Move" callback) only lets a player take an object in a network game if it is
+// HostedHere. Thief data marks nothing as Hosted, so loose arrows etc. ("Local Only") could be taken by
+// nobody. Patch: ask IsProxy instead (vtable +0x38) and allow when it is NOT a proxy, i.e. the gate
+// becomes !IsNetworkGame || !IsProxy(obj). See analysis/pickup.md.
+#define RVA_PICKUP_GATE   0x41FEB3u
+static const unsigned char PICKUP_OLD[15] = { 0x48, 0x8B, 0x03, 0x8B, 0xD5, 0x48, 0x8B, 0xCB, 0xFF, 0x50, 0x40, 0x85, 0xC0, 0x75, 0x24 };
+static const unsigned char PICKUP_NEW[15] = { 0x48, 0x8B, 0x03, 0x8B, 0xD5, 0x48, 0x8B, 0xCB, 0xFF, 0x50, 0x38, 0x85, 0xC0, 0x74, 0x24 };
+
+static int PatchVerified(unsigned char *at, const unsigned char *expect, const unsigned char *repl, size_t n, const char *what)
+{
+    if (memcmp(at, expect, n) != 0) { Log("%s: original bytes differ - not patching", what); return 0; }
+    HANDLE hs[1024];
+    int cnt = SuspendOthers(hs, 1024, at, at + n);
+    if (cnt < 0) { Log("%s: could not pause the game threads - not patching", what); return 0; }
+    DWORD old;
+    VirtualProtect(at, n, PAGE_EXECUTE_READWRITE, &old);
+    memcpy(at, repl, n);
+    VirtualProtect(at, n, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), at, n);
+    for (int i = 0; i < cnt; i++) { ResumeThread(hs[i]); CloseHandle(hs[i]); }
+    Log("%s: patched at %p", what, at);
+    return 1;
+}
+
 static int InstallLoopHook(unsigned char *img)
 {
     unsigned char *at = img + RVA_LOOP_SITE;
@@ -450,6 +479,8 @@ static DWORD WINAPI Worker(LPVOID unused)
     InstallConvHook(img);
     if (FlagFile("tfcoop_noloop400.txt")) Log("loop: 0x400 sender disabled by flag file (old hand-copied path)");
     else g_loop400 = InstallLoopHook(img);
+    if (FlagFile("tfcoop_nopickupgate.txt")) Log("pickup gate patch disabled by flag file");
+    else PatchVerified(img + RVA_PICKUP_GATE, PICKUP_OLD, PICKUP_NEW, sizeof PICKUP_OLD, "pickup gate");
 
     volatile unsigned char *limit = img + RVA_LIMIT_BYTE;
     unsigned long writes = 0, tick = 0;

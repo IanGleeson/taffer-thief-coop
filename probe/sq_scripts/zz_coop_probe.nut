@@ -70,6 +70,8 @@ class ZZAvatarPuppet extends SqRootScript
     function OnMessage() { CPSeen(self, "avatar", message()); }
     // the client's probe sends its log lines here (its own darkscript.log is lost); the host prints them
     function OnTfcLog() { print("[COOP][remote] " + message().data); }
+    // the other player fired an arrow: fire a local copy with the same flight (zz_coop_net.nut)
+    function OnTfcShot() { try { ::TfcSpawnShot(message().data); } catch (e) { print("[COOP] shot spawn error " + e); } }
 
     function OnTfcPos()
     {
