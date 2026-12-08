@@ -53,6 +53,39 @@ function TfcDescribe(o)
          + " at " + Object.Position(o);
 }
 
+function TfcHasScript(o, names)
+{
+    for (local k = 0; k < 4; k++) {
+        local v = null;
+        try { v = Property.Get(o, "Scripts", "Script " + k); } catch (e) {}
+        if (v != null) foreach (n in names) if (v == n) return true;
+    }
+    return false;
+}
+
+function TfcTargets(o)
+{
+    local t = "";
+    try { foreach (l in Link.GetAll("ControlDevice", o)) { local d = sLink(l).dest; t += " " + d + " " + Object.GetName(Object.Archetype(d)); } } catch (e) { t += " ?" + e; }
+    return t;
+}
+
+// driven lever test (coop_run test=lever): pick a device that controls a door and move it in front of
+// the player's view at the start spot, on both copies; the harness then frobs it with the client.
+function TfcLeverTest(plr)
+{
+    local dev = 0;
+    for (local i = 1; i < 12000 && !dev; i++) {
+        if (!Object.Exists(i) || !Object.HasMetaProperty(i, "TFC_NetHosted") || !TfcHasScript(i, ["StdLever", "StdButton"])) continue;
+        try { foreach (l in Link.GetAll("ControlDevice", i)) if (Object.InheritsFrom(sLink(l).dest, "Door")) { dev = i; break; } } catch (e) {}
+    }
+    if (!dev) { TfcNetLog("test: no lever/button controls a door"); return; }
+    local at = Object.ObjectToWorld(plr, vector(2.5, 0, 1.6));   // 2.5 ft ahead, about eye height
+    Object.Teleport(dev, at, vector(0, 0, Object.Facing(plr).z + 180));
+    ::TfcNet.leverDev <- dev;
+    TfcNetLog("test: lever test device " + dev + " " + Object.GetName(Object.Archetype(dev)) + " moved to " + at + "; controls" + TfcTargets(dev));
+}
+
 function TfcMarkWorld()
 {
     local n = 0, held = 0, watched = 0;
@@ -68,6 +101,15 @@ function TfcMarkWorld()
             Object.AddMetaProperty(i, "TFC_NetHostedLocalFrob");
             ::TfcNet.watch[i] <- "";
             TfcNetLog("net: marking scripted pickup " + i + " " + Object.GetName(Object.Archetype(i)) + " (hosted, local frob)");
+            n++;
+            continue;
+        }
+        if ((wa & 1) == 0 && !Link.AnyExist("Contains", 0, i) && !Object.HasMetaProperty(i, "TFC_NetHosted") && TfcHasScript(i, ["StdLever", "StdButton"])) {
+            // lever / button: hosted; a client's frob goes to the host (FrobReq), which runs the script and
+            // whatever it triggers (doors already sync from the host)
+            Object.AddMetaProperty(i, "TFC_NetHosted");
+            ::TfcNet.watch[i] <- "";
+            TfcNetLog("net: marking device " + i + " " + Object.GetName(Object.Archetype(i)) + " controls" + TfcTargets(i));
             n++;
             continue;
         }
@@ -161,6 +203,10 @@ class ZZCoopNet extends SqRootScript
                 local p = (me == 1) ? vector(106.0, -158.5, -2.2) : vector(104.45, -154.6, -2.2);
                 Object.Teleport(self, p, vector(0, 0, (me == 1) ? 100 : 90));
                 TfcNetLog("test: player " + me + " placed at " + p + "; crystal " + TfcDescribe(TfcTestItem()));
+            }
+            if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "lever" && !("leverDone" in ::TfcNet) && ::TfcNet.tick >= 8 && Networking.NumPlayers() >= 2) {
+                ::TfcNet.leverDone <- true;
+                TfcLeverTest(self);
             }
             SetOneShotTimer("TfcNetWatch", 1.0);
         }

@@ -1,5 +1,5 @@
 # One co-op test run on this PC: host via Steam, client from the exe, both join, both load the Quick Save.
-# usage: coop_run.ps1 <tag> [nopause] [probe] [aighost] [wait=N]   (probe: temporarily install the probe\ scripts into res\)
+# usage: coop_run.ps1 <tag> [nopause] [probe] [aighost] [manual] [test=<name>] [wait=N]   (probe: temporarily install the probe\ scripts into res\)
 # Installs dxgi.dll + steam_appid.txt only for the run and removes them (and the nopause flag) at the end.
 $tag = $args[0]; $nopause = ($args -contains 'nopause'); $probe = ($args -contains 'probe')
 $wait = 0; foreach ($opt in $args) { if ("$opt" -match '^wait=(\d+)$') { $wait = [int]$Matches[1] } }   # wait=N: watch both copies N more seconds (shots every 10 s)
@@ -22,6 +22,8 @@ if ($probe) {
   if (Test-Path "$G\res") { "res\ already exists - abort (probe needs a clean res\)"; exit 1 }
   Copy-Item "$G\mods-src\_coop\probe" "$G\res" -Recurse; $resMade = $true
   Remove-Item "$SG\coop_probe_*.txt" -ErrorAction SilentlyContinue
+  # test=<name>: tell the probe scripts which driven test to run (::TFC_TEST)
+  foreach ($opt in $args) { if ("$opt" -match '^test=(\w+)$') { [System.IO.File]::WriteAllText("$G\res\sq_scripts\zz_coop_testcfg.nut", "::TFC_TEST <- `"$($Matches[1])`";`r`n"); "test: $($Matches[1])" } }
 }
 if ($nopause) { [System.IO.File]::WriteAllText("$SG\tfcoop_nopause.txt", "test") } else { Remove-Item "$SG\tfcoop_nopause.txt" -ErrorAction SilentlyContinue }
 # aighost: the proxy registers every AI with the ghost system after the synch (v5)
