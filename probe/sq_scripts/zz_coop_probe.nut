@@ -184,7 +184,9 @@ class ZZCoopProbe extends SqRootScript
         try {
             local other = (Networking.MyPlayerNum() == 1) ? 2 : 1, av = Networking.PlayerNumToObj(other);
             local mp = Object.Position(me);
-            local s = format("AV %s t%d me %.1f %.1f %.1f h%d", (other == 2) ? "host" : "client", ::CP.tick, mp.x, mp.y, mp.z, Object.Facing(me).z.tointeger());
+            local s = format("AV %s t%d me %.1f %.1f %.1f h%d hp %s vis %s", (other == 2) ? "host" : "client", ::CP.tick, mp.x, mp.y, mp.z, Object.Facing(me).z.tointeger(),
+                             Property.Get(me, "HitPoints") + "", Property.Get(me, "AI_Visibility", "Level") + "/" + Property.Get(me, "AI_Visibility", "Light rating"));
+            if (av && Object.Exists(av)) s += " | avatar vis " + Property.Get(av, "AI_Visibility", "Level") + "/" + Property.Get(av, "AI_Visibility", "Light rating");
             if (av && Object.Exists(av)) {
                 local ap = Object.Position(av);
                 s += format(" | avatar %d at %.1f %.1f %.1f h%d creature %s physics %s model %s", av, ap.x, ap.y, ap.z, Object.Facing(av).z.tointeger(),

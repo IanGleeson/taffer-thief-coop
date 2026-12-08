@@ -4,6 +4,7 @@
 #   gh.sh dec <program> <outfile> <rva|name>...   decompile functions to a text file
 #   gh.sh xref <program> <outfile> <rva|name>...   list references to addresses
 #   gh.sh strs <program> <outfile> <substring>...  strings containing text + their users
+#   gh.sh vt <program> <outfile> <class>...   dump RTTI vftables
 #   gh.sh names <program> <names.txt>       (re)apply names from a names file
 # <program> is the exe file name as imported, e.g. Thief1Remastered.exe
 # Project: C:\Users\Ian_G\tools\ghidra_proj\tfcoop (one project, one program per exe; one run at a time).
@@ -29,7 +30,10 @@ case "$1" in
   strs)
     prog=$2; out=$(cygpath -w "$3"); shift 3
     run -process "$prog" -noanalysis -postScript StrRefs.java "$out" "$@" ;;
+  vt)
+    prog=$2; out=$(cygpath -w "$3"); shift 3
+    run -process "$prog" -noanalysis -postScript VTable.java "$out" "$@" ;;
   names)
     run -process "$2" -noanalysis -postScript ApplyNames.java "$(cygpath -w "$3")" ;;
-  *) sed -n '2,9p' "$0" ;;
+  *) sed -n '2,10p' "$0" ;;
 esac

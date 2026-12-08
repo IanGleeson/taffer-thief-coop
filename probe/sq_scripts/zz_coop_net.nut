@@ -93,6 +93,54 @@ function TfcPlaceTest(plr, kind)
     TfcNetLog("test: " + kind + " test device " + dev + " " + Object.GetName(Object.Archetype(dev)) + " moved to " + at + "; " + info);
 }
 
+// Guard test (coop_run test=guard): the client stands on the route of the nearest patrolling guard, at the
+// patrol point after the one the guard is walking to, so the guard walks towards it.
+function TfcGuardTest(plr)
+{
+    local best = 0, bd = 1e9, pp = Object.Position(plr);
+    for (local i = 2; i < 6000; i++) {
+        if (!Object.Exists(i) || !Object.InheritsFrom(i, "Creature") || Object.InheritsFrom(i, "Avatar")) continue;
+        if (!Link.AnyExist("AICurrentPatrol", i, 0)) continue;
+        local d = (Object.Position(i) - pp).Length();
+        if (d < bd) { bd = d; best = i; }
+    }
+    if (!best) { TfcNetLog("test: no patrolling guard"); return; }
+    local cur = sLink(Link.GetOne("AICurrentPatrol", best)).dest, nxt = cur;
+    local l = Link.GetOne("AIPatrol", cur);
+    if (l) nxt = sLink(l).dest;
+    local at = Object.Position(nxt) + vector(0, 0, 1.0);
+    Object.Teleport(plr, at, Object.Facing(plr));
+    TfcNetLog(format("test: guard %d %s %.0f ft away, heading for patrol point %d; client placed at point %d %s",
+                     best, Object.GetName(Object.Archetype(best)), bd, cur, nxt, at.tostring()));
+}
+
+// What the AIs make of the other player's avatar (host side, test=guard): every AI aware of it, and the
+// two AIs nearest to it.
+function TfcGuardWatch(av)
+{
+    local s = "guards:", ap = Object.Position(av), near = [];
+    for (local i = 2; i < 6000; i++) {
+        if (!Object.Exists(i) || !Object.InheritsFrom(i, "Creature") || Object.InheritsFrom(i, "Avatar")) continue;
+        near.append([(Object.Position(i) - ap).Length(), i]);
+        foreach (l in Link.GetAll("AIAwareness", i)) {
+            local d = sLink(l).dest;
+            if (d != av && d != ::TfcNet.player) continue;
+            local lv = "?"; try { lv = LinkTools.LinkGetData(l, "Level"); } catch (e) {}
+            s += format(" %d aware of %s level %s;", i, (d == av) ? "AVATAR" : "host", lv + "");
+        }
+    }
+    near.sort(@(a, b) a[0] <=> b[0]);
+    for (local k = 0; k < near.len() && k < 2; k++) {
+        local g = near[k][1], al = "?", md = "?";
+        try { al = Property.Get(g, "AI_Alertness", "Level"); } catch (e) {}
+        try { md = Property.Get(g, "AI_Mode"); } catch (e) {}
+        s += format(" | %d %.0f ft alert %s mode %s", g, near[k][0], al + "", md + "");
+    }
+    local hp = "?"; try { hp = Property.Get(av, "HitPoints"); } catch (e) {}
+    s += " | avatar hp " + hp;
+    TfcNetLog(s);
+}
+
 function TfcMarkWorld()
 {
     local n = 0, held = 0, watched = 0;
@@ -288,7 +336,13 @@ class ZZCoopNet extends SqRootScript
                     // avatar test: the client walks itself (pushed by velocity, so physics keeps it on the floor),
                     // the host stays put and watches the client's avatar; no input needed
                     if (Networking.MyPlayerNum() == 2) { ::TfcNet.walkStep <- 0; SetOneShotTimer("TfcWalk", 0.05); TfcNetLog("test: client starts walking"); }
+                } else if (::TFC_TEST == "guard") {
+                    if (Networking.MyPlayerNum() == 2) TfcGuardTest(self);
                 } else TfcPlaceTest(self, ::TFC_TEST);
+            }
+            if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "guard" && Networking.MyPlayerNum() == 1 && ::TfcNet.tick >= 8) {
+                local av = Networking.PlayerNumToObj(2);
+                if (av) try { TfcGuardWatch(av); } catch (e) { TfcNetLog("guard watch error " + e); }
             }
             SetOneShotTimer("TfcNetWatch", 1.0);
         } else if (n == "TfcWalk") {
