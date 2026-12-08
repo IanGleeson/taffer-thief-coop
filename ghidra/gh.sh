@@ -2,6 +2,8 @@
 # Headless Ghidra helper for the co-op research (Git Bash).
 #   gh.sh import <exe> [names.txt]          import + full auto-analysis (slow, run once per exe)
 #   gh.sh dec <program> <outfile> <rva|name>...   decompile functions to a text file
+#   gh.sh xref <program> <outfile> <rva|name>...   list references to addresses
+#   gh.sh strs <program> <outfile> <substring>...  strings containing text + their users
 #   gh.sh names <program> <names.txt>       (re)apply names from a names file
 # <program> is the exe file name as imported, e.g. Thief1Remastered.exe
 # Project: C:\Users\Ian_G\tools\ghidra_proj\tfcoop (one project, one program per exe; one run at a time).
@@ -21,7 +23,13 @@ case "$1" in
   dec)
     prog=$2; out=$(cygpath -w "$3"); shift 3
     run -process "$prog" -noanalysis -postScript Decompile.java "$out" "$@" ;;
+  xref)
+    prog=$2; out=$(cygpath -w "$3"); shift 3
+    run -process "$prog" -noanalysis -postScript Xrefs.java "$out" "$@" ;;
+  strs)
+    prog=$2; out=$(cygpath -w "$3"); shift 3
+    run -process "$prog" -noanalysis -postScript StrRefs.java "$out" "$@" ;;
   names)
     run -process "$2" -noanalysis -postScript ApplyNames.java "$(cygpath -w "$3")" ;;
-  *) sed -n '2,7p' "$0" ;;
+  *) sed -n '2,9p' "$0" ;;
 esac

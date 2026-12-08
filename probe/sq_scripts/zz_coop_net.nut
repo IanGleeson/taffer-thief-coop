@@ -284,9 +284,28 @@ class ZZCoopNet extends SqRootScript
             }
             if (("TFC_TEST" in getroottable()) && !("testDone" in ::TfcNet) && ::TfcNet.tick >= 8 && Networking.NumPlayers() >= 2) {
                 ::TfcNet.testDone <- true;
-                TfcPlaceTest(self, ::TFC_TEST);
+                if (::TFC_TEST == "walk") {
+                    // avatar test: the client walks itself (pushed by velocity, so physics keeps it on the floor),
+                    // the host stays put and watches the client's avatar; no input needed
+                    if (Networking.MyPlayerNum() == 2) { ::TfcNet.walkStep <- 0; SetOneShotTimer("TfcWalk", 0.05); TfcNetLog("test: client starts walking"); }
+                } else TfcPlaceTest(self, ::TFC_TEST);
             }
             SetOneShotTimer("TfcNetWatch", 1.0);
+        } else if (n == "TfcWalk") {
+            // 8 s cycle at 20 Hz: 3 s forward, 1 s still, 3 s back, 1 s still; 6 ft/s (a brisk walk)
+            local k = ::TfcNet.walkStep++ % 160;
+            local dir = (k < 60) ? 1.0 : (k >= 80 && k < 140) ? -1.0 : 0.0;
+            if (dir != 0.0) {
+                local v = vector(0, 0, 0);
+                Physics.GetVelocity(self, v);
+                local f = Object.ObjectToWorld(self, vector(1, 0, 0)) - Object.Position(self);   // unit forward
+                Physics.SetVelocity(self, vector(f.x * 6.0 * dir, f.y * 6.0 * dir, v.z));
+            }
+            if (k == 0 || k == 60 || k == 80 || k == 140) {
+                local p = Object.Position(self);
+                TfcNetLog(format("walk step %d: %s at %.1f %.1f %.1f", ::TfcNet.walkStep, (dir > 0) ? "forward" : (dir < 0) ? "back" : "stop", p.x, p.y, p.z));
+            }
+            SetOneShotTimer("TfcWalk", 0.05);
         }
     }
 

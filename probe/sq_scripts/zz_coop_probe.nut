@@ -118,6 +118,7 @@ class ZZCoopProbe extends SqRootScript
     function OnTimer()
     {
         if (message().name == "CPSend") {
+            if (!("CP_PUPPET" in getroottable())) return;   // native ghost avatar now; define ::CP_PUPPET for the old script puppet
             try {
                 if (Networking.IsMultiplayer()) {
                     local p = Object.Position(self), f = Object.Facing(self);
@@ -179,6 +180,19 @@ class ZZCoopProbe extends SqRootScript
         } catch (e) { net += "\ndiag: ERROR " + e; }
         line += " || " + net;
         CPWrite(line);
+        // native avatar check: where am I, where is the other player's avatar, is it a creature with physics
+        try {
+            local other = (Networking.MyPlayerNum() == 1) ? 2 : 1, av = Networking.PlayerNumToObj(other);
+            local mp = Object.Position(me);
+            local s = format("AV %s t%d me %.1f %.1f %.1f h%d", (other == 2) ? "host" : "client", ::CP.tick, mp.x, mp.y, mp.z, Object.Facing(me).z.tointeger());
+            if (av && Object.Exists(av)) {
+                local ap = Object.Position(av);
+                s += format(" | avatar %d at %.1f %.1f %.1f h%d creature %s physics %s model %s", av, ap.x, ap.y, ap.z, Object.Facing(av).z.tointeger(),
+                            Property.Possessed(av, "Creature") ? Property.Get(av, "Creature") + "" : "no", Physics.HasPhysics(av) ? "yes" : "no", CPModel(av));
+            } else s += " | no avatar";
+            print("[COOP] " + s);
+            if (other == 1 && ::CP.tick % 2 == 0) Networking.Broadcast(me, "TfcLog", false, s);
+        } catch (e) { print("[COOP] AV error " + e); }
         // ownership of the nearest doors, loot and AI (computed once, a few seconds after synch)
         if (::CP.tick == 15 || ::CP.tick == 22) {
             local own = "own:";

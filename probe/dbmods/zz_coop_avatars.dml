@@ -4,7 +4,7 @@ DML1
 // The engine's net code creates the other player's stand-in from an archetype named
 // "Default Avatar <player number>" (System Shock 2's gamesys has these; Thief's doesn't, so nothing
 // was created). Children of "Avatar" (Garrett's own parent: physics basics, knock-out and weapon
-// reactions, no AI, no scripts). Hammerite statue model, lit a little so it shows in dark streets.
+// reactions, no AI, no scripts). Lit a little so it shows in dark streets.
 
 // Script broadcasts refuse to send from objects whose Network Category is "Local Only" (0), which is
 // probably every object in Thief. Mark the player and the avatars as hosted.
@@ -26,10 +26,15 @@ CreateArch "Avatar" "Default Avatar"
 		"Script 0" "ZZAvatarPuppet"
 		"Don't Inherit" FALSE
 	}
-	+ObjProp "ModelName" = "hamstat"
-	// No physics model on purpose: with one, the engine's ghost updates also move the avatar (now that
-	// the proxy flushes the message queues) and put it at 0,0,0. Without one, only the puppet script
-	// (Networking.Broadcast "TfcPos") moves it.
+	// Native player ghost: a Humanoid creature (gets creature physics) is moved, turned and animated by
+	// the engine's ghost code from the other player's heartbeats (stand/locomote/crouch/climb/lean/jump
+	// motions picked from their player mode and speed). Any human model for now: thief with sword.
+	+ObjProp "ModelName" = "thiefsw"
+	// struct sCreatureHandle, one enum field "Type" ("= Humanoid" stored garbage and crashed in creature create)
+	+ObjProp "Creature"
+	{
+		"Type" Humanoid
+	}
 	+ObjProp "ExtraLight"
 	{
 		"Amount (-1..1)" 0.5
