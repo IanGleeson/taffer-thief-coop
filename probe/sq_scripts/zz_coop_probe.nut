@@ -202,9 +202,15 @@ class ZZCoopProbe extends SqRootScript
         if ("own" in ::CP) shown += "\n" + ::CP.own;
         // animation check: put the client's Garrett on guard 252's patrol route (Quick Save mission),
         // on a spot the guard itself walked through, looking down the route (heading 270 = -y)
-        if (::CP.tick == 22 && Networking.MyPlayerNum() == 2) {
-            Object.Teleport(me, vector(-45.3, -4.0, 3.6), vector(0, 0, 270));
-            print("[COOP] client teleported to watch guard 252");
+        // From tick 22 the client follows guard 252: every second Garrett goes to where the guard was a
+        // second ago (open floor by definition) and faces the guard, so the guard stays in view.
+        local follow = ::CP.tick >= 22 && Networking.MyPlayerNum() == 2 && Object.Exists(252);
+        if (follow) {
+            local gp = Object.Position(252);
+            if ("prev252" in ::CP) {
+                Object.Teleport(me, ::CP.prev252, vector(0, 0, Object.Facing(252).z));   // guards face where they walk
+            }
+            ::CP.prev252 <- gp;
         }
         // AI sync check: the 6 lowest-id creatures (same ids on both copies), position every second
         if (!("ais" in ::CP)) {
@@ -219,6 +225,7 @@ class ZZCoopProbe extends SqRootScript
             ai += format(" %d %.1f %.1f h%d%s;", o, p.x, p.y, f.z.tointeger(), Networking.IsProxy(o) ? "p" : "");
         }
         shown = ai + "\n" + shown;   // first, so the on-screen length limit never cuts it
+        if (follow) shown = "following guard 252 at " + Object.Position(252);   // keep the view clear
         print("[COOP] t" + ::CP.tick + " " + ai);
         DarkUI.TextMessage(shown, 0, 1200);
     }

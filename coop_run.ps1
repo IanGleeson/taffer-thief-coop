@@ -51,7 +51,7 @@ try {
   for ($k = 1; $k -le [math]::Floor($wait / 10); $k++) {
     Start-Sleep -Seconds 10
     $alive = @($A, $B | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue }); "--- watch $k (+$($k*10) s): alive $($alive -join ',')"
-    Shot $A "hostw$k"; Shot $B "clientw$k"
+    Shot $A "hostw$k"; Shot $B "clientw$k"; Shot $B "clientw${k}b"
     if ($alive.Count -lt 2) { break }
   }
   & powershell -NoProfile -File $M list
