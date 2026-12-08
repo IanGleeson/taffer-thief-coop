@@ -15,6 +15,7 @@
 //    so a different exe build is left alone;
 //  - logs to Saved Games\Nightdive Studios\Thief Remastered\tfcoop_<pid>.log.
 //
+// v6 sends loop message 0x400 from the main loop like System Shock 2 (see LoopExtra).
 // v3 adds a detour (see TfcHook below and tfc_stub.asm) that calls the game's own netman StartSynch
 // once per mission load on the game thread, because Thief never calls it, and logs the synch state.
 //
@@ -63,6 +64,7 @@ FWD(UpdateHMDEmulationStatus)
 static const unsigned char CHECK_BYTES[7] = { 0x0F, 0xB6, 0x0D, 0xAA, 0x16, 0x34, 0x01 };
 
 static FILE *g_log;
+static volatile int g_loop400;   // 1 when the loop 0x400 sender (v6) is installed
 
 static void Log(const char *fmt, ...)
 {
@@ -195,7 +197,7 @@ void TfcHook(void *netFromRdi)
     // message queues (+0x2E0 guaranteed, +0x2F0 other) via 0x4AAB10 and then calls netman vtable +0x198.
     // Without it every message sent after synch (ghost heartbeats, script broadcasts) piles up forever.
     // Do the same here, once per frame, after synch is done.
-    if (net && !*(volatile int *)(img + RVA_SYNCHING) && *(volatile int *)(img + RVA_SYNCH_DONE)) {
+    if (!g_loop400 && net && !*(volatile int *)(img + RVA_SYNCHING) && *(volatile int *)(img + RVA_SYNCH_DONE)) {
         // v5: the ghost system's loop handler (0x18FDD0) sends heartbeats for local ghosts (players, AIs,
         // physics objects) only on that same loop message 0x400; remote ghosts are processed on 0x80,
         // which Thief does send. Run its 0x400 branch first (it only reads globals), then flush below.
@@ -227,6 +229,38 @@ void TfcHook(void *netFromRdi)
 #define RVA_NET_ACTIVE    0xF72295Cu  // checked by netman MyPlayerNum (vtable slot 6, 0x4AC720)
 static const unsigned char CONV_BYTES[10] = { 0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x6C, 0x24, 0x10 };
 static volatile unsigned long g_convBlocked, g_convAllowed;
+
+// --- loop message 0x400 (v6) -----------------------------------------------------------------------
+// System Shock 2 Remastered's cLoopManager::cLoop::Go sends loop message 0x400 to every loop client
+// between the 0x80 frame message and the 0x200 end message, at most every 32 ms, with data
+// { first 8 bytes of the frame info, ms since the last 0x400, cLoop+0x24 }. Thief's build has that
+// block removed, so nothing that listens for 0x400 ever runs (netman queue flush, ghost sends, maybe
+// more). We detour Thief's Go at RVA 0x99B1EB (right after the 0x80 dispatch; rsi = cLoop,
+// r12 = frame info) and send it the same way. When this is installed, TfcHook's hand-copied
+// ghost send and queue flush are skipped. Flag file tfcoop_noloop400.txt keeps the old behaviour.
+#define RVA_LOOP_SITE     0x99B1EBu
+#define RVA_LOOP_RESUME   0x99B1F5u
+static const unsigned char LOOP_BYTES[10] = { 0x48, 0x8B, 0x4E, 0x10, 0x48, 0x8B, 0x01, 0xFF, 0x50, 0x38 };
+static volatile int g_loop400 = 0;
+static volatile unsigned long g_loop400Sent;
+static ULONGLONG g_loop400Last;
+
+static void __cdecl LoopExtra(unsigned char *loop, unsigned char *frameInfo)
+{
+    if (!*(volatile int *)(g_img + RVA_NET_ACTIVE)) return;   // only in a network session
+    ULONGLONG now = GetTickCount64();
+    unsigned elapsed = (unsigned)(now - g_loop400Last);
+    if (g_loop400Last && elapsed <= 32) return;
+    g_loop400Last = now;
+    struct { unsigned long long head; unsigned elapsed; int modeTime; } d;
+    d.head = *(unsigned long long *)frameInfo;
+    d.elapsed = elapsed;
+    d.modeTime = *(int *)(loop + 0x24);
+    void *disp = *(void **)(loop + 0x10);
+    typedef int (*SendFn)(void *self, int msg, void *data, int flags);
+    (*(SendFn **)disp)[0x18 / 8](disp, 0x400, &d, 1);
+    if (++g_loop400Sent == 1) Log("loop: first loop message 0x400 sent to all loop clients");
+}
 
 static int __cdecl ConvAllowed(int convObj)
 {
@@ -312,6 +346,44 @@ static int InstallHook(unsigned char *img)
     return 1;
 }
 
+static int InstallLoopHook(unsigned char *img)
+{
+    unsigned char *at = img + RVA_LOOP_SITE;
+    if (memcmp(at, LOOP_BYTES, sizeof LOOP_BYTES) != 0) { Log("loop: original bytes differ - not installing"); return 0; }
+    unsigned char *t = (unsigned char *)AllocNear(at);
+    if (!t) { Log("loop: no memory near the exe - not installing"); return 0; }
+    unsigned char *p = t;
+    // inside Go's body rsp is 16-byte aligned, so 0x20 of shadow space keeps it aligned for the call
+    *p++ = 0x48; *p++ = 0x83; *p++ = 0xEC; *p++ = 0x20;                             // sub rsp,20h
+    *p++ = 0x48; *p++ = 0x89; *p++ = 0xF1;                                          // mov rcx,rsi (cLoop)
+    *p++ = 0x4C; *p++ = 0x89; *p++ = 0xE2;                                          // mov rdx,r12 (frame info)
+    *p++ = 0x48; *p++ = 0xB8; *(unsigned long long *)p = (unsigned long long)(ULONG_PTR)LoopExtra; p += 8;  // mov rax,imm64
+    *p++ = 0xFF; *p++ = 0xD0;                                                       // call rax
+    *p++ = 0x48; *p++ = 0x83; *p++ = 0xC4; *p++ = 0x20;                             // add rsp,20h
+    memcpy(p, LOOP_BYTES, sizeof LOOP_BYTES); p += sizeof LOOP_BYTES;               // original 10 bytes
+    *p++ = 0xFF; *p++ = 0x25; *(int *)p = 0; p += 4;                                // jmp [rip+0]
+    *(unsigned long long *)p = (unsigned long long)(ULONG_PTR)(img + RVA_LOOP_RESUME); p += 8;
+    FlushInstructionCache(GetCurrentProcess(), t, (SIZE_T)(p - t));
+
+    long long rel = (long long)(t - (at + 5));
+    if (rel > 0x7FFFFFFFLL || rel < -0x80000000LL) { Log("loop: trampoline out of range"); return 0; }
+    unsigned char patch[10];
+    patch[0] = 0xE9; *(int *)(patch + 1) = (int)rel;
+    for (int i = 5; i < 10; i++) patch[i] = 0x90;
+
+    HANDLE hs[1024];
+    int n = SuspendOthers(hs, 1024, at, at + sizeof patch);
+    if (n < 0) { Log("loop: could not pause the game threads - not installing"); return 0; }
+    DWORD old;
+    VirtualProtect(at, sizeof patch, PAGE_EXECUTE_READWRITE, &old);
+    memcpy(at, patch, sizeof patch);
+    VirtualProtect(at, sizeof patch, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), at, sizeof patch);
+    for (int i = 0; i < n; i++) { ResumeThread(hs[i]); CloseHandle(hs[i]); }
+    Log("loop: 0x400 sender installed at %p (trampoline %p)", at, t);
+    return 1;
+}
+
 static int InstallConvHook(unsigned char *img)
 {
     unsigned char *at = img + RVA_CONV_START;
@@ -376,6 +448,8 @@ static DWORD WINAPI Worker(LPVOID unused)
     if (g_noGhostSend) Log("ghost send pass disabled by flag file");
     InstallHook(img);
     InstallConvHook(img);
+    if (FlagFile("tfcoop_noloop400.txt")) Log("loop: 0x400 sender disabled by flag file (old hand-copied path)");
+    else g_loop400 = InstallLoopHook(img);
 
     volatile unsigned char *limit = img + RVA_LIMIT_BYTE;
     unsigned long writes = 0, tick = 0;
