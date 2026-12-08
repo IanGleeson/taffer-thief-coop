@@ -35,6 +35,9 @@ function TfcTestItem()
         TfcNetLog("test: bonus " + TfcDescribe(i) + " name " + n + (by ? " contained by " + by : ""));
         if (!o && !by) o = i;
     }
+    if (!o)   // no loose route bonus: use the first water crystal
+        for (local i = 1; i < 12000 && !o; i++)
+            if (Object.Exists(i) && Object.InheritsFrom(i, "WaterCrystal") && !Link.AnyExist("Contains", 0, i)) o = i;
     ::TfcNet.testItem <- o;
     return o;
 }
