@@ -1,0 +1,5 @@
+# build outputs (rebuild with the commands in README.md)
+*.obj
+*.exp
+*.lib
+dxgi.dll

@@ -1,0 +1,488 @@
+// Co-op experiment: dxgi.dll proxy for Thief: The Dark Project Remastered (build 1.1.7314).
+//
+// Thief1Remastered.exe imports dxgi.dll, so a dxgi.dll in the game folder loads before the system
+// one. Every real dxgi export is forwarded to C:\Windows\System32\dxgi.dll; the only thing this DLL
+// adds is a background thread that sets the network layer's max-player byte.
+//
+// Why: the DirectPlay emulation kicks every joining player with "Maximum players reached" because
+// its player limit (one byte at RVA 0x14AA8C4, session object +0x54) is never set in Thief and stays
+// 0 (System Shock 2's multiplayer menu writes 4 there). The thread keeps that byte at MAX_PLAYERS
+// whenever it reads 0 (the game resets it to 0 at startup and on Close).
+//
+// Safety:
+//  - does nothing unless the command line contains "-multiplayer";
+//  - checks the exact instruction bytes of the limit check (RVA 0x169213) before writing anything,
+//    so a different exe build is left alone;
+//  - logs to Saved Games\Nightdive Studios\Thief Remastered\tfcoop_<pid>.log.
+//
+// v3 adds a detour (see TfcHook below and tfc_stub.asm) that calls the game's own netman StartSynch
+// once per mission load on the game thread, because Thief never calls it, and logs the synch state.
+//
+// Build (x64 Native Tools / vcvars64):
+//   ml64 /nologo /c /Fo tfc_stub.obj tfc_stub.asm
+//   cl /nologo /O2 /W3 /LD dxgi_proxy.c tfc_stub.obj /Fe:dxgi.dll /link /NOLOGO
+
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <stdio.h>
+#include <string.h>
+#include <share.h>
+#include <tlhelp32.h>
+
+#define FWD(name) __pragma(comment(linker, "/export:" #name "=C:\\Windows\\System32\\dxgi." #name))
+FWD(ApplyCompatResolutionQuirking)
+FWD(CompatString)
+FWD(CompatValue)
+FWD(CreateDXGIFactory)
+FWD(CreateDXGIFactory1)
+FWD(CreateDXGIFactory2)
+FWD(DXGID3D10CreateDevice)
+FWD(DXGID3D10CreateLayeredDevice)
+FWD(DXGID3D10GetLayeredDeviceSize)
+FWD(DXGID3D10RegisterLayers)
+FWD(DXGIDeclareAdapterRemovalSupport)
+FWD(DXGIDisableVBlankVirtualization)
+FWD(DXGIDumpJournal)
+FWD(DXGIGetDebugInterface1)
+FWD(DXGIReportAdapterConfiguration)
+FWD(PIXBeginCapture)
+FWD(PIXEndCapture)
+FWD(PIXGetCaptureState)
+FWD(SetAppCompatStringPointer)
+FWD(UpdateHMDEmulationStatus)
+
+#define MAX_PLAYERS      4
+#define RVA_LIMIT_BYTE   0x14AA8C4u   // session object (RVA 0x14AA870) + 0x54
+#define RVA_LIMIT_CHECK  0x169213u    // movzx ecx, byte ptr [rip+...] -> the limit byte
+// net state read for the log (from static analysis of 1.1.7314; meanings partly inferred)
+#define RVA_REMOTE_INGAME 0xF722A18u  // remote players in game mode ("GameMode" net messages)
+#define RVA_LOCAL_INGAME  0xF722A1Cu  // this machine in game mode
+#define RVA_PAUSE_FEATURE 0xF722A2Cu  // "pause until all players are in game mode" switch
+#define RVA_SYNCHING      0xF722954u  // netman synch in progress
+#define RVA_PLAYER_OBJ    0xF71EB78u  // player object id
+static const unsigned char CHECK_BYTES[7] = { 0x0F, 0xB6, 0x0D, 0xAA, 0x16, 0x34, 0x01 };
+
+static FILE *g_log;
+
+static void Log(const char *fmt, ...)
+{
+    if (!g_log) return;
+    SYSTEMTIME t; GetLocalTime(&t);
+    fprintf(g_log, "%02d:%02d:%02d.%03d ", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
+    va_list ap; va_start(ap, fmt); vfprintf(g_log, fmt, ap); va_end(ap);
+    fputc('\n', g_log); fflush(g_log);
+}
+
+static void OpenLog(void)
+{
+    char dir[MAX_PATH], path[MAX_PATH];
+    if (!GetEnvironmentVariableA("USERPROFILE", dir, sizeof dir)) return;
+    _snprintf_s(path, sizeof path, _TRUNCATE, "%s\\Saved Games\\Nightdive Studios\\Thief Remastered\\tfcoop_%lu.log",
+                dir, GetCurrentProcessId());
+    g_log = _fsopen(path, "w", _SH_DENYNO);   // readable while the game runs
+}
+
+// --- StartSynch detour (v3) ----------------------------------------------------------------------
+// Thief never calls netman StartSynch (System Shock 2 calls it from its loading screen), so the
+// "GameMode" handler ignores the other player's messages and both sides stay net-paused.
+// We detour the network loop handler's per-frame branch (RVA 0x4ABE9C: cmp [synching],0 / je)
+// to TfcStub (tfc_stub.asm), which calls TfcHook on the game thread every frame.
+#define RVA_SYNCH_DONE    0xF722968u  // set when the synch handshake finished
+#define RVA_GAMEMODE_OK   0xF722A28u  // GameMode handler accepts messages once synch began (event 8)
+#define RVA_NETMAN_PTR    0xF722970u  // netman object (same as rdi at the hook)
+#define RVA_FN_STARTSYNCH 0x4AEB90u   // void StartSynch(netman)
+#define RVA_FN_PAUSECHECK 0x4B3EC0u   // void (void): re-evaluates the "all players in game mode" pause
+#define RVA_HOOK          0x4ABE9Cu
+#define RVA_HOOK_ZERO     0x4ABE17u   // original je target (synching == 0)
+#define RVA_HOOK_NONZERO  0x4ABEA9u   // fall-through (synching != 0)
+static const unsigned char HOOK_BYTES[13] = { 0x83, 0x3D, 0xB1, 0x6A, 0x27, 0x0F, 0x00, 0x0F, 0x84, 0x6E, 0xFF, 0xFF, 0xFF };
+
+extern void TfcStub(void);
+extern unsigned char g_synch;
+extern unsigned long long g_jmpZero, g_jmpNonZero;
+
+static unsigned char *g_img;
+static volatile int g_armed = 1, g_nudged = 0;
+static volatile unsigned long g_hookCalls, g_flushes;
+#define RVA_FN_FLUSHPLAYER 0x4AAB10u  // void Flush(netman, playerQueueNode, guaranteed)
+
+// --- AI ghosts (v5) ------------------------------------------------------------------------------
+// cAIManager::CreateAI (0x3E7550) registers each AI with the ghost system (GhostAddLocal on the owner,
+// GhostAddRemote on a proxy machine, flags 0x41, rate 0.4) - but only if netman IsNetworkGame()
+// (0x4AC6D0 = net active && synch done) is already true. Thief creates its AIs when the save loads,
+// before our StartSynch finishes, so no AI is ever ghosted. The generic physics-object pass at synch
+// (0x50A920) skips AIs on purpose. Fix: after the synch, do CreateAI's registration for every AI.
+// Only active when the flag file tfcoop_aighost.txt exists next to the log (for A/B runs).
+#define RVA_AIMANAGER     0x1578C98u  // cAIManager*: +0x58 IAI* array, +0x60 count, IAI +0xC = obj id
+#define RVA_OBJNET        0x19E5880u  // ObjNet interface*: vtable +0x38 IsProxy(obj), +0x40 HostedHere(obj)
+#define RVA_FN_GHOSTLOCAL  0x18EE60u  // void GhostAddLocal(int obj, float rate, int flags)
+#define RVA_FN_GHOSTREMOTE 0x18EFA0u  // void GhostAddRemote(int obj, float rate, int flags)
+static volatile int g_aiGhostFlag = -1, g_aiGhosted = 0;
+#define RVA_FN_GHOSTLOOP  0x18FDD0u   // ghost loop handler (msg 0x400 = send local ghosts, 0x80 = remote)
+static volatile int g_noGhostSend = 0;   // set from flag file tfcoop_noghostsend.txt (A/B runs)
+static volatile unsigned long g_ghostSends;
+
+static int FlagFile(const char *name)
+{
+    char dir[MAX_PATH], path[MAX_PATH];
+    if (!GetEnvironmentVariableA("USERPROFILE", dir, sizeof dir)) return 0;
+    _snprintf_s(path, sizeof path, _TRUNCATE, "%s\\Saved Games\\Nightdive Studios\\Thief Remastered\\%s", dir, name);
+    return GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES;
+}
+
+static void GhostAllAIs(unsigned char *img)
+{
+    unsigned char *mgr = *(unsigned char **)(img + RVA_AIMANAGER);
+    void *objnet = *(void **)(img + RVA_OBJNET);
+    if (!mgr || !objnet) { Log("aighost: no AI manager (%p) or ObjNet (%p)", mgr, objnet); return; }
+    typedef int (*ObjFn)(void *, int);
+    typedef void (*GhostFn)(int, float, int);
+    ObjFn isProxy = (*(ObjFn **)objnet)[0x38 / 8], hostedHere = (*(ObjFn **)objnet)[0x40 / 8];
+    GhostFn addLocal = (GhostFn)(img + RVA_FN_GHOSTLOCAL), addRemote = (GhostFn)(img + RVA_FN_GHOSTREMOTE);
+    void **ais = *(void ***)(mgr + 0x58);
+    unsigned n = *(unsigned *)(mgr + 0x60), loc = 0, rem = 0, skip = 0;
+    char ids[512]; size_t o = 0; ids[0] = 0;
+    for (unsigned i = 0; ais && i < n && i < 2048; i++) {
+        if (!ais[i]) continue;
+        int obj = *(int *)((unsigned char *)ais[i] + 0xC);
+        if (hostedHere(objnet, obj)) { addLocal(obj, 0.4f, 0x41); loc++; }
+        else if (isProxy(objnet, obj)) { addRemote(obj, 0.4f, 0x41); rem++; }
+        else { skip++; continue; }
+        if (o < sizeof ids - 16) o += _snprintf_s(ids + o, sizeof ids - o, _TRUNCATE, " %d", obj);
+    }
+    Log("aighost: %u AIs: %u ghosted local, %u remote, %u neither; objs:%s", n, loc, rem, skip, ids);
+}
+
+void TfcHook(void *netFromRdi)
+{
+    unsigned char *img = g_img;
+    g_hookCalls++;
+    int playerObj = *(volatile int *)(img + RVA_PLAYER_OBJ);
+    void *net = *(void * volatile *)(img + RVA_NETMAN_PTR);
+    int synching = *(volatile int *)(img + RVA_SYNCHING);
+    int done = *(volatile int *)(img + RVA_SYNCH_DONE);
+    if (g_hookCalls == 1) Log("hook: first call on the game thread (rdi %p, netman %p)", netFromRdi, net);
+    if (!playerObj) {
+        if (!g_armed) Log("hook: no player object -> re-armed for the next mission");
+        g_armed = 1; g_nudged = 0; g_aiGhosted = 0;
+    } else if (net && g_armed && !synching && !done) {
+        g_armed = 0;
+        Log("hook: calling StartSynch(netman %p)", net);
+        ((void (*)(void *))(img + RVA_FN_STARTSYNCH))(net);
+        Log("hook: StartSynch returned, synching=%d gameModeOk=%d", *(volatile int *)(img + RVA_SYNCHING),
+            *(volatile int *)(img + RVA_GAMEMODE_OK));
+    }
+    done = *(volatile int *)(img + RVA_SYNCH_DONE);
+    if (done && !g_nudged && net && playerObj) {
+        int players = *(volatile int *)((unsigned char *)net + 0x1CC);
+        int remote = *(volatile int *)(img + RVA_REMOTE_INGAME);
+        g_nudged = 1;
+        if (players > 1 && remote < players - 1) {
+            *(volatile int *)(img + RVA_REMOTE_INGAME) = players - 1;
+            Log("hook: synch done; remoteInGame %d -> %d, re-running the pause check", remote, players - 1);
+            ((void (*)(void))(img + RVA_FN_PAUSECHECK))();
+        } else {
+            Log("hook: synch done; players=%d remoteInGame=%d (no nudge)", players, remote);
+        }
+    }
+    if (done && !g_aiGhosted && net && playerObj) {
+        g_aiGhosted = 1;
+        if (g_aiGhostFlag < 0) g_aiGhostFlag = FlagFile("tfcoop_aighost.txt");
+        if (g_aiGhostFlag) GhostAllAIs(img);
+        else Log("aighost: flag file absent - AIs left as the game set them up");
+    }
+    // Thief never sends loop message 0x400, whose branch (RVA 0x4ABE35) flushes netman's per-player
+    // message queues (+0x2E0 guaranteed, +0x2F0 other) via 0x4AAB10 and then calls netman vtable +0x198.
+    // Without it every message sent after synch (ghost heartbeats, script broadcasts) piles up forever.
+    // Do the same here, once per frame, after synch is done.
+    if (net && !*(volatile int *)(img + RVA_SYNCHING) && *(volatile int *)(img + RVA_SYNCH_DONE)) {
+        // v5: the ghost system's loop handler (0x18FDD0) sends heartbeats for local ghosts (players, AIs,
+        // physics objects) only on that same loop message 0x400; remote ghosts are processed on 0x80,
+        // which Thief does send. Run its 0x400 branch first (it only reads globals), then flush below.
+        if (!g_noGhostSend) {
+            typedef int (*LoopFn)(void *self, int msg, void *data);
+            ((LoopFn)(img + RVA_FN_GHOSTLOOP))(NULL, 0x400, NULL);
+            if (++g_ghostSends == 1) Log("hook: first ghost send pass (loop message 0x400 branch of 0x18FDD0)");
+        }
+        typedef void (*FlushFn)(void *net, void *node, int guaranteed);
+        FlushFn flush = (FlushFn)(img + RVA_FN_FLUSHPLAYER);
+        unsigned char *n = (unsigned char *)net;
+        for (void **node = *(void ***)(n + 0x2E0); node; node = (void **)*node) flush(net, node, 1);
+        for (void **node = *(void ***)(n + 0x2F0); node; node = (void **)*node) flush(net, node, 0);
+        void (**vt)(void *) = *(void (***)(void *))net;
+        vt[0x198 / 8](net);
+        if (++g_flushes == 1) Log("hook: first manual queue flush (loop message 0x400 never comes in Thief)");
+    }
+    g_synch = *(volatile int *)(img + RVA_SYNCHING) != 0;
+}
+
+// --- conversation guard (v4) ---------------------------------------------------------------------
+// Crash 2026-12-08 18:51 (RVA 0x3D4FE8): with Creature NetworkCategory = Hosted the client's guards are
+// net proxies (cAINetProxyBehaviorSet), which have no conversation component. Mission scripts still
+// start AI conversations on the client; cAIConversation stores a null component for each proxy actor
+// (AddActor 0x3D4990) and the first call through it (end 0x3D4FC0, steps 0x3D5100/0x3D5190) reads null.
+// In Dark multiplayer the host runs AI, so on a client cAIConversationManager::Start (vtable slot 3,
+// RVA 0x3D3CB0, returns 0 on failure) now refuses to start conversations.
+#define RVA_CONV_START    0x3D3CB0u
+#define RVA_NET_ACTIVE    0xF72295Cu  // checked by netman MyPlayerNum (vtable slot 6, 0x4AC720)
+static const unsigned char CONV_BYTES[10] = { 0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x6C, 0x24, 0x10 };
+static volatile unsigned long g_convBlocked, g_convAllowed;
+
+static int __cdecl ConvAllowed(int convObj)
+{
+    unsigned char *img = g_img;
+    unsigned char *net = *(unsigned char * volatile *)(img + RVA_NETMAN_PTR);
+    int active = *(volatile int *)(img + RVA_NET_ACTIVE);
+    int me = (net && active) ? *(volatile int *)(net + 0x200) : 1;   // same as netman MyPlayerNum()
+    if (me > 1) {
+        g_convBlocked++;
+        Log("conv: blocked conversation obj %d on a client (player %d), %lu blocked so far", convObj, me, g_convBlocked);
+        return 0;
+    }
+    g_convAllowed++;
+    if (active) Log("conv: conversation obj %d starts here (player %d)", convObj, me);
+    return 1;
+}
+
+static void *AllocNear(unsigned char *target)
+{
+    SYSTEM_INFO si; GetSystemInfo(&si);
+    ULONG_PTR gran = si.dwAllocationGranularity;
+    for (ULONG_PTR off = 0x10000000; off < 0x70000000; off += gran) {
+        ULONG_PTR a = ((ULONG_PTR)target + off) & ~(gran - 1);
+        void *p = VirtualAlloc((void *)a, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE);
+        if (p) return p;
+    }
+    return NULL;
+}
+
+// Suspend every other thread of the game, making sure none is executing inside the bytes we patch.
+static int SuspendOthers(HANDLE *hs, int max, unsigned char *lo, unsigned char *hi)
+{
+    for (int attempt = 0; attempt < 50; attempt++) {
+        int n = 0, bad = 0;
+        HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+        if (snap == INVALID_HANDLE_VALUE) return -1;
+        THREADENTRY32 te; te.dwSize = sizeof te;
+        DWORD me = GetCurrentThreadId(), pid = GetCurrentProcessId();
+        if (Thread32First(snap, &te)) do {
+            if (te.th32OwnerProcessID != pid || te.th32ThreadID == me || n >= max) continue;
+            HANDLE h = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, FALSE, te.th32ThreadID);
+            if (!h) continue;
+            if (SuspendThread(h) == (DWORD)-1) { CloseHandle(h); continue; }
+            CONTEXT c; c.ContextFlags = CONTEXT_CONTROL;
+            if (GetThreadContext(h, &c) && (unsigned char *)c.Rip >= lo && (unsigned char *)c.Rip < hi) bad = 1;
+            hs[n++] = h;
+        } while (Thread32Next(snap, &te));
+        CloseHandle(snap);
+        if (!bad) return n;
+        for (int i = 0; i < n; i++) { ResumeThread(hs[i]); CloseHandle(hs[i]); }
+        Sleep(1);
+    }
+    return -1;
+}
+
+static int InstallHook(unsigned char *img)
+{
+    unsigned char *at = img + RVA_HOOK;
+    if (memcmp(at, HOOK_BYTES, sizeof HOOK_BYTES) != 0) { Log("hook: original bytes differ - not installing"); return 0; }
+    unsigned char *tramp = (unsigned char *)AllocNear(at);
+    if (!tramp) { Log("hook: no memory near the exe - not installing"); return 0; }
+    // trampoline: jmp qword ptr [rip+0] ; dq TfcStub
+    tramp[0] = 0xFF; tramp[1] = 0x25; tramp[2] = tramp[3] = tramp[4] = tramp[5] = 0;
+    *(unsigned long long *)(tramp + 6) = (unsigned long long)(ULONG_PTR)TfcStub;
+    g_jmpZero = (unsigned long long)(ULONG_PTR)(img + RVA_HOOK_ZERO);
+    g_jmpNonZero = (unsigned long long)(ULONG_PTR)(img + RVA_HOOK_NONZERO);
+    long long rel = (long long)(tramp - (at + 5));
+    if (rel > 0x7FFFFFFFLL || rel < -0x80000000LL) { Log("hook: trampoline out of range"); return 0; }
+    unsigned char patch[13];
+    patch[0] = 0xE9; *(int *)(patch + 1) = (int)rel;
+    for (int i = 5; i < 13; i++) patch[i] = 0x90;
+
+    HANDLE hs[1024];
+    int n = SuspendOthers(hs, 1024, at, at + sizeof patch);
+    if (n < 0) { Log("hook: could not pause the game threads - not installing"); return 0; }
+    DWORD old;
+    VirtualProtect(at, sizeof patch, PAGE_EXECUTE_READWRITE, &old);
+    memcpy(at, patch, sizeof patch);
+    VirtualProtect(at, sizeof patch, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), at, sizeof patch);
+    for (int i = 0; i < n; i++) { ResumeThread(hs[i]); CloseHandle(hs[i]); }
+    Log("hook: installed at %p (trampoline %p, stub %p, %d threads paused while patching)", at, tramp, (void *)TfcStub, n);
+    return 1;
+}
+
+static int InstallConvHook(unsigned char *img)
+{
+    unsigned char *at = img + RVA_CONV_START;
+    if (memcmp(at, CONV_BYTES, sizeof CONV_BYTES) != 0) { Log("conv: original bytes differ - not installing"); return 0; }
+    unsigned char *t = (unsigned char *)AllocNear(at);
+    if (!t) { Log("conv: no memory near the exe - not installing"); return 0; }
+    unsigned char *p = t;
+    // save the argument registers, align the stack, ask ConvAllowed(convObj)
+    *p++ = 0x51; *p++ = 0x52; *p++ = 0x41; *p++ = 0x50; *p++ = 0x41; *p++ = 0x51;   // push rcx/rdx/r8/r9
+    *p++ = 0x48; *p++ = 0x83; *p++ = 0xEC; *p++ = 0x28;                             // sub rsp,28h
+    *p++ = 0x89; *p++ = 0xD1;                                                       // mov ecx,edx
+    *p++ = 0x48; *p++ = 0xB8; *(unsigned long long *)p = (unsigned long long)(ULONG_PTR)ConvAllowed; p += 8;  // mov rax,imm64
+    *p++ = 0xFF; *p++ = 0xD0;                                                       // call rax
+    *p++ = 0x48; *p++ = 0x83; *p++ = 0xC4; *p++ = 0x28;                             // add rsp,28h
+    *p++ = 0x41; *p++ = 0x59; *p++ = 0x41; *p++ = 0x58; *p++ = 0x5A; *p++ = 0x59;   // pop r9/r8/rdx/rcx
+    *p++ = 0x85; *p++ = 0xC0;                                                       // test eax,eax
+    *p++ = 0x74; *p++ = 0x18;                                                       // jz block (+24)
+    memcpy(p, CONV_BYTES, sizeof CONV_BYTES); p += sizeof CONV_BYTES;               // original 10 bytes
+    *p++ = 0xFF; *p++ = 0x25; *(int *)p = 0; p += 4;                                // jmp [rip+0]
+    *(unsigned long long *)p = (unsigned long long)(ULONG_PTR)(at + sizeof CONV_BYTES); p += 8;
+    *p++ = 0x31; *p++ = 0xC0; *p++ = 0xC3;                                          // block: xor eax,eax / ret
+    FlushInstructionCache(GetCurrentProcess(), t, (SIZE_T)(p - t));
+
+    long long rel = (long long)(t - (at + 5));
+    if (rel > 0x7FFFFFFFLL || rel < -0x80000000LL) { Log("conv: trampoline out of range"); return 0; }
+    unsigned char patch[10];
+    patch[0] = 0xE9; *(int *)(patch + 1) = (int)rel;
+    for (int i = 5; i < 10; i++) patch[i] = 0x90;
+
+    HANDLE hs[1024];
+    int n = SuspendOthers(hs, 1024, at, at + sizeof patch);
+    if (n < 0) { Log("conv: could not pause the game threads - not installing"); return 0; }
+    DWORD old;
+    VirtualProtect(at, sizeof patch, PAGE_EXECUTE_READWRITE, &old);
+    memcpy(at, patch, sizeof patch);
+    VirtualProtect(at, sizeof patch, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), at, sizeof patch);
+    for (int i = 0; i < n; i++) { ResumeThread(hs[i]); CloseHandle(hs[i]); }
+    Log("conv: guard installed at %p (trampoline %p)", at, t);
+    return 1;
+}
+
+static DWORD WINAPI Worker(LPVOID unused)
+{
+    (void)unused;
+    unsigned char *img = (unsigned char *)GetModuleHandleW(NULL);
+    OpenLog();
+    Log("tfcoop proxy loaded, image base %p", img);
+
+    // wait for the code to be readable and matching (SteamStub unpacks the exe at start-up)
+    int ok = 0;
+    for (int i = 0; i < 300 && !ok; i++) {
+        __try { ok = memcmp(img + RVA_LIMIT_CHECK, CHECK_BYTES, sizeof CHECK_BYTES) == 0; }
+        __except (EXCEPTION_EXECUTE_HANDLER) { ok = 0; }
+        if (!ok) Sleep(100);
+    }
+    if (!ok) { Log("limit check bytes not found - unknown exe build, doing nothing"); return 0; }
+    Log("exe build matches; keeping the network player limit at %d", MAX_PLAYERS);
+
+    g_img = img;
+    g_noGhostSend = FlagFile("tfcoop_noghostsend.txt");
+    if (g_noGhostSend) Log("ghost send pass disabled by flag file");
+    InstallHook(img);
+    InstallConvHook(img);
+
+    volatile unsigned char *limit = img + RVA_LIMIT_BYTE;
+    unsigned long writes = 0, tick = 0;
+    char last[384] = "";
+    for (;;) {
+        unsigned char v = *limit;
+        if (v == 0) {
+            *limit = MAX_PLAYERS;
+            writes++;
+            if (writes <= 20 || writes % 100 == 0) Log("limit byte was 0 -> set to %d (write #%lu)", MAX_PLAYERS, writes);
+        }
+        if (++tick % 5 == 0) {   // every 0.5 s: log the net state when it changes
+            unsigned char *net = *(unsigned char * volatile *)(img + RVA_NETMAN_PTR);
+            int players = -1, starts = -1, finishes = -1;
+            if (net) {
+                players = *(volatile int *)(net + 0x1CC);
+                starts = *(volatile int *)(net + 0x1F8);
+                finishes = *(volatile int *)(net + 0x1FC);
+            }
+            char now[384];
+            _snprintf_s(now, sizeof now, _TRUNCATE,
+                "players=%d startSynchs=%d finishSynchs=%d synching=%d synchDone=%d gameModeOk=%d remoteInGame=%d localInGame=%d pauseFeature=%d playerObj=%d hook=%s",
+                players, starts, finishes, *(volatile int *)(img + RVA_SYNCHING), *(volatile int *)(img + RVA_SYNCH_DONE),
+                *(volatile int *)(img + RVA_GAMEMODE_OK), *(volatile int *)(img + RVA_REMOTE_INGAME),
+                *(volatile int *)(img + RVA_LOCAL_INGAME), *(volatile int *)(img + RVA_PAUSE_FEATURE),
+                *(volatile int *)(img + RVA_PLAYER_OBJ), g_hookCalls ? "running" : "idle");
+            if (strcmp(now, last) != 0) { Log("%s", now); strcpy_s(last, sizeof last, now); }
+        }
+        if (tick % 20 == 10 && g_hookCalls) {   // every 2 s: per-player send queues vs. session slots
+            char q[1024]; size_t o = 0;
+            __try {
+                unsigned char *net = *(unsigned char * volatile *)(img + RVA_NETMAN_PTR);
+                o += _snprintf_s(q + o, sizeof q - o, _TRUNCATE, "queues:");
+                for (int which = 0; which < 2 && net; which++) {
+                    unsigned char *node = *(unsigned char **)(net + (which ? 0x2F0 : 0x2E0));
+                    o += _snprintf_s(q + o, sizeof q - o, _TRUNCATE, " %s[", which ? "other" : "guar");
+                    for (int n = 0; node && n < 6; n++, node = *(unsigned char **)node)
+                        o += _snprintf_s(q + o, sizeof q - o, _TRUNCATE, " dpid=%d cnt=%d bytes=%d;",
+                                         *(int *)(node + 0x10), *(int *)(node + 0x14), *(int *)(node + 0x18));
+                    o += _snprintf_s(q + o, sizeof q - o, _TRUNCATE, " ]");
+                }
+                unsigned char *sess = img + 0x14AA870u;
+                unsigned char *arr = *(unsigned char **)sess;
+                int cnt = *(int *)(sess + 0xC);
+                o += _snprintf_s(q + o, sizeof q - o, _TRUNCATE, " | session slots=%d:", cnt);
+                for (int i = 0; arr && i < cnt && i < 8; i++) {
+                    unsigned char *ref = *(unsigned char **)(arr + i * 0x40 + 0x30);
+                    int live = ref && *(unsigned long long *)(ref + 8) != 0;
+                    o += _snprintf_s(q + o, sizeof q - o, _TRUNCATE, " [%d]%s", i, ref ? (live ? "live" : "dead") : "-");
+                }
+                o += _snprintf_s(q + o, sizeof q - o, _TRUNCATE, " | ownDPID? [F72764]=%d [F722764]=%d",
+                                 *(int *)(img + 0xF72764u), *(int *)(img + 0xF722764u));
+            } __except (EXCEPTION_EXECUTE_HANDLER) {
+                _snprintf_s(q + o, sizeof q - o, _TRUNCATE, " <read fault>");
+            }
+            Log("%s", q);
+        }
+        if (tick % 20 == 5 && g_hookCalls) {   // every 2 s: ghost tables (local = sent from here, remote = received)
+            // cHashSet: +8 bucket array, +0x10 bucket count; bucket node {item, next}; item +0 = obj id.
+            // local ghost +0x10 = last sent position, +0x70 flags; remote ghost +0xC = position (from the
+            // heartbeat handlers 0x1903F0..0x190810, which copy the stored state and overwrite one part).
+            static const struct { unsigned rva, posOff, flagOff; const char *name; } tabs[2] = {
+                { 0x19C61B0u, 0x10, 0x70, "local" }, { 0x19C61D0u, 0x0C, 0x6C, "remote" } };
+            for (int ti = 0; ti < 2; ti++) {
+                char q[2048]; size_t o = 0; int total = 0;
+                __try {
+                    unsigned char *h = img + tabs[ti].rva;
+                    unsigned char **buckets = *(unsigned char ***)(h + 8);
+                    unsigned nb = *(unsigned *)(h + 0x10);
+                    o += _snprintf_s(q + o, sizeof q - o, _TRUNCATE, "ghosts %s (buckets %u):", tabs[ti].name, nb);
+                    for (unsigned b = 0; buckets && b < nb && b < 4096; b++)
+                        for (unsigned char *node = buckets[b]; node; node = *(unsigned char **)(node + 8)) {
+                            unsigned char *it = *(unsigned char **)node;
+                            total++;
+                            if (it && total <= 24) {
+                                float *p = (float *)(it + tabs[ti].posOff);
+                                o += _snprintf_s(q + o, sizeof q - o, _TRUNCATE, " %d(%.1f,%.1f,%.1f f%X)", *(int *)it,
+                                                 p[0], p[1], p[2], *(unsigned short *)(it + tabs[ti].flagOff));
+                            }
+                        }
+                    o += _snprintf_s(q + o, sizeof q - o, _TRUNCATE, " | total %d", total);
+                } __except (EXCEPTION_EXECUTE_HANDLER) {
+                    _snprintf_s(q + o, sizeof q - o, _TRUNCATE, " <read fault>");
+                }
+                Log("%s", q);
+            }
+        }
+        if (tick % 20 == 0 && g_hookCalls) {   // every 2 s: message-flow flags (meanings from static analysis)
+            unsigned char *net = *(unsigned char * volatile *)(img + RVA_NETMAN_PTR);
+            Log("flow: recvPump[F72295C]=%d ghostFrame[19DAF54]=%d simTime[19DAF50]=%d net+380(buffer)=%d net+294(suspend)=%d hookCalls=%lu",
+                *(volatile int *)(img + 0xF72295Cu), *(volatile int *)(img + 0x19DAF54u), *(volatile int *)(img + 0x19DAF50u),
+                net ? *(volatile int *)(net + 0x380) : -1, net ? *(volatile int *)(net + 0x294) : -1, g_hookCalls);
+        }
+        Sleep(100);
+    }
+}
+
+BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
+{
+    (void)reserved;
+    if (reason == DLL_PROCESS_ATTACH) {
+        DisableThreadLibraryCalls(inst);
+        const char *cmd = GetCommandLineA();
+        if (cmd && strstr(cmd, "-multiplayer")) {
+            HANDLE h = CreateThread(NULL, 0, Worker, NULL, 0, NULL);
+            if (h) CloseHandle(h);
+        }
+    }
+    return TRUE;
+}

@@ -1,0 +1,53 @@
+DML1
+
+// Co-op test (copied into res\ by coop_run.ps1 and removed afterwards).
+// The engine's net code creates the other player's stand-in from an archetype named
+// "Default Avatar <player number>" (System Shock 2's gamesys has these; Thief's doesn't, so nothing
+// was created). Children of "Avatar" (Garrett's own parent: physics basics, knock-out and weapon
+// reactions, no AI, no scripts). Hammerite statue model, lit a little so it shows in dark streets.
+
+// Script broadcasts refuse to send from objects whose Network Category is "Local Only" (0), which is
+// probably every object in Thief. Mark the player and the avatars as hosted.
++ObjProp "Garrett" "NetworkCategory" = Hosted
+
+// Ownership test: what do doors, loot and AI look like on each copy once they are "Hosted"?
++ObjProp "Door" "NetworkCategory" = Hosted
++ObjProp "IsLoot" "NetworkCategory" = Hosted
+// Creature (AI) as Hosted makes guards proxies on the client. That crashed in AI conversations (RVA 0x3D4FE8);
+// proxy v4 stops clients from starting conversations.
++ObjProp "Creature" "NetworkCategory" = Hosted
+
+CreateArch "Avatar" "Default Avatar"
+{
+	+ObjProp "NetworkCategory" = Hosted
+	+ObjProp "Scripts"
+	{
+		"Script 0" "ZZAvatarPuppet"
+		"Don't Inherit" FALSE
+	}
+	+ObjProp "ModelName" = "hamstat"
+	// No physics model on purpose: with one, the engine's ghost updates also move the avatar (now that
+	// the proxy flushes the message queues) and put it at 0,0,0. Without one, only the puppet script
+	// (Networking.Broadcast "TfcPos") moves it.
+	+ObjProp "ExtraLight"
+	{
+		"Amount (-1..1)" 0.5
+		"Additive?" TRUE
+	}
+}
+
+CreateArch "Default Avatar" "Default Avatar 1"
+{
+}
+
+CreateArch "Default Avatar" "Default Avatar 2"
+{
+}
+
+CreateArch "Default Avatar" "Default Avatar 3"
+{
+}
+
+CreateArch "Default Avatar" "Default Avatar 4"
+{
+}

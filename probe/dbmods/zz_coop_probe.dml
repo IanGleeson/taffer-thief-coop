@@ -1,0 +1,15 @@
+DML1
+
+// Co-op probe (test only; copied into res\ by coop_run.ps1 and removed afterwards).
+#script "Squirrel"
+
+CreateArch "MetaProperty" "ZZ_CoopProbeMP"
+{
+	+ObjProp "Scripts"
+	{
+		"Script 0" "ZZCoopProbe"
+		"Don't Inherit" FALSE
+	}
+}
+
++MetaProp "Garrett" "ZZ_CoopProbeMP"
