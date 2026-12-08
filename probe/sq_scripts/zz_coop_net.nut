@@ -24,18 +24,16 @@ function TfcNetLog(s)
 // fallback: the first loose water arrow
 function TfcTestItem()
 {
-    if ("testItem" in ::TfcNet && Object.Exists(::TfcNet.testItem)) return ::TfcNet.testItem;
+    if ("testItem" in ::TfcNet) return ::TfcNet.testItem;   // looked up once
+    // list the route bonus items (named TPR_bonus_...); the test target is the first loose one
     local o = 0;
-    try { o = Object.Named("TPR_bonus_miss2_B5_3"); } catch (e) { o = 0; }
-    if (!o) {
-        // list every water arrow with where it is; pick the first one that isn't in Garrett's inventory
-        for (local i = 1; i < 12000; i++) {
-            if (!Object.Exists(i) || !Object.InheritsFrom(i, "Water")) continue;
-            local lk = Link.GetOne("Contains", 0, i), by = lk ? sLink(lk).source : 0;
-            TfcNetLog("test: water arrow " + i + " at " + Object.Position(i) + " contained by " + by
-                      + (by ? " (" + Object.GetName(Object.Archetype(by)) + " at " + Object.Position(by) + ")" : ""));
-            if (!o && by != ::TfcNet.player) o = i;
-        }
+    for (local i = 1; i < 12000; i++) {
+        if (!Object.Exists(i)) continue;
+        local n = Object.GetName(i);
+        if (n == null || n.find("TPR_bonus_") != 0) continue;
+        local lk = Link.GetOne("Contains", 0, i), by = lk ? sLink(lk).source : 0;
+        TfcNetLog("test: bonus " + TfcDescribe(i) + " name " + n + (by ? " contained by " + by : ""));
+        if (!o && !by) o = i;
     }
     ::TfcNet.testItem <- o;
     return o;
@@ -139,6 +137,13 @@ class ZZCoopNet extends SqRootScript
             }
             SetOneShotTimer("TfcNetWatch", 1.0);
         }
+    }
+
+    // something entered (or merged into) Garrett's inventory: log exactly what it was
+    function OnContainer()
+    {
+        local m = message(), o = m.containee;
+        TfcNetLog("pickup: event " + m.event + " " + TfcDescribe(o) + " name " + Object.GetName(o));
     }
 
     // from ZZShotWatch on one of our own arrows
