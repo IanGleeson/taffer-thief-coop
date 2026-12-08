@@ -60,6 +60,14 @@ function TfcMarkWorld()
         local wa = 0;
         try { wa = Property.Get(i, "FrobInfo", "World Action"); wa = (wa == null) ? 0 : wa.tointeger(); } catch (e) { wa = 0; }
         if (wa == 0) continue;
+        if ((wa & 1) == 0 && (wa & 6) == 6 && !Link.AnyExist("Contains", 0, i) && !Object.HasMetaProperty(i, "TFC_NetHostedLocalFrob")) {
+            // scripted consumable (Script|Delete, e.g. crystals): hosted, frob runs on the frobber's machine
+            Object.AddMetaProperty(i, "TFC_NetHostedLocalFrob");
+            ::TfcNet.watch[i] <- "";
+            TfcNetLog("net: marking scripted pickup " + i + " " + Object.GetName(Object.Archetype(i)) + " (hosted, local frob)");
+            n++;
+            continue;
+        }
         if ((wa & 1) == 0) {   // frob does something else (script, delete, tool): watch it, don't mark it
             if (!Link.AnyExist("Contains", 0, i) && !(i in ::TfcNet.watch)) {
                 ::TfcNet.watch[i] <- ""; watched++;
