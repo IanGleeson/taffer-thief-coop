@@ -198,10 +198,17 @@ function TfcApplyLid(d)
     if (!Object.Exists(o)) return;
     if (!("lidApplied" in ::TfcNet)) ::TfcNet.lidApplied <- {};
     ::TfcNet.lidApplied[o] <- v;
-    local ok = true;
-    try { Property.Set(o, "StTweqJoints", "AnimS", v); } catch (e) { ok = false; }
+    // on a proxy (the client's copy of a host-owned object) a plain Set doesn't stick (it's forwarded to the
+    // owner); SetLocal sets it on this machine only
+    local ok = true, how = "Set";
+    if (Networking.IsProxy(o)) {
+        how = "SetLocal";
+        try { Property.SetLocal(o, "StTweqJoints", "AnimS", v); } catch (e) { ok = false; how += " (" + e + ")"; }
+    } else {
+        try { Property.Set(o, "StTweqJoints", "AnimS", v); } catch (e) { ok = false; }
+    }
     ::TfcNet.lids[o] <- TfcLidState(o);
-    TfcNetLog("lid: remote " + o + " AnimS " + v + (ok ? " applied" : " FAILED") + " (now " + ::TfcNet.lids[o] + ", proxy " + Networking.IsProxy(o) + ")");
+    TfcNetLog("lid: remote " + o + " AnimS " + v + " via " + how + (ok ? " applied" : " FAILED") + " (now " + ::TfcNet.lids[o] + ", proxy " + Networking.IsProxy(o) + ")");
 }
 
 // called on the receiving machine by the avatar's script (ZZAvatarPuppet.OnTfcShot)
