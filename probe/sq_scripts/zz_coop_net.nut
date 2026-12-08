@@ -61,11 +61,17 @@ function TfcMarkWorld()
         try { wa = Property.Get(i, "FrobInfo", "World Action"); wa = (wa == null) ? 0 : wa.tointeger(); } catch (e) { wa = 0; }
         if (wa == 0) continue;
         if ((wa & 1) == 0) {   // frob does something else (script, delete, tool): watch it, don't mark it
-            if (!Link.AnyExist("Contains", 0, i) && !(i in ::TfcNet.watch)) { ::TfcNet.watch[i] <- ""; watched++; }
+            if (!Link.AnyExist("Contains", 0, i) && !(i in ::TfcNet.watch)) {
+                ::TfcNet.watch[i] <- ""; watched++;
+                local sc = "";
+                try { for (local k = 0; k < 4; k++) { local v = Property.Get(i, "Scripts", "Script " + k); if (v != null && v != "") sc += " " + v; } } catch (e) {}
+                TfcNetLog("net: watch " + i + " " + Object.GetName(Object.Archetype(i)) + " name '" + Object.GetName(i) + "' worldAction " + wa + " scripts" + sc + " at " + Object.Position(i));
+            }
             continue;
         }   // world action Move = can be picked up
         local clk = Link.GetOne("Contains", 0, i), by = clk ? sLink(clk).source : 0;
         if (by && (by == ::TfcNet.player || Object.InheritsFrom(by, "Avatar"))) { held++; continue; }   // carried by a player
+        if (by && Object.GetName(Object.Archetype(by)) == "Object") { held++; continue; }   // a mod's hidden storage container
         if (by) TfcNetLog("net: marking " + i + " " + Object.GetName(Object.Archetype(i)) + " inside " + by + " " + Object.GetName(Object.Archetype(by)));
         if (Object.HasMetaProperty(i, "TFC_NetHosted")) continue;   // marked by an earlier pass
         Object.AddMetaProperty(i, "TFC_NetHosted");
@@ -80,9 +86,10 @@ function TfcMarkWorld()
 function TfcItemState(o)
 {
     if (!Object.Exists(o)) return "gone";
+    local an = Object.GetName(Object.Archetype(o));
     local lk = Link.GetOne("Contains", 0, o);
     local where = lk ? ("held by " + sLink(lk).source) : "in world";
-    return where + " (cat " + Property.Get(o, "NetworkCategory") + " proxy " + Networking.IsProxy(o) + " hostedHere " + Networking.HostedHere(o) + ")";
+    return an + " " + where + " (cat " + Property.Get(o, "NetworkCategory") + " proxy " + Networking.IsProxy(o) + " hostedHere " + Networking.HostedHere(o) + ")";
 }
 
 // called on the receiving machine by the avatar's script (ZZAvatarPuppet.OnTfcShot)
