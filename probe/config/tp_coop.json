@@ -1,0 +1,13 @@
+{
+  "_about": "Co-op settings. To change them, put a file with this name in Saved Games/Nightdive Studios/Thief Remastered containing only what you want to change, e.g. { \"settings\": { \"onDeath\": \"watch\" } }. The host's settings are used by both players. Mistakes are reported in darkscript.log and skipped.",
+  "_help": {
+    "onDeath": "What happens when one player dies. \"endMission\": the mission fails for both of you, as in the original game. \"watch\": the dead player follows the other player's view until the mission ends; if both die, the mission fails. \"respawn\": the dead player follows the other player's view for respawnDelay seconds, then comes back at respawnAt; if both are dead at once, the mission fails.",
+    "respawnDelay": "Seconds before a dead player comes back (respawn only), 3 to 300.",
+    "respawnAt": "Where a dead player comes back (respawn only). \"partner\": a spot the other player passed through a few seconds earlier. \"start\": where the mission started. \"deathSpot\": where they died."
+  },
+  "settings": {
+    "onDeath": "respawn",
+    "respawnDelay": 10,
+    "respawnAt": "partner"
+  }
+}

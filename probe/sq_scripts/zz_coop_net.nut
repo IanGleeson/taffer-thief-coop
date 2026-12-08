@@ -286,6 +286,121 @@ function TfcSpawnShot(d)
     TfcNetLog("shot: remote " + Object.GetName(arch) + " fired as obj " + o + (ok ? "" : " (no velocity: no physics model?)"));
 }
 
+// ---- player death in co-op ------------------------------------------------------------------------
+// Settings (config/tp_coop.json, Saved Games/tp_coop.json laid over it; the host's values are used by both):
+//   onDeath "endMission" | "watch" | "respawn", respawnDelay (s), respawnAt "partner" | "start" | "deathSpot".
+// The game's own death would fail the mission a few seconds later (a script timer calls EndMission). The
+// proxy (v8) gives us console commands, run with Debug.Command:
+//   tfcoop_hold_death 1|0  refuse EndMission while the local player is dead
+//   tfcoop_revive          player mode back to standing, body rebuilt, death fade lifted
+//   tfcoop_unfade          lift the death fade only (to watch the other player)
+// Each machine handles its own player's death and tells the other one (TfcDead / TfcAlive broadcasts).
+::TfcDeath <- { mode = "respawn", delay = 10.0, at = "partner", dead = false, partnerDead = false, ending = false,
+                start = null, startH = 0.0, deathSpot = null, trail = [], cam = 0, fromHost = false };
+
+function TfcDeathApply(st, from)
+{
+    local D = ::TfcDeath;
+    foreach (k, v in st) {
+        if (k.len() > 0 && k[0] == '_') continue;
+        if (k == "onDeath") {
+            if (typeof v == "string" && ["endMission", "watch", "respawn"].find(v) != null) D.mode = v;
+            else TfcNetLog("settings (" + from + "): onDeath \"" + v + "\" is not endMission, watch or respawn - ignored");
+        } else if (k == "respawnDelay") {
+            if (typeof v == "integer" || typeof v == "float") D.delay = (v < 3) ? 3.0 : (v > 300) ? 300.0 : v.tofloat();
+            else TfcNetLog("settings (" + from + "): respawnDelay must be a number - ignored");
+        } else if (k == "respawnAt") {
+            if (typeof v == "string" && ["partner", "start", "deathSpot"].find(v) != null) D.at = v;
+            else TfcNetLog("settings (" + from + "): respawnAt \"" + v + "\" is not partner, start or deathSpot - ignored");
+        } else TfcNetLog("settings (" + from + "): unknown setting \"" + k + "\" - ignored");
+    }
+}
+
+if ("TPConfig" in getroottable()) {
+    local cfg = ::TPConfig.Load("[COOP]", ::TPConfig.Root(), "tp_coop.json");
+    if ("settings" in cfg) TfcDeathApply(cfg.settings, "settings file");
+} else print("[COOP] settings reader (tp_config.nut) missing - co-op death uses its defaults");
+
+// The client takes the host's settings ("mode delay at"), so both machines agree.
+function TfcDeathFromHost(d)
+{
+    local p = split(d.tostring(), " ");
+    if (p.len() < 3) return;
+    local D = ::TfcDeath, was = D.mode + " " + D.delay + " " + D.at;
+    TfcDeathApply({ onDeath = p[0], respawnDelay = p[1].tofloat(), respawnAt = p[2] }, "host");
+    if (!D.fromHost || was != D.mode + " " + D.delay + " " + D.at) TfcNetLog("death: using the host's settings: " + D.mode + " " + D.delay + " s " + D.at);
+    D.fromHost = true;
+}
+
+function TfcPartnerAvatar()
+{
+    local other = (Networking.MyPlayerNum() == 1) ? 2 : 1, av = Networking.PlayerNumToObj(other);
+    return (av && Object.Exists(av)) ? av : 0;
+}
+
+// a spot the other player passed through at least 2 s ago and is now 2.5 ft or more away from (open floor)
+function TfcPartnerSpot()
+{
+    local av = TfcPartnerAvatar(), t = ::TfcDeath.trail;
+    if (!av) return null;
+    local now = Object.Position(av);
+    for (local i = t.len() - 3; i >= 0; i--) if ((t[i] - now).Length() >= 2.5) return t[i];
+    return null;
+}
+
+// over the other player's shoulder: a marker riding their avatar, the camera on the marker
+function TfcWatchPartner()
+{
+    local D = ::TfcDeath, av = TfcPartnerAvatar();
+    if (!av || D.cam) return;
+    local cam = Object.BeginCreate(Object.Named("Marker"));
+    Object.Teleport(cam, Object.Position(av), Object.Facing(av));
+    Object.EndCreate(cam);
+    try {
+        local l = Link.Create(LinkTools.LinkKindNamed("DetailAttachement"), cam, av);
+        LinkTools.LinkSetData(l, "Type", 0);
+        LinkTools.LinkSetData(l, "rel pos", vector(-6.0, -1.5, 2.5));   // behind, over the right shoulder
+        LinkTools.LinkSetData(l, "rel rot", vector(0, 0, 0));
+    } catch (e) { TfcNetLog("death: camera marker not attached: " + e); Object.Destroy(cam); return; }
+    D.cam = cam;
+    Camera.DynamicAttach(cam);
+}
+
+function TfcStopWatching()
+{
+    local D = ::TfcDeath;
+    try { if (D.cam) Camera.CameraReturn(D.cam); } catch (e) {}
+    try { if (Camera.IsRemote()) Camera.ForceCameraReturn(); } catch (e) {}
+    if (D.cam && Object.Exists(D.cam)) Object.Destroy(D.cam);
+    D.cam = 0;
+}
+
+function TfcEndMissionNow(why)
+{
+    TfcStopWatching();
+    Debug.Command("tfcoop_hold_death", "-1");
+    TfcNetLog("death: " + why);
+    DarkGame.EndMission();
+}
+
+function TfcRespawn(plr)
+{
+    local D = ::TfcDeath, spot = null, how = D.at;
+    if (how == "partner") { spot = TfcPartnerSpot(); if (spot == null) how = "deathSpot"; }
+    if (how == "start") { spot = D.start; if (spot == null) how = "deathSpot"; }
+    if (spot == null) { spot = D.deathSpot; how = "deathSpot"; }
+    TfcStopWatching();
+    Debug.Command("tfcoop_revive");
+    try { Damage.Resurrect(plr, 0); } catch (e) {}
+    local mx = Property.Get(plr, "MAX_HP");
+    Property.SetSimple(plr, "HitPoints", (mx == null) ? 15 : mx);
+    Object.Teleport(plr, spot + vector(0, 0, 0.5), vector(0, 0, (how == "start") ? D.startH : Object.Facing(plr).z));
+    Debug.Command("tfcoop_hold_death", "0");
+    D.dead = false;
+    Networking.Broadcast(plr, "TfcAlive", false, how);
+    TfcNetLog("death: respawned at " + how + " " + spot + ", hp " + Property.Get(plr, "HitPoints"));
+}
+
 class ZZCoopNet extends SqRootScript
 {
     function OnBeginScript()
@@ -298,6 +413,12 @@ class ZZCoopNet extends SqRootScript
     {
         local n = message().name;
         if (n == "TfcNetStart") {
+            ::TfcDeath.start = Object.Position(self); ::TfcDeath.startH = Object.Facing(self).z;
+            if (("TFC_TEST" in getroottable()) && ::TFC_TEST.find("die_") == 0) {   // die_end / die_watch / die_respawn
+                ::TfcDeath.mode = (::TFC_TEST == "die_end") ? "endMission" : (::TFC_TEST == "die_watch") ? "watch" : "respawn";
+                ::TfcDeath.delay = 5.0;
+                TfcNetLog("test: death mode " + ::TfcDeath.mode + " (respawn delay 5 s)");
+            }
             if (!::TfcNet.marked) TfcMarkWorld();
             SetOneShotTimer("TfcNetWatch", 1.0);
             SetOneShotTimer("TfcLidPoll", 0.25);
@@ -320,6 +441,10 @@ class ZZCoopNet extends SqRootScript
             }
             foreach (o, st in clone ::TfcNet.watch) if (st == "gone") delete ::TfcNet.watch[o];   // ids get reused
             if (::TfcNet.tick == 10) TfcMarkWorld();   // catch objects created after load (route bonuses?)
+            local D = ::TfcDeath, pav = TfcPartnerAvatar();
+            if (pav && !D.partnerDead) { D.trail.append(Object.Position(pav)); if (D.trail.len() > 12) D.trail.remove(0); }
+            if (Networking.MyPlayerNum() == 1 && Networking.NumPlayers() >= 2 && (::TfcNet.tick == 3 || ::TfcNet.tick % 20 == 0))
+                Networking.Broadcast(self, "TfcCfg", false, format("%s %f %s", D.mode, D.delay, D.at));
             // test helper (driven crystal test): once both players are in, put them in front of the water
             // crystal's alcove (Bafford, crystal at 104.5 -150.7 -3.6, alcove opens to the south). The spots
             // are where arrows were launched earlier (open air), so the player drops to the floor.
@@ -336,6 +461,10 @@ class ZZCoopNet extends SqRootScript
                     // avatar test: the client walks itself (pushed by velocity, so physics keeps it on the floor),
                     // the host stays put and watches the client's avatar; no input needed
                     if (Networking.MyPlayerNum() == 2) { ::TfcNet.walkStep <- 0; SetOneShotTimer("TfcWalk", 0.05); TfcNetLog("test: client starts walking"); }
+                } else if (::TFC_TEST.find("die_") == 0) {
+                    // death tests: the client dies 6 s from now (late enough for the harness screenshots)
+                    if (Networking.MyPlayerNum() == 2) SetOneShotTimer("TfcKill", 6.0);
+                    else if (::TFC_TEST == "die_respawn") { ::TfcNet.walkStep <- 0; SetOneShotTimer("TfcWalk", 0.05); }   // the host walks: a trail to respawn on
                 } else if (::TFC_TEST == "guard") {
                     if (Networking.MyPlayerNum() == 2) TfcGuardTest(self);
                 } else TfcPlaceTest(self, ::TFC_TEST);
@@ -345,6 +474,29 @@ class ZZCoopNet extends SqRootScript
                 if (av) try { TfcGuardWatch(av); } catch (e) { TfcNetLog("guard watch error " + e); }
             }
             SetOneShotTimer("TfcNetWatch", 1.0);
+        } else if (n == "TfcDieWatch") {   // test log: hp and height every 0.5 s
+            local p = Object.Position(self);
+            TfcNetLog(format("die t+%.1f: hp %s z %.2f%s", ::TfcNet.dieT * 0.5, Property.Get(self, "HitPoints") + "", p.z, Camera.IsRemote() ? " (watching)" : ""));
+            if (++::TfcNet.dieT < 40) SetOneShotTimer("TfcDieWatch", 0.5);
+        } else if (n == "TfcKill") {
+            TfcNetLog("test: killing " + ((Networking.MyPlayerNum() == 1) ? "the host" : "the client"));
+            ::TfcNet.dieT <- 0; SetOneShotTimer("TfcDieWatch", 0.5);
+            Damage.Damage(self, 0, 100, 0);
+        } else if (n == "TfcDeathWatch") {   // after the fall: see again and follow the other player
+            local D = ::TfcDeath;
+            if (!D.dead || D.ending) return;
+            Debug.Command("tfcoop_unfade");
+            if (!D.cam) {
+                TfcWatchPartner();
+                DarkUI.TextMessage((D.mode == "respawn") ? format("You are dead. You'll be back in %d seconds.", D.delay.tointeger()) : "You are dead. You can watch your partner.", 0, 5000);
+            }
+        } else if (n == "TfcRespawn") {
+            if (::TfcDeath.dead && !::TfcDeath.ending) TfcRespawn(self);
+        } else if (n == "TfcEndBoth") {   // the mission is lost for both: tell the other machine, then end ours
+            Networking.Broadcast(self, "TfcEndNow", false, "");
+            TfcEndMissionNow("ending the mission for both");
+        } else if (n == "TfcEndFallback") {   // the other machine never said it ended: end ours anyway
+            if (::TfcDeath.ending) TfcEndMissionNow("no word from the other player, ending the mission");
         } else if (n == "TfcWalk") {
             // 8 s cycle at 20 Hz: 3 s forward, 1 s still, 3 s back, 1 s still; 6 ft/s (a brisk walk)
             local k = ::TfcNet.walkStep++ % 160;
@@ -361,6 +513,58 @@ class ZZCoopNet extends SqRootScript
             }
             SetOneShotTimer("TfcWalk", 0.05);
         }
+    }
+
+    // our player died (co-op only; on your own the game's death runs as usual)
+    function OnSlain()
+    {
+        if (!Networking.IsMultiplayer() || Networking.NumPlayers() < 2) return;
+        local D = ::TfcDeath;
+        if (D.dead) return;
+        D.dead = true;
+        D.deathSpot = Object.Position(self);
+        if (D.mode == "endMission" || D.partnerDead) {
+            // the mission fails for both. We end it ourselves 3 s from now (the fall plays first) and tell the
+            // other machine the moment we do: whoever leaves the mission first makes the other one pause
+            // (network pause), so both must leave together.
+            TfcNetLog("death: dead (" + D.mode + (D.partnerDead ? ", partner already dead" : "") + "), mission fails");
+            Debug.Command("tfcoop_hold_death", "1");
+            Networking.Broadcast(self, "TfcDead", false, D.partnerDead ? "all" : "end");
+            D.ending = true;
+            SetOneShotTimer("TfcEndBoth", 3.0);
+            return;
+        }
+        Debug.Command("tfcoop_hold_death", "1");
+        Networking.Broadcast(self, "TfcDead", false, D.mode);
+        TfcNetLog("death: dead (" + D.mode + ")" + ((D.mode == "respawn") ? format(", back in %.0f s at %s", D.delay, D.at) : ""));
+        SetOneShotTimer("TfcDeathWatch", 2.5);
+        SetOneShotTimer("TfcDeathWatch", 4.5);   // again, in case the death fade started late
+        if (D.mode == "respawn") SetOneShotTimer("TfcRespawn", D.delay);
+    }
+
+    // from the other player's avatar (ZZAvatarPuppet): they died / came back
+    function OnTfcPartnerDead()
+    {
+        local D = ::TfcDeath, how = message().data + "";
+        D.partnerDead = true;
+        TfcNetLog("death: partner died (" + how + ")");
+        if (how == "end" || how == "all") {
+            // they end the mission for both in 3 s and send TfcEndNow as they do (OnTfcPartnerEndNow)
+            DarkUI.TextMessage((how == "end") ? "Your partner has been killed. The mission is lost." : "You have both been killed. The mission is lost.", 0, 4000);
+            D.ending = true;
+            SetOneShotTimer("TfcEndFallback", 8.0);
+        } else DarkUI.TextMessage((how == "respawn") ? "Your partner has been killed. They'll be back soon." : "Your partner has been killed.", 0, 4000);
+        if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "die_watch" && Networking.MyPlayerNum() == 1 && !D.dead)
+            SetOneShotTimer("TfcKill", 10.0);   // test: the host dies too, 10 s later -> both dead
+    }
+
+    function OnTfcPartnerEndNow() { TfcEndMissionNow("the other player ended the mission"); }
+
+    function OnTfcPartnerAlive()
+    {
+        ::TfcDeath.partnerDead = false;
+        TfcNetLog("death: partner is back (" + message().data + ")");
+        DarkUI.TextMessage("Your partner is back.", 0, 3000);
     }
 
     // something entered (or merged into) Garrett's inventory: log exactly what it was

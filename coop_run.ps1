@@ -21,6 +21,8 @@ $resMade = $false
 if ($probe) {
   if (Test-Path "$G\res") { "res\ already exists - abort (probe needs a clean res\)"; exit 1 }
   Copy-Item "$G\mods-src\_coop\probe" "$G\res" -Recurse; $resMade = $true
+  # settings reader for config\tp_coop.json (build.py fills in the version; 0 lets an installed mod's newer copy win)
+  [System.IO.File]::WriteAllText("$G\res\sq_scripts\tp_config.nut", ([System.IO.File]::ReadAllText("$G\mods-src\_shared\sq\tp_config.nut") -replace '__SHARED_VERSION__', '0'))
   Remove-Item "$SG\coop_probe_*.txt" -ErrorAction SilentlyContinue
   # test=<name>: tell the probe scripts which driven test to run (::TFC_TEST)
   foreach ($opt in $args) { if ("$opt" -match '^test=(\w+)$') { [System.IO.File]::WriteAllText("$G\res\sq_scripts\zz_coop_testcfg.nut", "::TFC_TEST <- `"$($Matches[1])`";`r`n"); "test: $($Matches[1])" } }

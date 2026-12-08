@@ -16,6 +16,7 @@
 //  - logs to Saved Games\Nightdive Studios\Thief Remastered\tfcoop_<pid>.log.
 //
 // v7 patches the frob pickup gate (41FEB3) and waits 1.5 s after load before the synch.
+// v8 (co-op death): EndMission gate + console commands tfcoop_hold_death / tfcoop_revive for the script.
 // v6 sends loop message 0x400 from the main loop like System Shock 2 (see LoopExtra).
 // v3 adds a detour (see TfcHook below and tfc_stub.asm) that calls the game's own netman StartSynch
 // once per mission load on the game thread, because Thief never calls it, and logs the synch state.
@@ -30,6 +31,7 @@
 #include <string.h>
 #include <share.h>
 #include <tlhelp32.h>
+#include <stdlib.h>
 
 #define FWD(name) __pragma(comment(linker, "/export:" #name "=C:\\Windows\\System32\\dxgi." #name))
 FWD(ApplyCompatResolutionQuirking)
@@ -249,8 +251,14 @@ static volatile int g_loop400 = 0;
 static volatile unsigned long g_loop400Sent;
 static ULONGLONG g_loop400Last;
 
+static void RegisterCommands(void);
+static void SnapshotBody(void);
+static int PlayerMode(void);
+static volatile int g_cmdsRegistered;
 static void __cdecl LoopExtra(unsigned char *loop, unsigned char *frameInfo)
 {
+    if (!g_cmdsRegistered) RegisterCommands();   // game thread, after start-up registration
+    SnapshotBody();
     if (!*(volatile int *)(g_img + RVA_NET_ACTIVE)) return;   // only in a network session
     ULONGLONG now = GetTickCount64();
     unsigned elapsed = (unsigned)(now - g_loop400Last);
@@ -264,6 +272,233 @@ static void __cdecl LoopExtra(unsigned char *loop, unsigned char *frameInfo)
     typedef int (*SendFn)(void *self, int msg, void *data, int flags);
     (*(SendFn **)disp)[0x18 / 8](disp, 0x400, &d, 1);
     if (++g_loop400Sent == 1) Log("loop: first loop message 0x400 sent to all loop clients");
+}
+
+// --- player death in co-op (v8) ------------------------------------------------------------------------
+// Thief ends the mission a few seconds after the player dies (and on "use weapon" while dead) through
+// EndMission (RVA 0x438550 -> game shell; the metagame then picks the "death" debrief because
+// MISSION_COMPLETE is unset). The co-op script decides what death does (zz_coop_net.nut: end the mission
+// for both / watch the other player / respawn) and talks to us through two console commands we register
+// (scripts run them with Debug.Command):
+//   tfcoop_hold_death 1|0|-1  (-1 = 0 and no revive grace: the script ends the mission on purpose) while 1, EndMission is refused while the local player is dead (mode 7) or was
+//                          ...; and for 10 s after tfcoop_revive (the death script's timer) even with hold 0.
+//                          MISSION_COMPLETE set always lets EndMission through.
+//   tfcoop_revive          player mode back to 0 (standing) through the game's own SetPlayerMode, body
+//                          rebuilt, death fade lifted
+//   tfcoop_unfade          lift the death fade only (the dead player watches the other one)
+static void *AllocNear(unsigned char *target);
+static int SuspendOthers(HANDLE *hs, int max, unsigned char *lo, unsigned char *hi);
+#define RVA_END_MISSION   0x438550u
+static const unsigned char ENDM_BYTES[6] = { 0x40, 0x53, 0x48, 0x83, 0xEC, 0x20 };   // push rbx / sub rsp,20h
+#define RVA_FN_SETPLAYERMODE 0x1A1DB0u   // void SetPlayerMode(int mode): 0 stand ... 7 dead
+#define RVA_PLAYER_MODE_PTR  0xF71EB80u  // player mode struct*, +0x24 = mode, +0x40 fade start, +0x44 fade rate
+#define RVA_SIM_TIME_MS      0x19DAF50u  // sim time in ms (the fade code reads it)
+#define RVA_CMD_SETS         0x19C4C98u  // int: number of registered command arrays (max 0x100)
+#define RVA_CMD_TABLE        0x19E4490u  // command array pointers
+#define RVA_CMD_COUNTS       0x19E4C90u  // int per array: number of commands in it
+#define RVA_SERVICE_MGR      0xF6F5200u  // service manager*: vtable[0] = QueryInterface(iid, &out), 0 = ok
+#define RVA_IID_QUESTDATA    0xC8DA88u   // the quest-data interface the metagame asks for MISSION_COMPLETE
+static volatile int g_holdDeath = 0, g_cmdsRegistered = 0;
+static volatile unsigned long g_endBlocked;
+static ULONGLONG g_revivedAt;   // the script's death timer can still call EndMission just after a revive
+
+// The death routine (0x1A2DF0) collapses the player's physics model: every sub-model offset (array at
+// model+0x124, 12 bytes each, count at +0x1C) is zeroed, every sub-model position (array at +0x11C,
+// 0x50 bytes each: three copies at +0, +0x18, +0x30) set to the centre, and a random spin is added
+// (rotational velocity at +0x48 of model+0x154 when [[model+0xE8]] == 3, else of [model+0x21C]).
+// We keep a copy of the offsets while the player is alive and put the body back together on revive.
+#define RVA_PHYS_MODELS   0x19D10BCu   // hash set obj -> physics model
+#define RVA_FN_HASHLOOKUP 0x40210u     // HashSet_Lookup(set, out {?, node**}, key)
+#define MAX_SUBMODELS 8
+static float g_subOff[MAX_SUBMODELS][3];
+static int g_subCount;
+
+static unsigned char *PlayerModel(void)
+{
+    int plr = *(volatile int *)(g_img + RVA_PLAYER_OBJ);
+    if (!plr) return NULL;
+    struct { void *a; unsigned char **node; } r = { 0, 0 };
+    typedef void (*LookupFn)(void *, void *, long long);
+    ((LookupFn)(g_img + RVA_FN_HASHLOOKUP))(g_img + RVA_PHYS_MODELS, &r, (long long)plr);
+    return (r.node && *r.node) ? *r.node : NULL;
+}
+
+static void SnapshotBody(void)   // game thread, every frame while alive
+{
+    if (PlayerMode() == 7) return;
+    unsigned char *m = PlayerModel();
+    if (!m) return;
+    int n = *(int *)(m + 0x1C);
+    float *off = *(float **)(m + 0x124);
+    if (n <= 0 || n > MAX_SUBMODELS || !off) return;
+    float zero = 1;
+    for (int i = 0; i < n * 3; i++) if (off[i] != 0.0f) zero = 0;
+    if (zero) return;                       // already collapsed: keep the last good copy
+    memcpy(g_subOff, off, (size_t)n * 12);
+    g_subCount = n;
+}
+
+static void RestoreBody(void)
+{
+    unsigned char *m = PlayerModel();
+    if (!m || g_subCount <= 0 || *(int *)(m + 0x1C) != g_subCount) { Log("death: body not restored (model %p, saved %d)", m, g_subCount); return; }
+    float *off = *(float **)(m + 0x124), *ctr = (float *)(m + 0x44);
+    unsigned char *pos = *(unsigned char **)(m + 0x11C);
+    memcpy(off, g_subOff, (size_t)g_subCount * 12);
+    // sPosition = { vector pos; short cell, hint; angvec { bank, pitch, heading } }: the body upright, keep heading
+    short *ang = (short *)(m + 0x54);
+    ang[0] = 0; ang[1] = 0;
+    for (int i = 0; i < g_subCount && pos; i++)
+        for (int c = 0; c < 3; c++) {
+            unsigned char *b = pos + i * 0x50 + c * 0x18;
+            float v[3] = { ctr[0] + g_subOff[i][0], ctr[1] + g_subOff[i][1], ctr[2] + g_subOff[i][2] };
+            memcpy(b, v, 12);
+            short *sa = (short *)(b + 0x10);
+            sa[0] = 0; sa[1] = 0; sa[2] = ang[2];
+        }
+    unsigned char *dyn = (**(int **)(m + 0xE8) == 3) ? m + 0x154 : *(unsigned char **)(m + 0x21C);
+    if (dyn) { float z[3] = { 0, 0, 0 }; memcpy(dyn + 0x48, z, 12); }
+    Log("death: body restored (%d sub-models, head offset %.2f %.2f %.2f)", g_subCount, g_subOff[0][0], g_subOff[0][1], g_subOff[0][2]);
+}
+
+static int MissionComplete(void)   // the quest var the metagame reads to choose success or death
+{
+    void **mgr = *(void ** volatile *)(g_img + RVA_SERVICE_MGR), **q = NULL;
+    if (!mgr) return 0;
+    typedef int (*QIFn)(void *, const void *, void ***);
+    if ((*(QIFn **)mgr)[0](mgr, g_img + RVA_IID_QUESTDATA, &q) != 0 || !q) return 0;
+    typedef int (*GetFn)(void *, const char *);
+    typedef unsigned long (*RelFn)(void *);
+    int v = (*(GetFn **)q)[0x28 / 8](q, "MISSION_COMPLETE");
+    (*(RelFn **)q)[0x10 / 8](q);
+    return v;
+}
+
+static int PlayerMode(void)
+{
+    unsigned char *pm = *(unsigned char * volatile *)(g_img + RVA_PLAYER_MODE_PTR);
+    return pm ? *(volatile int *)(pm + 0x24) : -1;
+}
+
+static int __cdecl EndMissionAllowed(void *ret)
+{
+    int mode = PlayerMode();
+    void *bt[8]; USHORT n = RtlCaptureStackBackTrace(1, 8, bt, NULL);
+    char trace[160] = ""; size_t at = 0;
+    for (USHORT i = 0; i < n && at < sizeof trace - 12; i++) {
+        unsigned long long a = (unsigned long long)(ULONG_PTR)bt[i], b = (unsigned long long)(ULONG_PTR)g_img;
+        at += (size_t)sprintf_s(trace + at, sizeof trace - at, " %llX", (a >= b && a < b + 0x10000000ULL) ? a - b : a);
+    }
+    int recent = g_revivedAt && GetTickCount64() - g_revivedAt < 10000;
+    if ((g_holdDeath && mode == 7) || recent) {   // a co-op revive always gets the grace window
+        int done = MissionComplete();
+        if (!done) {
+            if (++g_endBlocked <= 5 || g_endBlocked % 50 == 0)
+                Log("death: EndMission refused (%s, co-op), caller %p, %lu refused; trace%s",
+                    mode == 7 ? "player dead" : "just revived", ret, g_endBlocked, trace);
+            return 0;
+        }
+        Log("death: EndMission allowed under hold: MISSION_COMPLETE is set");
+        return 1;
+    }
+    Log("death: EndMission allowed (player mode %d, hold %d), caller %p; trace%s", mode, g_holdDeath, ret, trace);
+    return 1;
+}
+
+static void __cdecl CmdHoldDeath(const char *arg)
+{
+    int v = arg ? atoi(arg) : 0;
+    g_holdDeath = (v > 0);
+    if (v < 0) g_revivedAt = 0;   // -1: the script ends the mission on purpose, no grace either
+    Log("death: tfcoop_hold_death %s -> hold %d (player mode %d)", arg ? arg : "(none)", g_holdDeath, PlayerMode());
+}
+
+// Undo the death fade: the renderer (0x5707D7) fades by (simTime - [pm+40h]) * [pm+44h]; a negative rate
+// fades back in from black (1 s here), 0 = no fade.
+static void FadeIn(void)
+{
+    unsigned char *pm = *(unsigned char * volatile *)(g_img + RVA_PLAYER_MODE_PTR);
+    if (!pm) return;
+    *(volatile int *)(pm + 0x40) = *(volatile int *)(g_img + RVA_SIM_TIME_MS);
+    *(volatile float *)(pm + 0x44) = -0.001f;
+}
+
+static void __cdecl CmdRevive(void)
+{
+    int before = PlayerMode();
+    typedef void (*SetModeFn)(int);
+    if (before == 7) { ((SetModeFn)(g_img + RVA_FN_SETPLAYERMODE))(0); RestoreBody(); }
+    g_revivedAt = GetTickCount64();
+    FadeIn();
+    Log("death: tfcoop_revive, player mode %d -> %d", before, PlayerMode());
+}
+
+static void __cdecl CmdUnfade(void)   // a dead player who watches the other one needs to see
+{
+    FadeIn();
+    Log("death: tfcoop_unfade (player mode %d)", PlayerMode());
+}
+
+// Dark console command descriptor (0x28 bytes): name, type (0 = no argument, 5 = string argument),
+// function, help text, flags (ANDed with a global mask at dispatch: 0 = never runs; the engine uses -1).
+typedef struct { const char *name; int type; int pad; void *fn; const char *help; unsigned long long flags; } DarkCmd;
+static DarkCmd g_cmds[3] = {
+    { "tfcoop_hold_death", 5, 0, (void *)CmdHoldDeath, "Co-op: 1 keeps the mission going while the local player is dead", 0xFFFFFFFFull },
+    { "tfcoop_revive",     0, 0, (void *)CmdRevive,    "Co-op: bring the dead local player back to standing", 0xFFFFFFFFull },
+    { "tfcoop_unfade",     0, 0, (void *)CmdUnfade,    "Co-op: lift the death fade-out (dead player watching the other)", 0xFFFFFFFFull },
+};
+
+static void RegisterCommands(void)   // game thread only
+{
+    int *sets = (int *)(g_img + RVA_CMD_SETS);
+    void **table = (void **)(g_img + RVA_CMD_TABLE);
+    int *counts = (int *)(g_img + RVA_CMD_COUNTS);
+    g_cmdsRegistered = 1;
+    if (*sets < 0 || *sets >= 0x100) { Log("commands: table full or unknown (%d) - not registering", *sets); return; }
+    for (int i = 0; i < *sets; i++) if (table[i] == (void *)g_cmds) return;
+    table[*sets] = g_cmds;
+    counts[*sets] = (int)(sizeof g_cmds / sizeof g_cmds[0]);
+    (*sets)++;
+    Log("commands: tfcoop_hold_death, tfcoop_revive, tfcoop_unfade registered (command set %d)", *sets - 1);
+}
+
+static int InstallEndMissionGate(unsigned char *img)
+{
+    unsigned char *at = img + RVA_END_MISSION;
+    if (memcmp(at, ENDM_BYTES, sizeof ENDM_BYTES) != 0) { Log("death: EndMission bytes differ - gate not installed"); return 0; }
+    unsigned char *t = (unsigned char *)AllocNear(at);
+    if (!t) { Log("death: no memory near the exe - gate not installed"); return 0; }
+    unsigned char *p = t;
+    *p++ = 0x51; *p++ = 0x52; *p++ = 0x41; *p++ = 0x50; *p++ = 0x41; *p++ = 0x51;   // push rcx/rdx/r8/r9
+    *p++ = 0x48; *p++ = 0x83; *p++ = 0xEC; *p++ = 0x28;                             // sub rsp,28h
+    *p++ = 0x48; *p++ = 0x8B; *p++ = 0x4C; *p++ = 0x24; *p++ = 0x48;                // mov rcx,[rsp+48h] (return address)
+    *p++ = 0x48; *p++ = 0xB8; *(unsigned long long *)p = (unsigned long long)(ULONG_PTR)EndMissionAllowed; p += 8;
+    *p++ = 0xFF; *p++ = 0xD0;                                                       // call rax
+    *p++ = 0x48; *p++ = 0x83; *p++ = 0xC4; *p++ = 0x28;                             // add rsp,28h
+    *p++ = 0x41; *p++ = 0x59; *p++ = 0x41; *p++ = 0x58; *p++ = 0x5A; *p++ = 0x59;   // pop r9/r8/rdx/rcx
+    *p++ = 0x85; *p++ = 0xC0;                                                       // test eax,eax
+    *p++ = 0x74; *p++ = (unsigned char)(sizeof ENDM_BYTES + 14);                    // jz refuse
+    memcpy(p, ENDM_BYTES, sizeof ENDM_BYTES); p += sizeof ENDM_BYTES;               // original 6 bytes
+    *p++ = 0xFF; *p++ = 0x25; *(int *)p = 0; p += 4;                                // jmp [rip+0]
+    *(unsigned long long *)p = (unsigned long long)(ULONG_PTR)(at + sizeof ENDM_BYTES); p += 8;
+    *p++ = 0xC3;                                                                    // refuse: ret
+    FlushInstructionCache(GetCurrentProcess(), t, (SIZE_T)(p - t));
+
+    long long rel = (long long)(t - (at + 5));
+    if (rel > 0x7FFFFFFFLL || rel < -0x80000000LL) { Log("death: trampoline out of range"); return 0; }
+    unsigned char patch[6];
+    patch[0] = 0xE9; *(int *)(patch + 1) = (int)rel; patch[5] = 0x90;
+    HANDLE hs[1024];
+    int n = SuspendOthers(hs, 1024, at, at + sizeof patch);
+    if (n < 0) { Log("death: could not pause the game threads - gate not installed"); return 0; }
+    DWORD old;
+    VirtualProtect(at, sizeof patch, PAGE_EXECUTE_READWRITE, &old);
+    memcpy(at, patch, sizeof patch);
+    VirtualProtect(at, sizeof patch, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), at, sizeof patch);
+    for (int i = 0; i < n; i++) { ResumeThread(hs[i]); CloseHandle(hs[i]); }
+    Log("death: EndMission gate installed at %p (trampoline %p)", at, t);
+    return 1;
 }
 
 static int __cdecl ConvAllowed(int convObj)
@@ -479,6 +714,8 @@ static DWORD WINAPI Worker(LPVOID unused)
     InstallConvHook(img);
     if (FlagFile("tfcoop_noloop400.txt")) Log("loop: 0x400 sender disabled by flag file (old hand-copied path)");
     else g_loop400 = InstallLoopHook(img);
+    if (FlagFile("tfcoop_nodeathgate.txt")) Log("death: EndMission gate disabled by flag file");
+    else InstallEndMissionGate(img);
     if (FlagFile("tfcoop_nopickupgate.txt")) Log("pickup gate patch disabled by flag file");
     else PatchVerified(img + RVA_PICKUP_GATE, PICKUP_OLD, PICKUP_NEW, sizeof PICKUP_OLD, "pickup gate");
 

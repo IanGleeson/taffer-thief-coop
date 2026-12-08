@@ -73,6 +73,11 @@ class ZZAvatarPuppet extends SqRootScript
     // the other player fired an arrow: fire a local copy with the same flight (zz_coop_net.nut)
     function OnTfcLid() { try { ::TfcApplyLid(message().data); } catch (e) { print("[COOP] lid apply error " + e); } }
     function OnTfcShot() { try { ::TfcSpawnShot(message().data); } catch (e) { print("[COOP] shot spawn error " + e); } }
+    // co-op death (zz_coop_net.nut): the other player died / came back; the host's death settings
+    function OnTfcDead() { SendMessage(::TfcNet.player, "TfcPartnerDead", message().data); }
+    function OnTfcAlive() { SendMessage(::TfcNet.player, "TfcPartnerAlive", message().data); }
+    function OnTfcEndNow() { SendMessage(::TfcNet.player, "TfcPartnerEndNow", message().data); }
+    function OnTfcCfg() { try { ::TfcDeathFromHost(message().data); } catch (e) { print("[COOP] settings from host error " + e); } }
 
     function OnTfcPos()
     {

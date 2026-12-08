@@ -4,7 +4,7 @@
 #   Starts coop_run.ps1 <tag> probe manual test=<test>, waits until both copies are in the mission and the
 #   test's placement has happened, screenshots both, frobs (right mouse) in the chosen window, screenshots
 #   again, closes both copies (coop_run then cleans up) and prints the [COOP] log lines.
-param([string]$Tag = 'd1', [string]$Test = 'lever', [int]$Wait = 25, [string]$Frob = 'client', [int]$Shots = 0)
+param([string]$Tag = 'd1', [string]$Test = 'lever', [int]$Wait = 25, [string]$Frob = 'client', [int]$Shots = 0, [string]$ShotsOf = 'host')
 $G = 'd:\SteamLibrary\steamapps\common\Thief The Dark Project Remastered'
 $C = "$G\mods-src\_coop"
 $T = "$G\_dromed\tools\tg.ps1"
@@ -24,7 +24,8 @@ $A = $ps[0].Id; $B = $ps[-1].Id
 function Shot([int]$id, [string]$name) { $env:TG_PID = "$id"; & powershell -NoProfile -File $T shot "$Q\$Tag`_$name.png" 1280 | Out-Null; $env:TG_PID = $null; "shot $name" }
 function Front([int]$id) { & powershell -NoProfile -File "$C\mp2.ps1" front $id | Out-Null; Start-Sleep -Milliseconds 700 }
 Front $B; Shot $B 'client_before'; Front $A; Shot $A 'host_before'
-for ($i = 1; $i -le $Shots; $i++) { Start-Sleep -Milliseconds 1500; Shot $A "host_$i" }
+if ($ShotsOf -eq 'client') { Front $B }
+for ($i = 1; $i -le $Shots; $i++) { Start-Sleep -Milliseconds 1500; if ($ShotsOf -eq 'client') { Shot $B "client_$i" } else { Shot $A "host_$i" } }
 if ($Frob -ne 'none') {
     $id = if ($Frob -eq 'host') { $A } else { $B }
     Front $id; $env:TG_PID = "$id"; $r = & powershell -NoProfile -File $T rhold 120; $env:TG_PID = $null; "frob in the $Frob window: $r"
