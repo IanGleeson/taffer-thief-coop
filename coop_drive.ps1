@@ -25,7 +25,7 @@ function Front([int]$id) { & powershell -NoProfile -File "$C\mp2.ps1" front $id 
 Front $B; Shot $B 'client_before'; Front $A; Shot $A 'host_before'
 if ($Frob -ne 'none') {
     $id = if ($Frob -eq 'host') { $A } else { $B }
-    Front $id; $env:TG_PID = "$id"; & powershell -NoProfile -File $T rhold 120 | Out-Null; $env:TG_PID = $null; "frobbed in the $Frob window"
+    Front $id; $env:TG_PID = "$id"; $r = & powershell -NoProfile -File $T rhold 120; $env:TG_PID = $null; "frob in the $Frob window: $r"
     Start-Sleep -Seconds 4
 }
 Front $B; Shot $B 'client_after'; Front $A; Shot $A 'host_after'
