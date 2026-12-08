@@ -10,7 +10,7 @@
 //    player's own shot, Garrett broadcasts archetype/position/facing/velocity, and the other machine's
 //    avatar script fires a local copy with the same flight. Each copy then sticks or breaks on its own.
 
-::TfcNet <- { player = 0, marked = false, remote = {}, watch = {}, tick = 0, shots = 0 };
+::TfcNet <- { hostScripts = ["StdLever", "StdButton", "Container", "gong"], player = 0, marked = false, remote = {}, watch = {}, tick = 0, shots = 0 };
 
 function TfcNetLog(s)
 {
@@ -70,20 +70,27 @@ function TfcTargets(o)
     return t;
 }
 
-// driven lever test (coop_run test=lever): pick a device that controls a door and move it in front of
-// the player's view at the start spot, on both copies; the harness then frobs it with the client.
-function TfcLeverTest(plr)
+// driven tests (coop_run test=<name>): put a device in front of the player's view at the start spot, on
+// both copies; the harness then frobs it in one window.
+//   lever:  a lever/button that controls a door        locker: a footlocker with something inside
+function TfcPlaceTest(plr, kind)
 {
-    local dev = 0;
+    local dev = 0, info = "";
     for (local i = 1; i < 12000 && !dev; i++) {
-        if (!Object.Exists(i) || !Object.HasMetaProperty(i, "TFC_NetHosted") || !TfcHasScript(i, ["StdLever", "StdButton"])) continue;
-        try { foreach (l in Link.GetAll("ControlDevice", i)) if (Object.InheritsFrom(sLink(l).dest, "Door")) { dev = i; break; } } catch (e) {}
+        if (!Object.Exists(i) || !Object.HasMetaProperty(i, "TFC_NetHosted")) continue;
+        if (kind == "lever" && TfcHasScript(i, ["StdLever", "StdButton"])) {
+            try { foreach (l in Link.GetAll("ControlDevice", i)) if (Object.InheritsFrom(sLink(l).dest, "Door")) { dev = i; break; } } catch (e) {}
+            if (dev) info = "controls" + TfcTargets(dev);
+        } else if (kind == "locker" && TfcHasScript(i, ["Container"]) && Link.AnyExist("Contains", i, 0)) {
+            dev = i;
+            foreach (l in Link.GetAll("Contains", i)) { local c = sLink(l).dest; info += " " + c + " " + Object.GetName(Object.Archetype(c)); }
+            info = "contains" + info;
+        }
     }
-    if (!dev) { TfcNetLog("test: no lever/button controls a door"); return; }
-    local at = Object.ObjectToWorld(plr, vector(2.0, 0, 2.3));   // 2 ft ahead, eye height (1.6 was below the view centre)
+    if (!dev) { TfcNetLog("test: nothing found for " + kind); return; }
+    local at = Object.ObjectToWorld(plr, vector(2.0, 0, (kind == "locker") ? 1.6 : 2.3));   // ahead, about eye height
     Object.Teleport(dev, at, vector(0, 0, Object.Facing(plr).z + 180));
-    ::TfcNet.leverDev <- dev;
-    TfcNetLog("test: lever test device " + dev + " " + Object.GetName(Object.Archetype(dev)) + " moved to " + at + "; controls" + TfcTargets(dev));
+    TfcNetLog("test: " + kind + " test device " + dev + " " + Object.GetName(Object.Archetype(dev)) + " moved to " + at + "; " + info);
 }
 
 function TfcMarkWorld()
@@ -104,8 +111,8 @@ function TfcMarkWorld()
             n++;
             continue;
         }
-        if ((wa & 1) == 0 && !Link.AnyExist("Contains", 0, i) && !Object.HasMetaProperty(i, "TFC_NetHosted") && TfcHasScript(i, ["StdLever", "StdButton"])) {
-            // lever / button: hosted; a client's frob goes to the host (FrobReq), which runs the script and
+        if ((wa & 1) == 0 && !Link.AnyExist("Contains", 0, i) && !Object.HasMetaProperty(i, "TFC_NetHosted") && TfcHasScript(i, ::TfcNet.hostScripts)) {
+            // lever / button / footlocker / gong: hosted; a client's frob goes to the host (FrobReq), which runs the script and
             // whatever it triggers (doors already sync from the host)
             Object.AddMetaProperty(i, "TFC_NetHosted");
             ::TfcNet.watch[i] <- "";
@@ -204,9 +211,9 @@ class ZZCoopNet extends SqRootScript
                 Object.Teleport(self, p, vector(0, 0, (me == 1) ? 100 : 90));
                 TfcNetLog("test: player " + me + " placed at " + p + "; crystal " + TfcDescribe(TfcTestItem()));
             }
-            if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "lever" && !("leverDone" in ::TfcNet) && ::TfcNet.tick >= 8 && Networking.NumPlayers() >= 2) {
-                ::TfcNet.leverDone <- true;
-                TfcLeverTest(self);
+            if (("TFC_TEST" in getroottable()) && !("testDone" in ::TfcNet) && ::TfcNet.tick >= 8 && Networking.NumPlayers() >= 2) {
+                ::TfcNet.testDone <- true;
+                TfcPlaceTest(self, ::TFC_TEST);
             }
             SetOneShotTimer("TfcNetWatch", 1.0);
         }
