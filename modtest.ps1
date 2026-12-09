@@ -27,7 +27,8 @@ try {
   Tg shot "$Q\$tag`_play1.png" 1280 | Out-Null
   Tg hold 11 2500 | Out-Null
   Tg shot "$Q\$tag`_play2.png" 1280 | Out-Null
-  Tg run 8
+  "--- quick load (Alt+L) through the proxy's quick_load wrapper"; Tg qload
+  Tg run 6
 } finally {
   Tg quit | Out-Null
   Start-Sleep -Seconds 2

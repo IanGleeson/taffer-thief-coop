@@ -205,6 +205,13 @@ static void BuildHello(char *out, size_t n)
         size_t at = strlen(mods);
         _snprintf_s(mods + at, sizeof mods - at, _TRUNCATE, "%s%s:%llu", at ? "," : "", name, bytes);
     }
+    {   // test only: TFCOOP_FAKEMODS=1 in the environment adds a mod the partner doesn't have (mismatch test)
+        char fake[8];
+        if (GetEnvironmentVariableA("TFCOOP_FAKEMODS", fake, sizeof fake)) {
+            size_t at = strlen(mods);
+            _snprintf_s(mods + at, sizeof mods - at, _TRUNCATE, "%stestmod:1", at ? "," : "");
+        }
+    }
     _snprintf_s(out, n, _TRUNCATE, "proto=%d\nexe=%08lX-%08lX\nmods=%s\n", TFC_PROTO,
                 (unsigned long)nt->FileHeader.TimeDateStamp, (unsigned long)nt->OptionalHeader.SizeOfImage, mods);
 }
@@ -453,8 +460,10 @@ static void HandleMsg(int type, const char *p, unsigned len)
         SesLock();
         S.peer = ok;
         if (ok) SesSet("ready", S.role == R_HOST ? "A player joined." : "Connected to the host.");
+        else if (S.role == R_HOST) SesSet("listening", "A player couldn't join. %s", why);   // free for a retry
         else SesSet("mismatch", "%s", why);
         SesUnlock();
+        if (!ok) { CloseConn(); return; }
         g_hostEnd = 0;
         SesLock(); S.partnerState = 0; S.myState = -1; SesUnlock();   // -1: send ours on the next loop
         if (ok) LinkWrite("ok");

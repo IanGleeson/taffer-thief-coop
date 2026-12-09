@@ -209,9 +209,6 @@ end
 
 function coop.tick(ele)
     coop.ticks = coop.ticks + 1
-    if coop.ticks % 40 == 0 and tfcoop.state ~= nil then
-        kex.execute("tfcoop_log page tick " .. tostring(coop.ticks) .. " phase " .. tostring(tfcoop.state.phase) .. " cmd " .. tostring(tfcoop.state.cmdseq) .. " seen " .. tostring(tfcoop.seen_cmd))
-    end
     if ele:IsClassSet("a") then
         ele:SetClass("a", false)
         ele:SetClass("b", true)
@@ -318,6 +315,12 @@ function coop.refresh()
         local connected = st.role == 2 and (st.phase == "ready" or st.phase == "loading" or st.phase == "waiting" or st.phase == "playing")
         local busy = st.role == 2 and (st.phase == "connecting" or st.phase == "handshake")
         show(doc, "coop_join", not connected and not busy)
+
+        -- the host went away: leave the game's own session too, so a new join starts clean
+        if st.role == 2 and (st.phase == "left" or st.phase == "failed") and coop.joined_net then
+            coop.joined_net = false
+            kex.execute("net_leave")
+        end
 
         -- handshake passed: join the game's own session too
         if st.role == 2 and st.peer and not coop.joined_net then

@@ -52,20 +52,26 @@ try {
   } else {
     & powershell -NoProfile -File $M console $A; & powershell -NoProfile -File $M cmd $A "net_host"; & powershell -NoProfile -File $M console $A
   }
+  # fakemods: the client's proxy adds a mod to its handshake (mismatch test; environment of the 2nd copy only)
+  if ($args -contains 'fakemods') { $env:TFCOOP_FAKEMODS = '1' }
   & powershell -NoProfile -File $M launchB | Out-Null
+  $env:TFCOOP_FAKEMODS = $null
   $t0 = Get-Date; while (((Get-Date) - $t0).TotalSeconds -lt 40) { $ps = @(Get-Process -Name Thief1Remastered -ErrorAction SilentlyContinue | Sort-Object StartTime); if ($ps.Count -ge 2 -and $ps[-1].MainWindowHandle -ne 0) { break }; Start-Sleep -Milliseconds 500 }
   Start-Sleep -Seconds 6
   $B = (Get-Process -Name Thief1Remastered | Sort-Object StartTime | Select-Object -Last 1).Id; "client B pid $B"
   if ($menu) {
-    "--- client: Co-op > Join > 127.0.0.1 > Connect"
+    $addr = '127.0.0.1'; foreach ($opt in $args) { if ("$opt" -match '^addr=(.+)$') { $addr = $Matches[1] } }   # addr=: type another address
+    "--- client: Co-op > Join > $addr > Connect"
     OpenCoop $B; KeyP $B 150 1; KeyP $B 1C; Start-Sleep -Milliseconds 800
     Shot $B 'client_form'
     & powershell -NoProfile -File $M front $B | Out-Null
-    & powershell -NoProfile -File $M type $B "127.0.0.1"
+    & powershell -NoProfile -File $M type $B $addr
     KeyP $B 0F 1; KeyP $B 1C            # Tab to Connect, Enter
-    Start-Sleep -Seconds 5
+    Start-Sleep -Seconds 7
     Shot $B 'client_joined'; Shot $A 'host_joined'
-    if ($args -contains 'newgame') {
+    if ($args -contains 'joinonly') {
+      "--- join only: no mission"
+    } elseif ($args -contains 'newgame') {
       "--- host: New Game > Start Mission (the picker's current mission)"
       KeyP $A 150 1; KeyP $A 1C; Start-Sleep -Milliseconds 1500     # New Game (second button)
       Shot $A 'host_newgame'
@@ -90,7 +96,9 @@ try {
     "--- client loads"; TgP $B load
   }
   Start-Sleep -Seconds 6
-  if ($args -contains 'manual') {
+  if ($args -contains 'joinonly') {
+    Shot $B 'client_end'; Shot $A 'host_end'
+  } elseif ($args -contains 'manual') {
     # hand over to the user: no input from here; wait until both windows are closed (or wait=N seconds)
     $limit = if ($wait -gt 0) { $wait } else { 900 }
     "--- MANUAL: both copies are in the mission. Play, then close both Thief windows (limit $limit s)."

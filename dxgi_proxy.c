@@ -85,6 +85,23 @@ static void OpenLog(void)
     _snprintf_s(path, sizeof path, _TRUNCATE, "%s\\Saved Games\\Nightdive Studios\\Thief Remastered\\tfcoop_%lu.log",
                 dir, GetCurrentProcessId());
     g_log = _fsopen(path, "w", _SH_DENYNO);   // readable while the game runs
+    // v9: one log per game start; remove this proxy's logs older than three days
+    char pat[MAX_PATH]; WIN32_FIND_DATAA fd;
+    _snprintf_s(pat, sizeof pat, _TRUNCATE, "%s\\Saved Games\\Nightdive Studios\\Thief Remastered\\tfcoop_*.log", dir);
+    HANDLE h = FindFirstFileA(pat, &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        FILETIME now; GetSystemTimeAsFileTime(&now);
+        ULONGLONG n = ((ULONGLONG)now.dwHighDateTime << 32) | now.dwLowDateTime;
+        do {
+            ULONGLONG t = ((ULONGLONG)fd.ftLastWriteTime.dwHighDateTime << 32) | fd.ftLastWriteTime.dwLowDateTime;
+            if (n > t && n - t > 3ull * 24 * 3600 * 10000000) {
+                char old[MAX_PATH];
+                _snprintf_s(old, sizeof old, _TRUNCATE, "%s\\Saved Games\\Nightdive Studios\\Thief Remastered\\%s", dir, fd.cFileName);
+                DeleteFileA(old);
+            }
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
 }
 
 // --- StartSynch detour (v3) ----------------------------------------------------------------------
@@ -107,6 +124,7 @@ extern unsigned char g_synch;
 extern unsigned long long g_jmpZero, g_jmpNonZero;
 
 static unsigned char *g_img;
+static int g_verbose;   // v9: periodic diagnostics in the log
 static volatile int g_armed = 1, g_nudged = 0;
 static ULONGLONG g_nudgedAt;   // v9: when this mission's synch nudge ran (PartnerOutCheck waits for it)
 // v9: set when EndMission goes through (End Game, mission over, death, a load from the menu); cleared by the
@@ -992,6 +1010,9 @@ static DWORD WINAPI Worker(LPVOID unused)
     Log("exe build matches; keeping the network player limit at %d", MAX_PLAYERS);
 
     g_img = img;
+    // v9: the 2-second diagnostics (queues, ghost tables, message flow) only for test runs (-multiplayer)
+    // or with Saved Games\...	fcoop_debug.txt; players get the session events only
+    { const char *cl = GetCommandLineA(); g_verbose = (cl && strstr(cl, "-multiplayer")) || FlagFile("tfcoop_debug.txt"); }
     SesStartThread();   // v9: the menu's control channel
     g_noGhostSend = FlagFile("tfcoop_noghostsend.txt");
     if (g_noGhostSend) Log("ghost send pass disabled by flag file");
@@ -1032,7 +1053,7 @@ static DWORD WINAPI Worker(LPVOID unused)
                 *(volatile int *)(img + RVA_PLAYER_OBJ), g_hookCalls ? "running" : "idle");
             if (strcmp(now, last) != 0) { Log("%s", now); strcpy_s(last, sizeof last, now); }
         }
-        if (tick % 20 == 10 && g_hookCalls) {   // every 2 s: per-player send queues vs. session slots
+        if (g_verbose && tick % 20 == 10 && g_hookCalls) {   // every 2 s: per-player send queues vs. session slots
             char q[1024]; size_t o = 0;
             __try {
                 unsigned char *net = *(unsigned char * volatile *)(img + RVA_NETMAN_PTR);
@@ -1061,7 +1082,7 @@ static DWORD WINAPI Worker(LPVOID unused)
             }
             Log("%s", q);
         }
-        if (tick % 20 == 5 && g_hookCalls) {   // every 2 s: ghost tables (local = sent from here, remote = received)
+        if (g_verbose && tick % 20 == 5 && g_hookCalls) {   // every 2 s: ghost tables (local = sent from here, remote = received)
             // cHashSet: +8 bucket array, +0x10 bucket count; bucket node {item, next}; item +0 = obj id.
             // local ghost +0x10 = last sent position, +0x70 flags; remote ghost +0xC = position (from the
             // heartbeat handlers 0x1903F0..0x190810, which copy the stored state and overwrite one part).
@@ -1091,7 +1112,7 @@ static DWORD WINAPI Worker(LPVOID unused)
                 Log("%s", q);
             }
         }
-        if (tick % 20 == 0 && g_hookCalls) {   // every 2 s: message-flow flags (meanings from static analysis)
+        if (g_verbose && tick % 20 == 0 && g_hookCalls) {   // every 2 s: message-flow flags (meanings from static analysis)
             unsigned char *net = *(unsigned char * volatile *)(img + RVA_NETMAN_PTR);
             Log("flow: recvPump[F72295C]=%d ghostFrame[19DAF54]=%d simTime[19DAF50]=%d net+380(buffer)=%d net+294(suspend)=%d hookCalls=%lu",
                 *(volatile int *)(img + 0xF72295Cu), *(volatile int *)(img + 0x19DAF54u), *(volatile int *)(img + 0x19DAF50u),
