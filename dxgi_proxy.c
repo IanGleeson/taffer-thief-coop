@@ -712,6 +712,9 @@ static void EconSync(void)
                 if (inSession) SesPartnerLive(live);
                 for (int i = 0; i < 3; i++) if (!QuestExists(q, lv[i]) || QuestGet(q, lv[i]) != live[i]) QuestPut(q, lv[i], live[i], 1);
             }
+            int sync = (g_nudged && !g_missionEnded && *(volatile int *)(g_img + RVA_PLAYER_OBJ)) ? 1 : 0;
+            if (inSession || QuestExists(q, "tp_coop_sync"))
+                if (!QuestExists(q, "tp_coop_sync") || QuestGet(q, "tp_coop_sync") != sync) QuestPut(q, "tp_coop_sync", sync, 1);
             int kitWant = (g_kit == 1) ? 1 : (g_kit == 4) ? 2 : 0;
             if (kitWant == 1 || (QuestExists(q, "tp_coop_kit") && QuestGet(q, "tp_coop_kit") == 1 && kitWant == 0))
                 if (QuestGet(q, "tp_coop_kit") != kitWant) QuestPut(q, "tp_coop_kit", kitWant, 1);
@@ -970,6 +973,9 @@ static void KexCopy(void)  { CmdCopy(); }
 static void KexScan(void)  { char a[8]; KexArgs(a, sizeof a); CmdScan(a); }
 static void KexLoadSlot(void) { char a[8]; KexArgs(a, sizeof a); CmdLoadSlot(a); }
 // tfcoop_kitarm (menu, client's Play on its own shop screen): this mission start is a shop run
+static void SesWhere(int w);
+// tfcoop_where 3|0 (menu): in our own briefing/shop or not (the partner's HUD says so while they wait)
+static void KexWhere(void) { char a[8]; KexArgs(a, sizeof a); SesWhere(atoi(a)); }
 // tfcoop_saved <slot> (menu, host): a save was made - keep the partner's gear with it
 static void KexSaved(void) { char a[8]; KexArgs(a, sizeof a); if (SesRole() == 1 && SesPeer()) GearSaveFor(atoi(a)); }
 // tfcoop_shopbuy <+1|-1> <name>|<price> (menu): we bought / sold back a shop item; the partner's shop follows
@@ -986,7 +992,7 @@ static void KexKitArm(void)
     QuestRelease(q);
     Log("kit: shop run armed (the client pressed Play)");
 }
-#define KEX_CMDS 17
+#define KEX_CMDS 18
 static KexCmd g_kexCmds[KEX_CMDS] = {
     { "tfcoop_ui", NULL, KexUi, NULL }, { "tfcoop_host", NULL, KexHost, NULL }, { "tfcoop_join", NULL, KexJoin, NULL },
     { "tfcoop_start", NULL, KexStart, NULL }, { "tfcoop_leave", NULL, KexLeave, NULL }, { "tfcoop_note", NULL, KexNote, NULL },
@@ -995,6 +1001,7 @@ static KexCmd g_kexCmds[KEX_CMDS] = {
     { "tfcoop_loadslot", NULL, KexLoadSlot, NULL },
     { "tfcoop_kitarm", NULL, KexKitArm, NULL },
     { "tfcoop_saved", NULL, KexSaved, NULL }, { "tfcoop_shopbuy", NULL, KexShopBuy, NULL }, { "tfcoop_shopsub", NULL, KexShopSub, NULL },
+    { "tfcoop_where", NULL, KexWhere, NULL },
 };
 static void RegisterKexCommands(void)   // game thread only, once
 {
@@ -1641,7 +1648,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
             InitializeCriticalSection(&g_sesCs);
             OpenLog();
             unsigned char *img = (unsigned char *)GetModuleHandleW(NULL);
-            Log("tfcoop proxy v12 loaded (%s), image base %p", viaMod ? "tfcoop mod enabled" : "-multiplayer", img);
+            Log("tfcoop proxy v13 loaded (%s), image base %p", viaMod ? "tfcoop mod enabled" : "-multiplayer", img);
             int ok = 1;
             // the engine stops at start-up with an error dialog when it mounts a <game>\local that isn't there
             // (seen 2026-12-09 in a one-copy test without the menu files): only mount it when it exists

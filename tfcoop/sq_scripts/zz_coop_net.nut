@@ -14,7 +14,7 @@
 //@include tp_config.nut
 
 ::TfcNet <- { lids = {}, hostScripts = ["StdLever", "StdButton", "gong"], player = 0, marked = false, remote = {}, watch = {}, tick = 0, shots = 0,
-              kitRun = false, kitTries = 0, lootSent = -1, kitTakes = 0, kitPrev = "" };
+              kitRun = false, kitTries = 0, lootSent = -1, kitTakes = 0, kitPrev = "", waitShown = false };
 
 function TfcNetLog(s)
 {
@@ -818,6 +818,42 @@ function TfcKitPut(plr)
     TfcNetLog("kit:" + msg + " own gear back in place:" + ((changed == "") ? " (same as the host's)" : changed));
 }
 
+// v13: until both players are in, the engine only shows PAUSED. Say who we wait for (the proxy writes the
+// partner's name and state to tfcoop_partner_p<N>.txt; state 3 = still in their briefing or shop). Nothing
+// runs while the game is paused, so the line is shown once at the start and replaced after the synch.
+function TfcPartnerInfo()
+{
+    local t = null;
+    try { t = ::TPConfig.ReadText("user:tfcoop_partner_p" + Networking.MyPlayerNum() + ".txt"); } catch (e) { return null; }
+    local parts = split(t, "\r\n");
+    if (parts.len() < 1 || parts[0] == "") return null;
+    local st = 0;
+    if (parts.len() > 1) try { st = parts[1].tointeger(); } catch (e) {}
+    return { name = parts[0], state = st };
+}
+
+function TfcWaitMessage()
+{
+    if (TfcQ("tp_coop_sync") == 1 || TfcQ("tp_coop_kit") == 1) return;
+    local p = TfcPartnerInfo();
+    if (p == null) return;
+    local t;
+    if (Networking.MyPlayerNum() == 1)
+        t = (p.state == 3) ? "Waiting for " + p.name + ", who is still in the briefing or the shop."
+                           : "Waiting for " + p.name + " to join the mission.";
+    else t = "Joining " + p.name + "'s mission...";
+    DarkUI.TextMessage(t, 0, 600000);
+    ::TfcNet.waitShown = true;
+}
+
+function TfcWaitOver()
+{
+    if (!::TfcNet.waitShown || TfcQ("tp_coop_sync") != 1) return;
+    ::TfcNet.waitShown = false;
+    local p = TfcPartnerInfo(), name = (p != null) ? p.name : "The other player";
+    DarkUI.TextMessage((Networking.MyPlayerNum() == 1) ? name + " is in the mission too." : "You're in " + name + "'s mission.", 0, 3000);
+}
+
 class ZZCoopNet extends SqRootScript
 {
     // Runs when the mission loads (before the shop) and again when gameplay starts.
@@ -835,6 +871,7 @@ class ZZCoopNet extends SqRootScript
             if (t != "") try { Debug.Command("tfcoop_mission", t); } catch (e) {}
         }
         TfcSlog("begin script: multiplayer " + Networking.IsMultiplayer() + ", player " + Networking.MyPlayerNum() + ", tp_coop_kit " + TfcQ("tp_coop_kit"));
+        if (Networking.IsMultiplayer()) try { TfcWaitMessage(); } catch (e) { TfcSlog("wait message: " + e); }
         if (Networking.IsMultiplayer() || TfcQ("tp_coop_kit")) SetOneShotTimer("TfcNetStart", 0.05);
     }
 
@@ -878,6 +915,7 @@ class ZZCoopNet extends SqRootScript
         } else if (n == "TfcNetWatch") {
             ::TfcNet.tick++;
             try { TfcLinkPoll(self); } catch (e) { TfcNetLog("link poll error " + e); }
+            try { TfcWaitOver(); } catch (e) {}
             try { TfcLootReport(self); } catch (e) { TfcNetLog("loot report error " + e); }
             try { TfcLootMirror(self); } catch (e) { TfcNetLog("loot goals error " + e); }
             if (::TfcNet.tick % 5 == 2) try { TfcGearReport(self); } catch (e) { TfcNetLog("gear report error " + e); }

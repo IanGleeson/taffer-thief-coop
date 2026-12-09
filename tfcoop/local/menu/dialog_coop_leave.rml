@@ -1,0 +1,14 @@
+<rml>
+    <!-- Taffer's Co-op: Leave / Esc on the Co-op page while a partner is connected (coop.ask_leave). -->
+    <head>
+        <link type="text/template" href="tpl_dialog.rml" />
+    </head>
+    <body template="dialog" class="message orange" onload="coop.fill_leave(document)">
+        <dialog_title>Co-op</dialog_title>
+        <dialog_message><span id="coop_leave_text"></span></dialog_message>
+        <dialog_links>
+            <dialog_link onclick="kex.close_dialog()" autofocus>Stay</dialog_link>
+            <dialog_link onclick="kex.close_dialog(); coop.leave()">Leave</dialog_link>
+        </dialog_links>
+    </body>
+</rml>

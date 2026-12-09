@@ -72,7 +72,11 @@ CONNECTING OVER THE INTERNET
 
 KNOWN LIMITATIONS
   - Two players. Nobody can join a mission that is already running.
-  - Loading a save during a co-op mission isn't possible.
+  - Loading a save or restarting the mission isn't possible during a
+    co-op mission. The host ends the game and starts again from the
+    Co-op page.
+  - The game pauses until both players are in the mission; a line at the
+    top says who you are waiting for.
   - Not tested yet: rope arrows fired by the other player, and gongs.
   - Connecting over the internet hasn't been tested yet either; everything
     else was tested with two copies of the game on one PC.

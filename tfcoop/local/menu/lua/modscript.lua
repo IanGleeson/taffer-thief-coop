@@ -289,6 +289,7 @@ if not tfcoop.wrapped and thief ~= nil then
                 -- the mission script names it when it begins; the picture is the relay save (slot 21)
                 tfcoop.chosen_slot = 21
                 kex.execute("tfcoop_info A new mission")
+                kex.execute("tfcoop_where 3")   -- v13: in the briefing/shop (the partner's HUD says so)
                 -- the client starts the same mission itself for its own briefing and shop (v12)
                 kex.execute("tfcoop_start fresh:" .. tostring(mission) .. ":" .. tostring(diff) .. ":" .. tostring(loot))
                 return tfcoop.orig_start(mission, diff, loot)
@@ -311,12 +312,46 @@ if not tfcoop.wrapped and thief ~= nil then
             tfcoop.reopen_page = true
             if st.hostend == 2 then
                 kex.execute("tfcoop_log menu: the client goes on to its own briefing and shop")
+                kex.execute("tfcoop_where 3")
                 return tfcoop.orig_continue(...)
             end
             thief.end_game()
             return
         end
+        if on and st.role == 1 then
+            kex.execute("tfcoop_where 3")   -- v13: the host goes to its briefing/shop (or restarts the mission)
+        end
         return tfcoop.orig_continue(...)
+    end
+
+    -- v13: during a co-op mission nobody restarts it: only that player's copy would start again
+    tfcoop.orig_restart = thief.restart
+    thief.restart = function(...)
+        local on, st = tfcoop.in_session()
+        if on and st.ingame == true then
+            kex.close_dialog()
+            tfcoop.refuse("Restarting isn't possible during a co-op mission. To play it again from the start, the host ends the game and starts the mission from the Co-op page.")
+            return
+        end
+        return tfcoop.orig_restart(...)
+    end
+    -- v13: the client's own briefing screen: the host's difficulty is the one played
+    tfcoop.orig_restart_diff = thief.restart_diff
+    thief.restart_diff = function(...)
+        local on, st = tfcoop.in_session()
+        if on and st.role == 2 then
+            kex.close_dialog()
+            tfcoop.refuse("In co-op the host chooses the difficulty.")
+            return
+        end
+        return tfcoop.orig_restart_diff(...)
+    end
+    tfcoop.orig_end_game = thief.end_game
+    thief.end_game = function(...)
+        if tfcoop.in_session() then
+            kex.execute("tfcoop_where 0")
+        end
+        return tfcoop.orig_end_game(...)
     end
 
     -- Client, Play on its own shop screen: this mission start is only for the shop (the "shop run"). The
@@ -325,6 +360,9 @@ if not tfcoop.wrapped and thief ~= nil then
     tfcoop.orig_play = thief.loadout_play
     thief.loadout_play = function(...)
         local on, st = tfcoop.in_session()
+        if on then
+            kex.execute("tfcoop_where 0")
+        end
         if on and st.role == 2 and st.ingame ~= true then
             if st.kitready then
                 tfcoop.reopen_page = nil

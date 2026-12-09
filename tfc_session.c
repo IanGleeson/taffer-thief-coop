@@ -90,6 +90,8 @@ static struct {
     char shopOut[200]; int reqShop;
     char *gearOut; int reqGear;           // v12 client: our gear for the host's saves
     char *partnerGear;                    // v12 host: the client's latest gear
+    int myWhere;                          // v13: 3 = in our own briefing/shop (reported as state 3)
+    char partnerFile[96];                 // v13: what tfcoop_partner_p<N>.txt last said
     struct { char addr[128]; char name[64]; } recent[TFC_RECENT];
     int nRecent;
     struct { char addr[64]; char name[64]; int port, busy; ULONGLONG seen; } lan[TFC_LAN_MAX];
@@ -872,7 +874,7 @@ static void HandleMsg(int type, const char *p, unsigned len)
         role = S.role; ingame = S.ingame; SesUnlock();
         if (prev != st) Log("session: partner state %d -> %d (page %d)", prev, st, page);
         if (!ingame || prev == st) return;
-        if (prev != 0 && st == 0) {   // the partner left the mission (End Game, debrief, ...)
+        if ((prev == 1 || prev == 2) && st != 1 && st != 2) {   // the partner left the mission (End Game, debrief, ...)
             if (!(role == R_CLIENT && g_hostEnd)) LinkWrite("out");
         } else if (role == R_CLIENT && prev == 1 && st == 2) LinkWrite("hostmenu");
         else if (role == R_CLIENT && prev == 2 && st == 1) LinkWrite("hostback");
@@ -1172,6 +1174,7 @@ static DWORD WINAPI SessionThread(LPVOID unused)
         __try { gameMode = g_img && *(volatile int *)(g_img + RVA_LOCAL_INGAME) != 0; } __except (EXCEPTION_EXECUTE_HANDLER) { gameMode = 0; }
         int mine = ingame ? (gameMode ? 1 : 2) : 0, sendState = 0, page;
         SesLock();
+        if (!ingame && S.myWhere) mine = 3;   // v13: in our own briefing or shop
         page = S.myPage;
         if (S.peer && (mine != S.myState || page != S.myPageSent)) { S.myState = mine; S.myPageSent = page; sendState = 1; }
         SesUnlock();
@@ -1187,13 +1190,22 @@ static DWORD WINAPI SessionThread(LPVOID unused)
         if (players != S.players) { S.players = players; S.dirty = 1; }
         if (ingame != S.ingame) {
             S.ingame = ingame; S.dirty = 1;
-            if (ingame) { S.relayReady = 0; S.saveWaiting = 0; S.lastEnd = 0; S.nShop = 0; S.pLive[0] = S.pLive[1] = S.pLive[2] = 0; }
+            if (ingame) { S.relayReady = 0; S.saveWaiting = 0; S.lastEnd = 0; S.nShop = 0; S.pLive[0] = S.pLive[1] = S.pLive[2] = 0; S.myWhere = 0; }
             if (S.peer && ingame) SesSet("playing", "In a co-op mission.");
             else if (S.peer && !ingame && strcmp(S.phase, "playing") == 0)
                 SesSet("ready", S.role == R_HOST ? "Back from the mission." : "Waiting for the host to start the next mission.");
         }
         int dirty = S.dirty;
+        char pf[96] = ""; int role = S.role;
+        if (S.peer && role != R_NONE) _snprintf_s(pf, sizeof pf, _TRUNCATE, "%s\n%d\n", S.peerName, S.partnerState);
+        int pfChanged = strcmp(pf, S.partnerFile) != 0;
+        if (pfChanged) strcpy_s(S.partnerFile, sizeof S.partnerFile, pf);
         SesUnlock();
+        if (pfChanged && role != R_NONE && g_savedGames[0]) {   // v13: tfcoop_partner_p<N>.txt, "name\nstate\n" (empty: nobody)
+            char path[MAX_PATH];
+            _snprintf_s(path, sizeof path, _TRUNCATE, "%s\\tfcoop_partner_p%d.txt", g_savedGames, role == R_HOST ? 1 : 2);
+            WriteWholeFile(path, pf, (DWORD)strlen(pf));
+        }
         if (dirty || now - lastWrite > 1000) { WriteState(); lastWrite = now; }   // the page also sees we're alive
     }
 }
@@ -1380,3 +1392,6 @@ static void KitFromText(const char *t)   // client, session thread: gear for the
     g_kitLeft = 0; g_kit = 3;   // TfcHook restores the values once the save is playing; the script swaps the gear
     Log("gear: our gear for the host's save: %s, loot %s, %d own values", gear[0] ? gear : "(none kept - the host's gear stays)", loot, nq);
 }
+
+// v13: tfcoop_where 3|0 (menu): we are in our own briefing/shop (3) or not (0)
+static void SesWhere(int w) { SesLock(); S.myWhere = w; S.dirty = 1; SesUnlock(); }

@@ -25,6 +25,20 @@ function WaitLog([int]$id, [long]$mark, [string]$re, [double]$secs, [string]$wha
   $sw = [Diagnostics.Stopwatch]::StartNew(); $ln = tgWaitLog "tfcoop_$id.log" $re $secs $mark
   if ($ln) { "  ($what after {0:N1} s)" -f $sw.Elapsed.TotalSeconds } else { "  ($what NOT seen in $secs s)" }
 }
+# Continue on a mission debrief, safely. Enter goes only to a highlighted Continue button: the debrief's first
+# button is Save Game, and Enter there opens the save list with Quick Save selected (run e11: one Right was
+# lost while the window came to the front and the host ended up in the save list). A highlighted button has
+# ~150 more bright-green pixels (Save Game 417 highlighted, Continue 266 not). Throws when it can't get there.
+function DebriefContinue([int]$id) {
+  for ($k = 0; $k -lt 6; $k++) {
+    $old = $env:TG_PID; $env:TG_PID = "$id"
+    try { $n = tgBox 795 590 1075 630 'green' } finally { $env:TG_PID = $old }
+    if ($n -gt 340) { KeyP $id enter; "  (debrief $id`: Continue highlighted ($n), Enter)"; return }
+    KeyP $id right 1; Start-Sleep -Milliseconds 300
+  }
+  throw "debrief $id`: Continue never highlighted - nothing confirmed"
+}
+
 # main menu -> Co-op page (Continue, New Game, Load Game, Co-op); waits for the page's own log line
 function OpenCoop([int]$id) {
   $mark = tgLogSize "tfcoop_$id.log"
@@ -98,6 +112,11 @@ try {
     WaitLog $A $markA 'session: ready - .* joined' 5 'host saw the join'
     Start-Sleep -Milliseconds 500           # the pages redraw their text
     Shot $B 'client_joined'; Shot $A 'host_joined'
+    if ($args -contains 'leaveask') {
+      "--- host: Esc on the Co-op page (should ask), then Stay"
+      KeyP $A esc; Start-Sleep -Milliseconds 800; Shot $A 'host_leave_asked'
+      KeyP $A enter; Start-Sleep -Milliseconds 800; Shot $A 'host_stayed'
+    }
     if ($args -contains 'pages') {
       "--- host: Settings, change the first line, back"
       KeyP $A 150 2; KeyP $A 1C; Start-Sleep -Seconds 1          # Load Game, New Game, Settings
@@ -170,8 +189,8 @@ try {
     Shot $A 'econ_host_debrief'; Shot $B 'econ_client_debrief'
     if ($args -contains 'shop=shared') {
       "--- both: Continue -> own briefing, objectives, shop (both shop screens open)"
-      KeyP $B right 2; KeyP $B enter; Start-Sleep -Milliseconds 800
-      KeyP $A right 2; KeyP $A enter; Start-Sleep -Milliseconds 800
+      DebriefContinue $B; Start-Sleep -Milliseconds 800
+      DebriefContinue $A; Start-Sleep -Milliseconds 800
       TgP $B toobj; KeyP $B enter; Start-Sleep -Milliseconds 1500
       TgP $A toobj; KeyP $A enter; Start-Sleep -Milliseconds 1500
       Shot $B 'econ_client_shop'; Shot $A 'econ_host_shop'
@@ -190,23 +209,24 @@ try {
       $markB = tgLogSize "tfcoop_$B.log"
       "--- host: Play"; TgP $A toplay
     } else {
-    "--- client: Continue -> its own briefing, objectives, shop; buys two of the 7th item"
-    KeyP $B right 2; KeyP $B enter; Start-Sleep -Milliseconds 800
+    "--- client: Continue -> its own briefing, objectives, shop; buys two of the 7th item (and stays in the shop)"
+    DebriefContinue $B; Start-Sleep -Milliseconds 800
     TgP $B toobj
     Shot $B 'econ_client_obj'
     KeyP $B enter; Start-Sleep -Milliseconds 1500; Shot $B 'econ_client_shop'
     KeyP $B down 6; KeyP $B enter 2; Start-Sleep -Milliseconds 600; Shot $B 'econ_client_bought'
-    KeyP $B esc; Start-Sleep -Milliseconds 800
-    "--- client: Play before the host is ready (waiting dialog)"
-    KeyP $B right 3; KeyP $B enter; Start-Sleep -Milliseconds 1200; Shot $B 'econ_client_waiting'
-    "--- host: Continue, objectives, shop, then play"
-    $markB = tgLogSize "tfcoop_$B.log"
-    KeyP $A right 2; KeyP $A enter; Start-Sleep -Milliseconds 800
+    "--- host: Continue, objectives, shop, then play (waits for the client, who is still shopping)"
+    DebriefContinue $A; Start-Sleep -Milliseconds 800
     TgP $A toobj
     Shot $A 'econ_host_obj'
     KeyP $A enter; Start-Sleep -Milliseconds 1500; Shot $A 'econ_host_shop'
     KeyP $A esc; Start-Sleep -Milliseconds 800
     TgP $A toplay
+    Start-Sleep -Milliseconds 1500; Shot $A 'econ_host_waiting'
+    "--- client: back from the shop, Play"
+    $markB = tgLogSize "tfcoop_$B.log"
+    KeyP $B esc; Start-Sleep -Milliseconds 800
+    KeyP $B right 3; KeyP $B enter
     }
     "--- client: starts by itself (shop run, black, then the host's mission)"
     WaitLog $B $markB 'kit: pause lifted' 30 'shop run'
@@ -214,9 +234,26 @@ try {
     WaitLog $B $markB 'kit: .* own values restored' 30 'host''s mission loaded, own values back'
     Shot $B 'econ_client_loaded'
     WaitLog $B $markB 'hook: synch done' 30 'synched'
-    Start-Sleep -Milliseconds 400; Shot $B 'econ_client_fadein'
+    Start-Sleep -Milliseconds 400; Shot $B 'econ_client_fadein'; Shot $A 'econ_host_joined'
     Start-Sleep -Seconds 3
     Shot $A 'econ_host_play'; Shot $B 'econ_client_play'
+    if ($args -contains 'restarttest') {
+      "--- client: Esc > Restart > Restart (must be refused during a co-op mission)"
+      KeyP $B esc; Start-Sleep -Milliseconds 1000
+      KeyP $B '150' 4; KeyP $B enter; Start-Sleep -Milliseconds 800   # Save, Load, Options, Restart
+      Shot $B 'restart_dialog'
+      KeyP $B enter; Start-Sleep -Milliseconds 900; Shot $B 'restart_refused'
+      KeyP $B enter; Start-Sleep -Milliseconds 600; KeyP $B esc; Start-Sleep -Milliseconds 1200
+      Shot $B 'restart_back'
+    }
+    if ($args -contains 'quicksave') {
+      "--- host: a real quick save (Alt+S); the client's gear goes with it (quick.sav is restored afterwards)"
+      Start-Sleep -Seconds 6   # the client reports its gear every 5 s
+      $markA = tgLogSize "tfcoop_$A.log"
+      TgP $A front | Out-Null; TgP $A down '38' | Out-Null; KeyP $A '1F'; TgP $A up '38' | Out-Null
+      WaitLog $A $markA 'gear: the partner''s gear kept with save 15' 10 'gear kept with the quick save'
+      Start-Sleep -Seconds 1
+    }
     if ($args -contains 'savegear') {
       "--- host: tfcoop_saved 15 (keeps the client's gear for slot 15, as a real save would)"
       Start-Sleep -Seconds 6   # the client reports its gear every 5 s
@@ -292,7 +329,7 @@ try {
   # next: after a completed mission (test=win), both press Continue on the debrief and play the next mission
   if ($args -contains 'next') {
     "--- next mission: Continue on both debriefs"
-    foreach ($id in @($B, $A)) { KeyP $id right 2; KeyP $id enter; Start-Sleep -Milliseconds 800 }
+    foreach ($id in @($B, $A)) { DebriefContinue $id; Start-Sleep -Milliseconds 800 }
     Shot $B 'next_client0'; Shot $A 'next_host0'
     "--- client: its own briefing, Play (waits for the host)"; TgP $B toobj; KeyP $B right 3; KeyP $B enter
     "--- host to play (its fresh start is relayed to the client)"

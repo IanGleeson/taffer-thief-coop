@@ -248,6 +248,29 @@ function coop.cycle(key)
     kex.execute("tfcoop_set " .. key .. "=" .. nxt)
 end
 
+-- v13: Leave and Esc ask first while someone is connected (an accidental Esc ended the session)
+function coop.ask_leave()
+    local st = tfcoop.read_state()
+    if st ~= nil and st.peer then
+        kex.open_dialog("dialog_coop_leave.rml")
+    else
+        coop.leave()
+    end
+end
+
+function coop.fill_leave(doc)
+    local st = tfcoop.read_state()
+    local name = (st ~= nil and st.peername ~= nil and st.peername ~= "") and st.peername or "the other player"
+    local el = doc:GetElementById("coop_leave_text")
+    if el ~= nil then
+        if st ~= nil and st.role == 1 then
+            el.inner_rml = "Leave the co-op session? " .. name .. " will be disconnected."
+        else
+            el.inner_rml = "Leave " .. name .. "'s co-op session?"
+        end
+    end
+end
+
 function coop.leave()
     local st = tfcoop.read_state()
     if st ~= nil and st.role ~= 0 then
@@ -277,7 +300,7 @@ function coop.back()
     if coop.mode == "settings" then
         coop.settings_done()
     elseif coop.mode ~= "choose" then
-        coop.leave()
+        coop.ask_leave()
     else
         coop.close_page()
     end
@@ -361,6 +384,7 @@ local function run_command(st)
         thief.refresh_save_slots()
         ok, err = pcall(tfcoop.orig_load, st.slot)
     elseif st.cmd == "start" then
+        kex.execute("tfcoop_where 3")   -- v13: our own briefing/shop for the host's new mission
         ok, err = pcall(tfcoop.orig_start, st.mission, st.diff, st.loot)
     end
     if not ok then
@@ -380,6 +404,8 @@ local function partner_state_text(st)
         return "in the mission"
     elseif st.pstate == 2 then
         return "in the game menu"
+    elseif st.pstate == 3 then
+        return "in the briefing or the shop"
     elseif st.phase == "loading" or st.phase == "waiting" then
         return "loading"
     elseif st.ppage then
@@ -652,12 +678,12 @@ function coop.refresh()
                 { "Load Game", "coop.load_game()" },
                 { "New Game", "coop.new_game()" },
                 { "Settings", "coop.settings()" },
-                { "Leave", "coop.leave()" },
+                { "Leave", "coop.ask_leave()" },
             })
         else
             set_buttons(doc, {
                 { "Settings", "coop.settings()" },
-                { "Leave", "coop.leave()" },
+                { "Leave", "coop.ask_leave()" },
             })
         end
 
@@ -745,7 +771,7 @@ function coop.refresh()
         set_html(doc, "coop_extra", extra)
 
         if connected or busy then
-            set_buttons(doc, { { "Settings", "coop.settings()" }, { "Leave", "coop.leave()" } })
+            set_buttons(doc, { { "Settings", "coop.settings()" }, { "Leave", "coop.ask_leave()" } })
         else
             set_buttons(doc, {
                 { "Connect", "coop.connect()" },
