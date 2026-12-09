@@ -296,6 +296,28 @@ function TfcSpawnShot(d, av = 0)
     TfcNetLog("shot: remote " + Object.GetName(arch) + " fired as obj " + o + (ok ? "" : " (no velocity: no physics model?)"));
 }
 
+// v16: the partner's knockouts are replayed here by the proxy with a stand-in as their source: a marker kept at
+// the partner's avatar and blamed on it (CulpableFor), so the guard's own rules and the stats see the partner. The
+// knockout's effects strip the source's physics, so it must never be a player or avatar (runs k1/k2: a host that
+// knocked a guard out by script could no longer walk).
+function TfcKoSource()
+{
+    local av = TfcPartnerAvatar();
+    if (!av) return;
+    local K = ("koSrc" in ::TfcNet) ? ::TfcNet.koSrc : 0;
+    if (!K || !Object.Exists(K)) {
+        local arch = Object.Named("Marker");
+        if (!arch) return;
+        K = Object.Create(arch);
+        if (!K) return;
+        ::TfcNet.koSrc <- K;
+        try { Link.Create(LinkTools.LinkKindNamed("CulpableFor"), av, K); } catch (e) {}
+        try { Debug.Command("tfcoop_kosrc", K + ""); } catch (e) {}
+        TfcNetLog("knockouts: stand-in " + K + " for the partner's avatar " + av);
+    }
+    Object.Teleport(K, Object.Position(av), Object.Facing(av));
+}
+
 // v16 (user, hands-on session u2: "host is stuck"): both players start on the same spot of the same save, so the
 // client's solid avatar stands inside the host. Once the partner is in, the client steps 3 ft aside, to the first
 // side with clear floor and no wall in between.
@@ -734,6 +756,9 @@ function TfcStatsGuard(plr)
     }
     if (!best) { TfcSlog("stats test: no guard"); return; }
     try { Property.SetSimple(best, "AI_Vision", 0); Property.SetSimple(best, "AI_Hearing", 0); } catch (e) { TfcSlog("stats test: blinding failed " + e); }
+    if (::TFC_TEST == "statsv") {   // can see and hear, facing the client
+        try { Property.Remove(best, "AI_Vision"); Property.Remove(best, "AI_Hearing"); } catch (e) {}
+    }
     if (::TFC_TEST.find("statss") == 0) try { Property.SetSimple(best, "AI_Mode", 0); TfcSlog("stats test: guard asleep (AI_Mode " + Property.Get(best, "AI_Mode") + ")"); } catch (e) { TfcSlog("stats test: sleep failed " + e); }
     local dist = (::TFC_TEST == "statsa") ? 4.0 : 2.5;   // statsa: room for an arrow to fly
     local at = Object.ObjectToWorld(av, vector(dist, 0, 0)), h = Object.Facing(av).z;
@@ -742,6 +767,7 @@ function TfcStatsGuard(plr)
         at = vector(a[0] + dist * cos(r), a[1] + dist * sin(r), Object.Position(av).z);
         h = a[3];
     }
+    if (::TFC_TEST == "statsv") h += 180.0;   // facing the client
     Object.Teleport(best, at, vector(0, 0, h));
     ::TfcNet.statsGuard <- best;
     TfcStatsLog("guard placed");
@@ -1089,7 +1115,7 @@ function TfcExtrasTick(plr)
         } else if (what == "carry") {   // blind and deaf, back to the client, 2.5 ft: the blackjack, then the body is held up
             g = TfcXGuard(X.used); if (g) { TfcXBlind(g, true); Object.Teleport(g, TfcXFloor(TfcXAt(2.5)), vector(0, 0, ::TfcNet.aim[3])); }
             X.carryG = g;
-            if (g && ::TFC_TEST == "extras2") try { ActReact.Stimulate(g, Object.Named("Knockout"), 0.0, plr); } catch (e) { TfcSlog("extras carry: knockout by script failed " + e); }
+            if (g && ::TFC_TEST == "extras2") try { ActReact.Stimulate(g, Object.Named("Knockout"), 0.0, 0); } catch (e) { TfcSlog("extras carry: knockout by script failed " + e); }
         }
         if (g) { X.used[g] <- true; X.g = g; X.home = null; }
         else X.g = 0;
@@ -1643,13 +1669,106 @@ function TfcTestbed(plr)
     if (others.len() > 0) Object.Teleport(others[0], TfcBedSpot(plr, 9, -6) + vector(0, 0, 3), vector(0, 0, h));
     if (others.len() > 1) {
         Object.Teleport(others[1], TfcBedSpot(plr, 5, -6) + vector(0, 0, 3), vector(0, 0, h));
-        try { ActReact.Stimulate(others[1], Object.Named("Knockout"), 0.0, plr); } catch (e) {}
+        try { ActReact.Stimulate(others[1], Object.Named("Knockout"), 0.0, 0); } catch (e) {}   // no source: it would lose its physics
     }
     TfcSlog(format("testbed: %d AIs asleep; belt guard %d (%s on his belt), standing guard %d, knocked out %d", ais.len(), belt,
                    beltItem ? Object.GetName(Object.Archetype(beltItem)) : "-", (others.len() > 0) ? others[0] : 0, (others.len() > 1) ? others[1] : 0));
     local msg = "Test bed: the guards near you can't see or hear you and stay put. One has something on his belt, one stands further on, one is knocked out already.";
     TfcSay(msg, 15000);
     Networking.Broadcast(plr, "TfcBedSay", false, msg);
+}
+
+// test=carry (v16 checks): the host knocks out the nearest guard and holds him at the client's eye level 2.2 ft
+// ahead on both copies (a knocked-out guard's copy on the client doesn't follow the host, run x5); the harness
+// has the client pick him up, drop him (R) and use again; both copies log where the body is. Then the host walks
+// (is the host stuck? hands-on sessions u2/u3).
+function TfcCarryWhere(b)
+{
+    if (!b || !Object.Exists(b)) return "gone";
+    local s = format("at %s", Object.Position(b) + "");
+    foreach (l in Link.GetAll("Contains", 0, b)) s += format(" | in %d %s", sLink(l).source, Object.GetName(Object.Archetype(sLink(l).source)));
+    return s;
+}
+// test=carryk: which scripted knockout freezes the host? walk / knockout (no source) / walk / knockout (host as
+// source) / walk, positions logged
+function TfcCarryKTick(plr)
+{
+    local t = ::TfcNet.tick;
+    if (Networking.MyPlayerNum() != 1) return;
+    if (t == 5 || t == 9 || t == 15 || t == 21 || t == 25) TfcNetLog(format("carryk: host at %s (t%d)", Object.Position(plr) + "", t));
+    if (t == 6 || t == 16 || t == 22) TfcSlog("carryk: walk " + t);
+    if (t == 12 || t == 19) {
+        local best = 0, bd = 1e9, ref = Object.Position(plr);
+        for (local i = 2; i < 6000; i++) {
+            if (!Object.Exists(i) || !Object.InheritsFrom(i, "Human") || Object.InheritsFrom(i, "Avatar")) continue;
+            if (Property.Get(i, "HitPoints") < 20 || Object.HasMetaProperty(i, "M-KnockedOut")) continue;
+            local d = (Object.Position(i) - ref).Length();
+            if (d < bd) { bd = d; best = i; }
+        }
+        local src = (t == 12) ? 0 : plr;
+        try { ActReact.Stimulate(best, Object.Named("Knockout"), 0.0, src); } catch (e) { TfcNetLog("carryk: " + e); }
+        TfcNetLog(format("carryk: guard %d (%.0f ft away) knocked out, source %d", best, bd, src));
+    }
+    if (t == 18 || t == 20) {   // every link from and to the host's Garrett, before and after the knockout with it as source
+        local s = "";
+        foreach (l in Link.GetAll(0, plr)) s += format(" %s->%d", LinkTools.LinkKindName(sLink(l).flavor), sLink(l).dest);
+        foreach (l in Link.GetAll(0, 0, plr)) s += format(" %d->%s", sLink(l).source, LinkTools.LinkKindName(sLink(l).flavor));
+        TfcNetLog(format("carryk t%d links:%s", t, s));
+        try { local p = int_ref(); TfcNetLog(format("carryk t%d: physics %s, controlled %s", t, Physics.HasPhysics(plr) + "", Property.Possessed(plr, "PhysControl") + "")); } catch (e) {}
+    }
+    if (t == 28) { Quest.Set("MISSION_COMPLETE", 1, eQuestDataType.kQuestDataMission); DarkGame.EndMission(); }
+}
+
+function TfcCarryTick(plr)
+{
+    local t = ::TfcNet.tick, me = Networking.MyPlayerNum();
+    if (!("carry" in ::TfcNet)) ::TfcNet.carry <- { body = 0 };
+    local C = ::TfcNet.carry;
+    if (me == 2 && t == 8) {
+        local cp = Camera.GetPosition(), cf = Camera.GetFacing();
+        Networking.Broadcast(plr, "TfcAim", false, format("%f %f %f %f", cp.x, cp.y, cp.z, cf.z));
+    }
+    if (me == 1 && t == 4) TfcNetLog("carry: the host's Garrett is a Human: " + Object.InheritsFrom(plr, "Human") + ", an Avatar: " + Object.InheritsFrom(plr, "Avatar"));
+    if (me == 1 && t == 10 && ("aim" in ::TfcNet)) {
+        local best = 0, bd = 1e9, ref = Object.Position(plr);
+        for (local i = 2; i < 6000; i++) {
+            if (!Object.Exists(i) || !Object.InheritsFrom(i, "Human") || Object.InheritsFrom(i, "Avatar") || i == plr) continue;
+            if (Property.Get(i, "HitPoints") < 20) continue;
+            local d = (Object.Position(i) - ref).Length();
+            if (d < bd) { bd = d; best = i; }
+        }
+        if (!best) { TfcSlog("carry test: no guard"); return; }
+        try { ActReact.Stimulate(best, Object.Named("Knockout"), 0.0, 0); } catch (e) {}
+        C.body = best;
+        TfcSlog("carry test: guard " + best + " knocked out");
+    }
+    if (me == 1 && t == 12 && C.body) {
+        local a = ::TfcNet.aim, r = a[3] * PI / 180.0, at = vector(a[0] + 2.2 * cos(r), a[1] + 2.2 * sin(r), a[2] - 0.4);
+        Object.Teleport(C.body, at, vector(0, 0, a[3]));
+        try { Physics.ControlCurrentPosition(C.body); } catch (e) {}
+        Networking.Broadcast(plr, "TfcLiftBody", false, format("%d %f %f %f %f", C.body, at.x, at.y, at.z, a[3]));
+        TfcSlog("carry test: body up " + C.body);
+    }
+    if ((t == 18 || t == 24 || t == 30) && C.body) TfcNetLog(format("carry t%d: body %d %s", t, C.body, TfcCarryWhere(C.body)));
+    if (me == 1 && (t == 5 || t == 9 || t == 31 || t == 37)) TfcNetLog(format("carry: host at %s (t%d)", Object.Position(plr) + "", t));
+    if (me == 1 && t == 6) TfcSlog("carry test: host walks before");
+    if (me == 1 && (t == 9 || t == 13)) {
+        local av = TfcPartnerAvatar();
+        TfcNetLog(format("carry t%d: host player metas%s | client avatar metas%s", t, TfcXMetas(plr), av ? TfcXMetas(av) : " -"));
+    }
+    if (me == 1 && t == 32) TfcSlog("carry test: host walks");
+    if (me == 1 && t == 40) { TfcSlog("carry test: done"); Quest.Set("MISSION_COMPLETE", 1, eQuestDataType.kQuestDataMission); DarkGame.EndMission(); }
+}
+function TfcLiftBody(d)   // the client: hold its copy of the body where the host holds the real one
+{
+    local p = split(d.tostring(), " ");
+    if (p.len() < 5) return;
+    local b = p[0].tointeger();
+    ::TfcNet.carry <- { body = b };
+    if (!Object.Exists(b)) return;
+    Object.Teleport(b, vector(p[1].tofloat(), p[2].tofloat(), p[3].tofloat()), vector(0, 0, p[4].tofloat()));
+    try { Physics.ControlCurrentPosition(b); } catch (e) {}
+    TfcSlog("carry test: our copy of body " + b + " held up too");
 }
 
 // test=modshots: the client throws a Smoke Bomb (t 10) and fires a Flare Arrow (t 16) - the harness presses the
@@ -1749,6 +1868,7 @@ class ZZCoopNet extends SqRootScript
             try { TfcLinkPoll(self); } catch (e) { TfcNetLog("link poll error " + e); }
             try { TfcWaitOver(); } catch (e) {}
             if (::TfcNet.tick >= 2 && !("spread" in ::TfcNet)) try { TfcSpread(self); } catch (e) { TfcNetLog("spread error " + e); }
+            try { TfcKoSource(); } catch (e) { TfcNetLog("knockout stand-in error " + e); }
             if (::TfcNet.tick % 3 == 1) try { TfcMeleeReport(self); } catch (e) {}   // v16
             ::TfcHud.live = Networking.NumPlayers() >= 2 && TfcQ("tp_coop_sync") == 1;
             if (::TfcHud.live && (::TfcHud.name == "" || ::TfcNet.tick % 10 == 0)) { local pi = TfcPartnerInfo(); if (pi != null) ::TfcHud.name = pi.name; }
@@ -1810,7 +1930,7 @@ class ZZCoopNet extends SqRootScript
                         Object.Teleport(self, Object.ObjectToWorld(self, vector(8.0, 0, 0)), Object.Facing(self));
                         TfcSlog("hud test: client stepped 8 ft ahead");
                     } else { ::TfcNet.hudPhase <- 0; ::TfcNet.hudH <- Object.Facing(self).z; }
-                } else if (::TFC_TEST != "econ" && ::TFC_TEST.find("combat") != 0 && ::TFC_TEST.find("extras") != 0 && ::TFC_TEST != "kit" && ::TFC_TEST != "testbed" && ::TFC_TEST != "modshots" && ::TFC_TEST.find("stats") != 0) TfcPlaceTest(self, ::TFC_TEST);
+                } else if (::TFC_TEST != "econ" && ::TFC_TEST.find("combat") != 0 && ::TFC_TEST.find("extras") != 0 && ::TFC_TEST != "kit" && ::TFC_TEST != "testbed" && ::TFC_TEST != "modshots" && ::TFC_TEST.find("carry") != 0 && ::TFC_TEST.find("stats") != 0) TfcPlaceTest(self, ::TFC_TEST);
             }
             if (("hudPhase" in ::TfcNet) && ::TfcNet.hudPhase < 4 && ::TfcNet.tick >= 11 + 3 * ::TfcNet.hudPhase) {
                 local ph = ++::TfcNet.hudPhase;
@@ -1821,6 +1941,8 @@ class ZZCoopNet extends SqRootScript
             }
             try { TfcDetectWatch(); } catch (e) {}   // v16 polish
             if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "modshots") try { TfcModShotsTick(self); } catch (e) { TfcNetLog("modshots error " + e); }
+            if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "carry") try { TfcCarryTick(self); } catch (e) { TfcNetLog("carry error " + e); }
+            if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "carryk") try { TfcCarryKTick(self); } catch (e) { TfcNetLog("carryk error " + e); }
             if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "testbed" && ::TfcNet.tick == 8) try { TfcTestbed(self); } catch (e) { TfcNetLog("testbed error " + e); }
             if (("TFC_TEST" in getroottable()) && (::TFC_TEST == "kit" || ::TFC_TEST == "testbed") && ::TfcNet.tick == 5)   // hands-on sessions: tools for both
                 foreach (a in ["lockpicksm", "lockpicklg", "flashbomb", "mine", "Noise", "ropearrow"]) {
@@ -2026,6 +2148,7 @@ class TfcAvatar extends SqRootScript
 {
     // the client's log lines (its own darkscript.log is lost when two copies share one PC)
     function OnTfcLog() { print("[COOP][remote] " + message().data); }
+    function OnTfcLiftBody() { try { ::TfcLiftBody(message().data); } catch (e) { print("[COOP] lift body " + e); } }
     function OnTfcBedSay() { try { ::TfcSay(message().data.tostring(), 15000); } catch (e) {} }
     function OnTfcMinePos()   // test=extras: where the client's mine lies
     {

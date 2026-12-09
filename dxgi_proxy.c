@@ -925,7 +925,8 @@ static void __cdecl CmdOwnShot(const char *arg);   // v16 (combat section)
 static void __cdecl CmdIds(const char *arg);
 static void __cdecl CmdMelee(const char *arg);
 static void __cdecl CmdCredit(const char *arg);
-static DarkCmd g_cmds[18] = {
+static void __cdecl CmdKoSource(const char *arg);
+static DarkCmd g_cmds[19] = {
     { "tfcoop_hold_death", 5, 0, (void *)CmdHoldDeath, "Co-op: 1 keeps the mission going while the local player is dead", 0xFFFFFFFFull },
     { "tfcoop_revive",     0, 0, (void *)CmdRevive,    "Co-op: bring the dead local player back to standing", 0xFFFFFFFFull },
     { "tfcoop_unfade",     0, 0, (void *)CmdUnfade,    "Co-op: lift the death fade-out (dead player watching the other)", 0xFFFFFFFFull },
@@ -944,6 +945,7 @@ static DarkCmd g_cmds[18] = {
     { "tfcoop_ids",        5, 0, (void *)CmdIds,       "Co-op (mission script): the Knockout stimulus id", 0xFFFFFFFFull },
     { "tfcoop_melee",      5, 0, (void *)CmdMelee,     "Co-op (mission script): our melee weapons' object ids", 0xFFFFFFFFull },
     { "tfcoop_credit",     5, 0, (void *)CmdCredit,    "Co-op (mission script, host): the partner was detected (their stats)", 0xFFFFFFFFull },
+    { "tfcoop_kosrc",      5, 0, (void *)CmdKoSource,  "Co-op (mission script): the stand-in object that sources the partner's knockouts", 0xFFFFFFFFull },
 };
 
 // The Kex console (kex.execute from the menu's Lua, the ~ console) has its own command list and doesn't
@@ -1822,6 +1824,7 @@ static const unsigned char DMGR_BYTES[5] = { 0x48, 0x89, 0x5C, 0x24, 0x08 };
 static const unsigned char KOR_BYTES[5] = { 0x48, 0x89, 0x5C, 0x24, 0x08 };
 static const unsigned char DEV_BYTES[5] = { 0x48, 0x89, 0x5C, 0x24, 0x10 };
 static volatile int g_koStim;                // the Knockout stimulus (script: tfcoop_ids)
+static volatile int g_koSource;              // the stand-in source for the partner's knockouts (script: tfcoop_kosrc)
 static int IsMelee(int obj);
 static int g_ownShots[64]; static volatile long g_ownShotN;
 static int g_lastKoObj; static ULONGLONG g_lastKoAt;
@@ -1872,6 +1875,11 @@ static void __cdecl CmdOwnShot(const char *arg)   // mission script: a shot with
 static void __cdecl CmdCredit(const char *arg)    // mission script (host): a stat the partner earned here (DrAchDetected)
 {
     if (arg && !strcmp(arg, "DrAchDetected")) { SesCreditSend(arg, 1); Log("combat: credit to the partner: %s", arg); }
+}
+static void __cdecl CmdKoSource(const char *arg)  // mission script: the stand-in that sources the partner's knockouts
+{
+    int o = arg ? atoi(arg) : 0;
+    if (o != g_koSource) { g_koSource = o; Log("combat: knockouts from the partner are sourced by stand-in %d", o); }
 }
 static void __cdecl CmdIds(const char *arg)       // mission script: "<Knockout stimulus>"
 {
@@ -1938,6 +1946,27 @@ static int __cdecl DmgNetRecv(int victim, int culprit, void *dmg)
     __try { av = PartnerAvatar(); } __except (EXCEPTION_EXECUTE_HANDLER) { av = 0; }
     if (av) CombatLog("combat: damage from the other player on %d: blamed on their avatar %d", victim, av, 0);
     return av ? av : culprit;
+}
+
+// PROBE (carry, temporary): what dropping a carried body runs
+static const unsigned char DROPITEM_BYTES[6] = { 0x40, 0x53, 0x48, 0x83, 0xEC, 0x20 };
+static const unsigned char THROWOBJ_BYTES[7] = { 0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x08 };
+static const unsigned char PLACECHK_BYTES[5] = { 0x48, 0x89, 0x5C, 0x24, 0x08 };
+static volatile long g_probeDrop;
+static void __cdecl ProbeDropItem(void) { if (InterlockedIncrement(&g_probeDrop) <= 60) Log("probe: drop_item"); }
+static void __cdecl ProbeThrow(int who, int obj)
+{
+    if (InterlockedIncrement(&g_probeDrop) <= 60) {
+        int px = 0; __try { px = IsProxyObj(obj); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+        Log("probe: throw object %d by %d (proxy %d)", obj, who, px);
+    }
+}
+static void __cdecl ProbePlace(int obj, int b)
+{
+    if (InterlockedIncrement(&g_probeDrop) <= 60) {
+        int px = 0; __try { px = IsProxyObj(obj); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+        Log("probe: placement check object %d (%d) (proxy %d)", obj, b, px);
+    }
 }
 
 // (4) stats for the partner
@@ -2011,13 +2040,16 @@ static void CombatTick(void)
 {
     int obj, stim; float inten;
     while (SesStimTake(&obj, &stim, &inten)) {
-        int av = PartnerAvatar();
+        // The source is a stand-in kept at the partner's avatar (blamed on it through CulpableFor), never the avatar
+        // itself: the knockout's effects strip the source's physics - with a player as the source that player could
+        // no longer walk (runs k1/k2), with the avatar its body would go.
+        int src = g_koSource;
         void **srv = *(void ***)(g_img + RVA_ACTREACT_SRV);
-        if (!srv || !av) { Log("combat: partner's knockout on %d dropped (no service %p or avatar %d)", obj, srv, av); continue; }
+        if (!srv) { Log("combat: partner's knockout on %d dropped (no ActReact service)", obj); continue; }
         __try {
             typedef int (*SF)(void *, int, int, float, int);
-            int r = ((SF)(*(void ***)srv)[0x30 / 8])(srv, obj, stim, inten, av);
-            Log("combat: the partner's knockout on %d run here (stimulus %d, %.2f, source avatar %d) -> %d", obj, stim, inten, av, r);
+            int r = ((SF)(*(void ***)srv)[0x30 / 8])(srv, obj, stim, inten, src);
+            Log("combat: the partner's knockout on %d run here (stimulus %d, %.2f, stand-in source %d) -> %d", obj, stim, inten, src, r);
         } __except (EXCEPTION_EXECUTE_HANDLER) { Log("combat: stimulating %d failed", obj); }
     }
     char name[32]; int amount;
@@ -2040,6 +2072,9 @@ static void InstallCombat(unsigned char *img)   // DllMain, co-op on
     int f = EntryDetour(img + RVA_SNEAK_FILTER, SNEAK_BYTES, (void *)SneakHook, 0, 0, "combat (sneak attack)");
     Log("combat: hooks effects %d, damage filter %d, forwarded damage %d, knockout %d, damage events %d", a, b, c, d, e);
     Log("combat: sneak attack hook %d", f);
+    if (strstr(GetCommandLineA(), "-multiplayer"))   // PROBE (test runs only)
+        Log("probe: drop hooks %d %d %d", EntryDetourLen(img + 0x41F6C0, DROPITEM_BYTES, 6, (void *)ProbeDropItem, 0, 0, "probe drop"),
+            EntryDetourLen(img + 0x41F280, THROWOBJ_BYTES, 7, (void *)ProbeThrow, 0, 0, "probe throw"), 0);
 }
 
 static void InstallModPictures(unsigned char *img)   // DllMain: no game threads yet

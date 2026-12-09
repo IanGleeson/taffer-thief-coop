@@ -202,6 +202,22 @@ try {
       Start-Sleep -Milliseconds 700
       Shot $A "hud_host$ph"
     }
+  } elseif ($args -contains 'carryk') {   # test=carryk: the host walks three times (W then S), knockouts between
+    $markA = tgLogSize "tfcoop_$A.log"
+    foreach ($w in 6, 16, 22) { WaitLog $A $markA "carryk: walk $w" 40 "walk $w"; $r = TgP $A hold 11 700; $r = TgP $A hold 1F 700 }
+    Start-Sleep -Seconds 4
+  } elseif ($args -contains 'carry') {   # test=carry: pick the held body up, drop it (R), use again; then the host walks
+    $markA = tgLogSize "tfcoop_$A.log"; $markB = tgLogSize "tfcoop_$B.log"
+    WaitLog $A $markA 'carry test: host walks before' 40 'host walks (before)'
+    $r = TgP $A hold 11 800; $r = TgP $A hold 1F 800
+    WaitLog $B $markB 'carry test: our copy of body' 40 'body held up on the client'
+    Start-Sleep -Milliseconds 800; Shot $B 'carry_0'
+    $r = TgP $B rhold 150; Start-Sleep -Milliseconds 1500; Shot $B 'carry_1picked'; Shot $A 'carry_1host'
+    KeyP $B '13'; Start-Sleep -Milliseconds 1500; Shot $B 'carry_2dropR'; Shot $A 'carry_2host'
+    $r = TgP $B rhold 150; Start-Sleep -Milliseconds 1500; Shot $B 'carry_3use'; Shot $A 'carry_3host'
+    WaitLog $A $markA 'carry test: host walks' 40 'host walks'
+    $r = TgP $A hold 11 800; $r = TgP $A hold 1F 800; Start-Sleep -Milliseconds 300; Shot $A 'carry_4hostwalk'
+    WaitLog $A $markA 'carry test: done' 40 'done'
   } elseif ($args -contains 'bedcheck') {   # test=testbed, automated look: the setup, a picture from each copy
     $markA = tgLogSize "tfcoop_$A.log"
     WaitLog $A $markA 'testbed: ' 40 'testbed set up'
