@@ -181,16 +181,20 @@ coop_help {
 
 coop_now {
     display: block;
+    position: relative;
     margin-top: 16dp;
     height: 150dp;
 }
 
+/* the picture sits at the left; the text column keeps its own distance from it (a float let the
+   fixed-width bar sit right against the picture) */
 coop_thumb {
     display: block;
-    float: left;
+    position: absolute;
+    left: 0dp;
+    top: 0dp;
     width: 200dp;
     height: 150dp;
-    margin-right: 22dp;
     border: 1dp #6b5a33;
 }
 
@@ -202,6 +206,7 @@ coop_thumb thief_saveimg {
 
 coop_now_text {
     display: block;
+    margin-left: 230dp;
     padding-top: 22dp;
 }
 
@@ -222,7 +227,7 @@ coop_now_sub {
 
 coop_bar {
     display: block;
-    width: 560dp;
+    width: 520dp;
     height: 16dp;
     margin-top: 14dp;
     border: 1dp #6b5a33;
