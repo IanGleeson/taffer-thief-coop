@@ -1678,6 +1678,100 @@ function TfcTestbed(plr)
     Networking.Broadcast(plr, "TfcBedSay", false, msg);
 }
 
+// v16 carrying bodies (test=carry, runs cb1-cb12; see dxgi_proxy.c "carrying bodies"). Picking a body up hands it to
+// the carrier's copy, but on the client that copy never ran the knockout (still a standing guard's AI and shape)
+// and the guard's ghost stays the host's, so the client's drops failed, the guard stood up, or the copy jumped
+// back; the host never saw it move. Bodies stay with the host now:
+//  - the client asks the host to take each body it picks up back (tfcoop_takeover);
+//  - the client's drop is refused by the proxy (the game puts the body back in its hands); the client then lets
+//    go of its copy itself - its Garrett's contents are the client's to change: the host's copy left the avatar
+//    when the host removed it but went back in (cb11), and the client's later contents message took the host's
+//    body's physics (left hanging in the air);
+//  - the host, once its avatar no longer holds the body, puts it down in front of the avatar with the game's
+//    throw (tfcoop_throw); no room: the client gets it back. The host's ghost moves the client's copy.
+function TfcBodyEvent(plr, ev, o)   // the client's Garrett: a body went into (2) or out of (3) our hands
+{
+    if (!Networking.IsMultiplayer() || Networking.MyPlayerNum() == 1) return false;
+    if (!("bodies" in ::TfcNet)) ::TfcNet.bodies <- {};
+    local B = ::TfcNet.bodies;
+    if (ev == 2) {
+        if (o in B) return false;   // back in our hands after a refused drop
+        B[o] <- { asked = -10 };
+        Networking.Broadcast(plr, "TfcBodyUp", false, o + "");
+        TfcNetLog("body: picked up " + o + ", the host keeps it");
+        return false;
+    }
+    if (!(o in B) || (("bodyLetGo" in ::TfcNet) && ::TfcNet.bodyLetGo == o)) return false;
+    if (time() - B[o].asked < 3) return false;   // already on its way
+    B[o].asked = time();
+    ::TfcNet.bodyDrop <- o;
+    return true;   // the caller lets go of it once the game has put it back (a timer)
+}
+function TfcBodyLetGo(plr)   // client, just after a refused drop
+{
+    local o = ("bodyDrop" in ::TfcNet) ? ::TfcNet.bodyDrop : 0;
+    ::TfcNet.bodyDrop <- 0;
+    if (!o || !("bodies" in ::TfcNet) || !(o in ::TfcNet.bodies)) return;
+    ::TfcNet.bodyLetGo <- o;
+    if (Link.AnyExist("Contains", plr, o)) Container.Remove(o, plr);
+    ::TfcNet.bodyLetGo <- 0;
+    delete ::TfcNet.bodies[o];
+    Debug.Command("tfcoop_bodyfall", o + "");   // our copy falls again when the host's lands
+    Networking.Broadcast(plr, "TfcBodyDrop", false, o + "");
+    TfcNetLog("body: let go of " + o + ", the host puts it down");
+}
+// The host's knocked-out and dead AIs: the host lists them (AI mode Dead - knocked out or killed) and sends the
+// list to the client whenever it changes; the client's proxy keeps their copies lying still (its ghost code would
+// stand them up whenever the host's body moves, e.g. after it was carried). The client's copies can't tell:
+// their AI mode stays Normal and hit points don't reach them (run cb16: a slain guard had 25 there).
+function TfcBodyList(plr)
+{
+    if (!Networking.IsMultiplayer() || Networking.MyPlayerNum() != 1) return;
+    if (!("aiList" in ::TfcNet)) {
+        ::TfcNet.aiList <- [];
+        for (local i = 2; i < 12000; i++)
+            if (Object.Exists(i) && Object.InheritsFrom(i, "Creature") && !Object.InheritsFrom(i, "Avatar") && i != plr) ::TfcNet.aiList.append(i);
+        ::TfcNet.bodyList <- "-";
+    }
+    local s = "";
+    foreach (o in ::TfcNet.aiList) {
+        if (!Object.Exists(o)) continue;
+        local md = 0; try { md = Property.Get(o, "AI_Mode").tointeger(); } catch (e) {}
+        if (md == 5) s += (s == "" ? "" : " ") + o;
+    }
+    if (s != ::TfcNet.bodyList || ::TfcNet.tick % 10 == 0) {   // and every 10 s for a partner who just joined
+        if (s != ::TfcNet.bodyList) TfcNetLog("body: knocked out or dead: " + (s == "" ? "none" : s));
+        ::TfcNet.bodyList = s;
+        Networking.Broadcast(plr, "TfcBodies", false, s);
+    }
+}
+function TfcBodyUp(av, o)   // host: the client picked our body up
+{
+    if (!Object.Exists(o)) return;
+    if (!Networking.HostedHere(o)) Debug.Command("tfcoop_takeover", o + "");
+    TfcNetLog(format("body: the partner holds %d (ours again: %s)", o, Networking.HostedHere(o) + ""));
+}
+function TfcBodyPut(av, o, tries)   // host: put the client's body down once the avatar no longer holds it; true = done
+{
+    if (!Object.Exists(o)) return true;
+    local held = false;
+    foreach (l in Link.GetAll("Contains", av)) if (sLink(l).dest == o) held = true;
+    if (held && tries < 10) return false;   // the client's contents message is on its way
+    if (held) Container.Remove(o, av);
+    if (!Networking.HostedHere(o)) Debug.Command("tfcoop_takeover", o + "");
+    Debug.Command("tfcoop_throw", av + " " + o);
+    local ok = Physics.HasPhysics(o);
+    if (!ok) Networking.Broadcast(::TfcNet.player, "TfcBodyBack", false, o + "");
+    TfcNetLog(format("body: the partner's %d %s (%d waits), at %s", o, ok ? "put down" : "had no room - back to the partner", tries, Object.Position(o) + ""));
+    return true;
+}
+function TfcBodyBack(o)   // client: no room where we tried to put it down - back in our hands
+{
+    if (!Object.Exists(o) || Link.AnyExist("Contains", 0, o)) return;
+    Container.Add(o, ::TfcNet.player);
+    TfcNetLog("body: " + o + " back in our hands (no room)");
+}
+
 // test=carry (v16 checks): the host knocks out the nearest guard and holds him at the client's eye level 2.2 ft
 // ahead on both copies (a knocked-out guard's copy on the client doesn't follow the host, run x5); the harness
 // has the client pick him up, drop him (R) and use again; both copies log where the body is. Then the host walks
@@ -1687,6 +1781,12 @@ function TfcCarryWhere(b)
     if (!b || !Object.Exists(b)) return "gone";
     local s = format("at %s", Object.Position(b) + "");
     foreach (l in Link.GetAll("Contains", 0, b)) s += format(" | in %d %s", sLink(l).source, Object.GetName(Object.Archetype(sLink(l).source)));
+    local md = "?", hp = "?", ph = "?";
+    try { md = Property.Get(b, "AI_Mode"); } catch (e) {}
+    try { hp = Property.Get(b, "HitPoints"); } catch (e) {}
+    try { ph = Physics.HasPhysics(b); } catch (e) {}
+    s += format(" | proxy %s hostedHere %s mode %s ko %s hp %s phys %s facing %s", Networking.IsProxy(b) + "", Networking.HostedHere(b) + "", md + "",
+                Object.HasMetaProperty(b, "M-KnockedOut") + "", hp + "", ph + "", Object.Facing(b) + "");
     return s;
 }
 // test=carryk: which scripted knockout freezes the host? walk / knockout (no source) / walk / knockout (host as
@@ -1719,18 +1819,14 @@ function TfcCarryKTick(plr)
     if (t == 28) { Quest.Set("MISSION_COMPLETE", 1, eQuestDataType.kQuestDataMission); DarkGame.EndMission(); }
 }
 
-function TfcCarryTick(plr)
+function TfcCarryTick(plr)   // test=carry: the client picks a knocked-out guard up and drops him, twice (tfcoop_frob / tfcoop_drop)
 {
     local t = ::TfcNet.tick, me = Networking.MyPlayerNum();
     if (!("carry" in ::TfcNet)) ::TfcNet.carry <- { body = 0 };
     local C = ::TfcNet.carry;
-    if (me == 2 && t == 8) {
-        local cp = Camera.GetPosition(), cf = Camera.GetFacing();
-        Networking.Broadcast(plr, "TfcAim", false, format("%f %f %f %f", cp.x, cp.y, cp.z, cf.z));
-    }
-    if (me == 1 && t == 4) TfcNetLog("carry: the host's Garrett is a Human: " + Object.InheritsFrom(plr, "Human") + ", an Avatar: " + Object.InheritsFrom(plr, "Avatar"));
-    if (me == 1 && t == 10 && ("aim" in ::TfcNet)) {
-        local best = 0, bd = 1e9, ref = Object.Position(plr);
+    if (me == 1 && t == 8) Object.Teleport(plr, Object.ObjectToWorld(plr, vector(8.0, 0, 0)), Object.Facing(plr));   // away from the client
+    if (me == 1 && t == 10) {
+        local av = TfcPartnerAvatar(), best = 0, bd = 1e9, ref = Object.Position(av ? av : plr);
         for (local i = 2; i < 6000; i++) {
             if (!Object.Exists(i) || !Object.InheritsFrom(i, "Human") || Object.InheritsFrom(i, "Avatar") || i == plr) continue;
             if (Property.Get(i, "HitPoints") < 20) continue;
@@ -1740,23 +1836,35 @@ function TfcCarryTick(plr)
         if (!best) { TfcSlog("carry test: no guard"); return; }
         try { ActReact.Stimulate(best, Object.Named("Knockout"), 0.0, 0); } catch (e) {}
         C.body = best;
-        TfcSlog("carry test: guard " + best + " knocked out");
+        Networking.Broadcast(plr, "TfcCarryBody", false, best + "");
+        TfcSlog(format("carry test: guard %d knocked out (%.0f ft from the client)", best, bd));
     }
-    if (me == 1 && t == 12 && C.body) {
-        local a = ::TfcNet.aim, r = a[3] * PI / 180.0, at = vector(a[0] + 2.2 * cos(r), a[1] + 2.2 * sin(r), a[2] - 0.4);
-        Object.Teleport(C.body, at, vector(0, 0, a[3]));
-        try { Physics.ControlCurrentPosition(C.body); } catch (e) {}
-        Networking.Broadcast(plr, "TfcLiftBody", false, format("%d %f %f %f %f", C.body, at.x, at.y, at.z, a[3]));
-        TfcSlog("carry test: body up " + C.body);
+    if (me == 2 && C.body && (t == 14 || t == 22)) { Debug.Command("tfcoop_frob", C.body + ""); TfcSlog("carry test: client picks up " + C.body + " (t" + t + ")"); }
+    if (me == 2 && C.body && (t == 18 || t == 26)) { Debug.Command("tfcoop_drop"); TfcSlog("carry test: client drops (t" + t + ")"); }
+    if (C.body && !Link.AnyExist("Contains", 0, C.body) && (t == 19 || (t == 34 && me == 2))) {   // look at the body: 6 ft (client) / 7 ft to the side (host)
+        local bp = Object.Position(C.body), h = (me == 2) ? 35.5 : 125.5, r = h * PI / 180.0, d = (me == 2) ? 6.0 : 7.0;
+        Object.Teleport(plr, vector(bp.x - d * cos(r), bp.y - d * sin(r), Object.Position(plr).z), vector(0, 0, h));
     }
-    if ((t == 18 || t == 24 || t == 30) && C.body) TfcNetLog(format("carry t%d: body %d %s", t, C.body, TfcCarryWhere(C.body)));
-    if (me == 1 && (t == 5 || t == 9 || t == 31 || t == 37)) TfcNetLog(format("carry: host at %s (t%d)", Object.Position(plr) + "", t));
-    if (me == 1 && t == 6) TfcSlog("carry test: host walks before");
-    if (me == 1 && (t == 9 || t == 13)) {
-        local av = TfcPartnerAvatar();
-        TfcNetLog(format("carry t%d: host player metas%s | client avatar metas%s", t, TfcXMetas(plr), av ? TfcXMetas(av) : " -"));
+    if (me == 1 && C.body && t == 29) { Debug.Command("tfcoop_frob", C.body + ""); TfcSlog("carry test: host picks up " + C.body); }
+    if (me == 1 && C.body && t == 33) { Debug.Command("tfcoop_drop"); TfcSlog("carry test: host drops"); }
+    if (t >= 11 && t <= 36 && C.body) TfcNetLog(format("carry t%d: body %d %s", t, C.body, TfcCarryWhere(C.body)));
+    if (me == 1 && t == 35) {   // a killed guard: does the client's copy know it is dead (its body list)?
+        local best = 0, bd = 1e9, ref = Object.Position(plr);
+        for (local i = 2; i < 6000; i++) {
+            if (!Object.Exists(i) || !Object.InheritsFrom(i, "Human") || Object.InheritsFrom(i, "Avatar") || i == C.body) continue;
+            if (Property.Get(i, "HitPoints") < 1) continue;
+            local d = (Object.Position(i) - ref).Length();
+            if (d < bd) { bd = d; best = i; }
+        }
+        if (best) { Damage.Slay(best, 0); Networking.Broadcast(plr, "TfcCarryBody", false, best + ""); }
+        TfcNetLog(format("carry: guard %d slain", best));
     }
-    if (me == 1 && t == 32) TfcSlog("carry test: host walks");
+    if (me == 2 && t == 38 && C.body) {
+        local o = C.body, md = "?", mp = "";
+        try { md = Property.Get(o, "AI_Mode"); } catch (e) {}
+        foreach (m in ["M-KnockedOut", "M-Dead", "M-Corpse"]) if (Object.Named(m) && Object.HasMetaProperty(o, m)) mp += " " + m;
+        TfcNetLog(format("carry: slain guard %d on the client: hp %s, mode %s, metas%s", o, Property.Get(o, "HitPoints") + "", md + "", mp));
+    }
     if (me == 1 && t == 40) { TfcSlog("carry test: done"); Quest.Set("MISSION_COMPLETE", 1, eQuestDataType.kQuestDataMission); DarkGame.EndMission(); }
 }
 function TfcLiftBody(d)   // the client: hold its copy of the body where the host holds the real one
@@ -1825,6 +1933,7 @@ class ZZCoopNet extends SqRootScript
     function OnTimer()
     {
         local n = message().name;
+        if (n == "TfcBodyLetGo") { try { TfcBodyLetGo(self); } catch (e) { TfcNetLog("body let go: " + e); } return; }
         if (n == "TfcNetStart") {
             if (TfcQ("tp_coop_kit") == 1) {   // the client's shop run: nothing else to do in this mission
                 ::TfcNet.kitRun = true;
@@ -1865,6 +1974,7 @@ class ZZCoopNet extends SqRootScript
             SetOneShotTimer("TfcLidPoll", 0.25);
         } else if (n == "TfcNetWatch") {
             ::TfcNet.tick++;
+            try { TfcBodyList(self); } catch (e) { TfcNetLog("body list error " + e); }
             try { TfcLinkPoll(self); } catch (e) { TfcNetLog("link poll error " + e); }
             try { TfcWaitOver(); } catch (e) {}
             if (::TfcNet.tick >= 2 && !("spread" in ::TfcNet)) try { TfcSpread(self); } catch (e) { TfcNetLog("spread error " + e); }
@@ -2076,6 +2186,8 @@ class ZZCoopNet extends SqRootScript
         local m = message(), o = m.containee;
         if (::TfcNet.kitRun) return;
         TfcNetLog("pickup: event " + m.event + " " + TfcDescribe(o) + " name " + Object.GetName(o));
+        if ((m.event == 2 || m.event == 3) && Object.InheritsFrom(o, "Creature"))
+            try { if (TfcBodyEvent(self, m.event, o)) SetOneShotTimer("TfcBodyLetGo", 0.05); } catch (e) { TfcNetLog("body: " + e); }
         if (::TfcNet.player) try { TfcLootReport(self); } catch (e) {}   // a pickup just before the mission ends counts
     }
 
@@ -2149,6 +2261,26 @@ class TfcAvatar extends SqRootScript
     // the client's log lines (its own darkscript.log is lost when two copies share one PC)
     function OnTfcLog() { print("[COOP][remote] " + message().data); }
     function OnTfcLiftBody() { try { ::TfcLiftBody(message().data); } catch (e) { print("[COOP] lift body " + e); } }
+    function OnTfcCarryBody() { ::TfcNet.carry <- { body = message().data.tointeger() }; }
+    function OnTimer()   // host: a body the partner put down, waiting for the avatar to let go of it (data "<obj> <tries>")
+    {
+        if (message().name != "TfcBodyPut") return;
+        local p = split(message().data.tostring(), " "), o = p[0].tointeger(), n = p[1].tointeger();
+        try { if (!::TfcBodyPut(self, o, n)) SetOneShotTimer("TfcBodyPut", 0.1, o + " " + (n + 1)); } catch (e) { TfcNetLog("body put: " + e); }
+    }
+    function OnContainer()   // the partner's avatar let go of a body: our copy falls again (client)
+    {
+        local m = message();
+        if (m.event == 3 && Networking.MyPlayerNum() != 1 && Object.InheritsFrom(m.containee, "Creature")) Debug.Command("tfcoop_bodyfall", m.containee + "");
+    }
+    function OnTfcBodies() { if (Networking.MyPlayerNum() != 1) Debug.Command("tfcoop_bodies", message().data + ""); }   // client
+    function OnTfcBodyUp() { try { ::TfcBodyUp(self, message().data.tointeger()); } catch (e) { TfcNetLog("body up: " + e); } }
+    function OnTfcBodyDrop()   // host: the partner let go of a body
+    {
+        local o = message().data.tointeger();
+        try { if (!::TfcBodyPut(self, o, 0)) SetOneShotTimer("TfcBodyPut", 0.1, o + " 1"); } catch (e) { TfcNetLog("body drop: " + e); }
+    }
+    function OnTfcBodyBack() { try { ::TfcBodyBack(message().data.tointeger()); } catch (e) { TfcNetLog("body back: " + e); } }
     function OnTfcBedSay() { try { ::TfcSay(message().data.tostring(), 15000); } catch (e) {} }
     function OnTfcMinePos()   // test=extras: where the client's mine lies
     {

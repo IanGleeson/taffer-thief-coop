@@ -926,7 +926,13 @@ static void __cdecl CmdIds(const char *arg);
 static void __cdecl CmdMelee(const char *arg);
 static void __cdecl CmdCredit(const char *arg);
 static void __cdecl CmdKoSource(const char *arg);
-static DarkCmd g_cmds[19] = {
+static void __cdecl CmdFrob(const char *arg);
+static void __cdecl CmdDrop(void);
+static void __cdecl CmdTakeover(const char *arg);
+static void __cdecl CmdThrow(const char *arg);
+static void __cdecl CmdBodies(const char *arg);
+static void __cdecl CmdBodyFall(const char *arg);
+static DarkCmd g_cmds[25] = {
     { "tfcoop_hold_death", 5, 0, (void *)CmdHoldDeath, "Co-op: 1 keeps the mission going while the local player is dead", 0xFFFFFFFFull },
     { "tfcoop_revive",     0, 0, (void *)CmdRevive,    "Co-op: bring the dead local player back to standing", 0xFFFFFFFFull },
     { "tfcoop_unfade",     0, 0, (void *)CmdUnfade,    "Co-op: lift the death fade-out (dead player watching the other)", 0xFFFFFFFFull },
@@ -946,6 +952,12 @@ static DarkCmd g_cmds[19] = {
     { "tfcoop_melee",      5, 0, (void *)CmdMelee,     "Co-op (mission script): our melee weapons' object ids", 0xFFFFFFFFull },
     { "tfcoop_credit",     5, 0, (void *)CmdCredit,    "Co-op (mission script, host): the partner was detected (their stats)", 0xFFFFFFFFull },
     { "tfcoop_kosrc",      5, 0, (void *)CmdKoSource,  "Co-op (mission script): the stand-in object that sources the partner's knockouts", 0xFFFFFFFFull },
+    { "tfcoop_frob",       5, 0, (void *)CmdFrob,      "Co-op (tests): the local player frobs a world object as with the Use button: tfcoop_frob <obj>", 0xFFFFFFFFull },
+    { "tfcoop_drop",       0, 0, (void *)CmdDrop,      "Co-op (tests): the local player drops what is in hand, as with the Drop key", 0xFFFFFFFFull },
+    { "tfcoop_takeover",   5, 0, (void *)CmdTakeover,  "Co-op (mission script, host): a body the partner picked up stays ours", 0xFFFFFFFFull },
+    { "tfcoop_throw",      5, 0, (void *)CmdThrow,     "Co-op (mission script, host): <thrower> <obj> - put a carried body down in front of the thrower", 0xFFFFFFFFull },
+    { "tfcoop_bodies",     5, 0, (void *)CmdBodies,    "Co-op (mission script, client): the AIs that are knocked out or dead (they lie still)", 0xFFFFFFFFull },
+    { "tfcoop_bodyfall",   5, 0, (void *)CmdBodyFall,  "Co-op (mission script): a body left someone's hands - it falls again", 0xFFFFFFFFull },
 };
 
 // The Kex console (kex.execute from the menu's Lua, the ~ console) has its own command list and doesn't
@@ -1171,10 +1183,48 @@ static const unsigned char GTAGS_BYTES[7] = { 0x40, 0x53, 0x55, 0x56, 0x57, 0x41
 static const char g_deadTags[] = "crumple, die";
 static volatile unsigned long g_crumples;
 
+// v16: the same for the host's knocked-out and dead guards on the client. For an AI ghost the original picks
+// "stand" whenever the body is not moving, so a body that was carried and put down stood up on the client
+// (runs cb12/cb13: the guard dropped at the client's feet was upright). The host's mission script lists the
+// bodies (AI mode Dead; tfcoop_bodies on the client) and the client's asks for the fall again whenever a body
+// leaves someone's hands (tfcoop_bodyfall).
+static volatile int g_bodies[128], g_bodyN, g_bodyFall[16];
+static int IsBody(int o) { for (int i = 0; i < g_bodyN && i < 128; i++) if (g_bodies[i] == o) return 1; return 0; }
+static void __cdecl CmdBodies(const char *arg)   // mission script (client, from the host): the AIs that are knocked out or dead
+{
+    int n = 0, changed = 0; const char *p = arg ? arg : "";
+    while (*p && n < 128) {
+        while (*p == ' ') p++;
+        if (!*p) break;
+        int o = atoi(p);
+        if (n >= g_bodyN || g_bodies[n] != o) changed = 1;
+        g_bodies[n++] = o;
+        while (*p && *p != ' ') p++;
+    }
+    if (n != g_bodyN) changed = 1;
+    g_bodyN = n;
+    if (changed) Log("body: %d knocked-out or dead AIs lie still on this copy", n);
+}
+static void __cdecl CmdBodyFall(const char *arg)   // mission script: this body left someone's hands - fall again
+{
+    int o = arg ? atoi(arg) : 0;
+    if (!o) return;
+    for (int i = 0; i < 16; i++) if (!g_bodyFall[i] || g_bodyFall[i] == o) { g_bodyFall[i] = o; return; }
+}
+
 static ULONG_PTR __cdecl GhostTagsHook(unsigned char *g, int motionDone)
 {
     (void)motionDone;
-    if ((*(unsigned *)(g + 8) & 3) != 3 || g[0x2C] != 7) return 0;   // not a dead player ghost: original
+    if ((*(unsigned *)(g + 8) & 3) != 3) {   // an AI's ghost
+        int o = *(int *)g;
+        if (!g_bodyN || !IsBody(o)) return 0;
+        for (int i = 0; i < 16; i++) if (g_bodyFall[i] == o) { g_bodyFall[i] = 0; g[0x7C] = 0; }
+        if (g[0x7C] == 0x77) return 1;
+        g[0x7C] = 0x77;
+        if (++g_crumples <= 40) Log("body: %d (knocked out or dead) plays '%s'", o, g_deadTags);
+        return (ULONG_PTR)g_deadTags;
+    }
+    if (g[0x2C] != 7) return 0;   // not a dead player ghost: original
     if (g[0x7C] == 0x77) return 1;                                    // already fallen: nothing new
     g[0x7C] = 0x77;
     if (++g_crumples <= 20) Log("death: avatar %d (dead player) plays '%s'", *(int *)g, g_deadTags);
@@ -1747,7 +1797,8 @@ static const char *__cdecl ZipPathFix(const char *path)
 // A detour at a function's first 5 bytes (one whole instruction, copied to the trampoline): fn is called with
 // rcx = the original rcx (argReg 0) or r8 (argReg 2), the other argument registers as they were. useResult:
 // 1 = rax replaces rcx before the original runs, 2 = rax replaces rdx, 3 = gate: when fn returns nonzero the
-// function returns fn's result minus 1 at once (the original doesn't run).
+// function returns fn's result minus 1 at once (the original doesn't run). | 0x10: xmm0-3 (float arguments)
+// are kept across fn.
 static int EntryDetourLen(unsigned char *at, const unsigned char *orig, int len, void *fn, int argReg, int useResult, const char *what);
 static int EntryDetour(unsigned char *at, const unsigned char *orig, void *fn, int argReg, int useResult, const char *what)
 {
@@ -1761,12 +1812,21 @@ static int EntryDetourLen(unsigned char *at, const unsigned char *orig, int len,
     unsigned char *t = (unsigned char *)AllocNear(at);
     if (!t) return 0;
     unsigned char *p = t;
+    int keepXmm = (useResult & 0x10) != 0;   // float arguments (xmm0-3) survive fn
+    useResult &= 0xF;
+    unsigned char frame = keepXmm ? 0x68 : 0x28;
     *p++ = 0x51; *p++ = 0x52; *p++ = 0x41; *p++ = 0x50; *p++ = 0x41; *p++ = 0x51;   // push rcx, rdx, r8, r9
-    *p++ = 0x48; *p++ = 0x83; *p++ = 0xEC; *p++ = 0x28;                             // sub rsp,28h (aligned)
+    *p++ = 0x48; *p++ = 0x83; *p++ = 0xEC; *p++ = frame;                            // sub rsp,28h/68h (aligned)
+    if (keepXmm) for (int x = 0; x < 4; x++) {                                      // movdqu [rsp+28h+16x],xmmx
+        *p++ = 0xF3; *p++ = 0x0F; *p++ = 0x7F; *p++ = (unsigned char)(0x44 | (x << 3)); *p++ = 0x24; *p++ = (unsigned char)(0x28 + 16 * x);
+    }
     if (argReg == 2) { *p++ = 0x4C; *p++ = 0x89; *p++ = 0xC1; }                     // mov rcx,r8
     *p++ = 0x48; *p++ = 0xB8; *(unsigned long long *)p = (unsigned long long)(ULONG_PTR)fn; p += 8;
     *p++ = 0xFF; *p++ = 0xD0;                                                       // call rax
-    *p++ = 0x48; *p++ = 0x83; *p++ = 0xC4; *p++ = 0x28;                             // add rsp,28h
+    if (keepXmm) for (int x = 0; x < 4; x++) {                                      // movdqu xmmx,[rsp+28h+16x]
+        *p++ = 0xF3; *p++ = 0x0F; *p++ = 0x6F; *p++ = (unsigned char)(0x44 | (x << 3)); *p++ = 0x24; *p++ = (unsigned char)(0x28 + 16 * x);
+    }
+    *p++ = 0x48; *p++ = 0x83; *p++ = 0xC4; *p++ = frame;                            // add rsp,28h/68h
     *p++ = 0x41; *p++ = 0x59; *p++ = 0x41; *p++ = 0x58; *p++ = 0x5A; *p++ = 0x59;   // pop r9, r8, rdx, rcx
     if (useResult == 1) { *p++ = 0x48; *p++ = 0x89; *p++ = 0xC1; }                  // mov rcx,rax
     if (useResult == 2) { *p++ = 0x48; *p++ = 0x89; *p++ = 0xC2; }                  // mov rdx,rax
@@ -1948,25 +2008,66 @@ static int __cdecl DmgNetRecv(int victim, int culprit, void *dmg)
     return av ? av : culprit;
 }
 
-// PROBE (carry, temporary): what dropping a carried body runs
-static const unsigned char DROPITEM_BYTES[6] = { 0x40, 0x53, 0x48, 0x83, 0xEC, 0x20 };
+// v16 carrying bodies (runs cb1-cb12). Picking a body up hands it to the carrier's copy (FrobPickup: TakeOver,
+// then ContainSys Add), and the ghost code never moves an AI's ghost to the new owner (0x18F3A0 returns early
+// for AIs). So on the client: its copy of the guard still had the standing guard's AI (only the owner's copy ran
+// the knockout: mode Normal, a standing guard's shape), the drop failed the placement check or the guard stood
+// up, and the stale remote ghost pulled the copy back to where it was picked up; the host never saw it move.
+// Now bodies stay with the host: the client's script asks the host to take each body it picks up back
+// (tfcoop_takeover), and the client's own drop is refused here - the game puts the body back in its hands; the
+// script then lets go of its copy (the client's contents are its own to change) and the host, once the
+// avatar no longer holds the body, puts it down in front of the avatar with the game's throw (tfcoop_throw).
+// The host's ghost then moves the client's copy to where it landed.
+#define RVA_THROW_OBJ      0x41F280u   // bool (thrower, obj, float force): place a carried object in front of the thrower
 static const unsigned char THROWOBJ_BYTES[7] = { 0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x08 };
-static const unsigned char PLACECHK_BYTES[5] = { 0x48, 0x89, 0x5C, 0x24, 0x08 };
-static volatile long g_probeDrop;
-static void __cdecl ProbeDropItem(void) { if (InterlockedIncrement(&g_probeDrop) <= 60) Log("probe: drop_item"); }
-static void __cdecl ProbeThrow(int who, int obj)
+static volatile long g_bodyLogs;
+static int __cdecl BodyThrowGate(int who, int obj)
 {
-    if (InterlockedIncrement(&g_probeDrop) <= 60) {
-        int px = 0; __try { px = IsProxyObj(obj); } __except (EXCEPTION_EXECUTE_HANDLER) {}
-        Log("probe: throw object %d by %d (proxy %d)", obj, who, px);
-    }
+    if (!NetActive() || MyNum() == 1) return 0;
+    __try {
+        if (!((int (*)(int))(g_img + RVA_IS_AI))(obj)) return 0;
+        if (InterlockedIncrement(&g_bodyLogs) <= 40) Log("body: our drop of %d (by %d) goes to the host", obj, who);
+        return 1;   // the throw returns 0: the caller puts the body back in our hands
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
 }
-static void __cdecl ProbePlace(int obj, int b)
+static void __cdecl CmdTakeover(const char *arg)   // mission script (host): a body the client picked up stays ours
 {
-    if (InterlockedIncrement(&g_probeDrop) <= 60) {
-        int px = 0; __try { px = IsProxyObj(obj); } __except (EXCEPTION_EXECUTE_HANDLER) {}
-        Log("probe: placement check object %d (%d) (proxy %d)", obj, b, px);
-    }
+    int o = arg ? atoi(arg) : 0;
+    void *on = *(void **)(g_img + RVA_OBJNET);
+    if (!o || !on || !IsProxyObj(o)) return;
+    __try { ((void (*)(void *, unsigned long long))(*(void ***)on)[0x68 / 8])(on, (unsigned)o); Log("body: %d taken back (proxy now %d)", o, IsProxyObj(o)); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { Log("body: taking %d back failed", o); }
+}
+#define RVA_DROP_FORCE     0xDAC010u   // float: the Drop key's force
+static void __cdecl CmdThrow(const char *arg)      // mission script (host): "<thrower> <obj>", as the Drop key throws
+{
+    int who = 0, o = 0;
+    if (!arg || sscanf_s(arg, "%d %d", &who, &o) != 2 || !who || !o) return;
+    unsigned char r = 0;
+    __try { r = ((unsigned char (*)(int, int, float))(g_img + RVA_THROW_OBJ))(who, o, *(volatile float *)(g_img + RVA_DROP_FORCE)); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { Log("body: putting %d down failed", o); return; }
+    Log("body: %d put down in front of %d: %s", o, who, r ? "yes" : "no room");
+}
+
+// tests: a world frob by the local player, as the Use button sends it (0x41DE90 with no tool in hand builds this
+// message and passes it to 0x460A20, which runs it here or sends FrobReq to the object's host)
+#define RVA_FROB_SEND      0x460A20u
+static void __cdecl CmdFrob(const char *arg)
+{
+    int o = arg ? atoi(arg) : 0;
+    if (!o) return;
+    // ms held (0 = only pressed: 0x460C50 just notes it; the release with the time held acts), source object,
+    // destination object, source location (0 world), destination location (3 none), frobber, flags
+    int msg[7] = { 50, o, 0, 0, 3, *(volatile int *)(g_img + RVA_PLAYER_OBJ), 0 };
+    __try { ((void (*)(int *))(g_img + RVA_FROB_SEND))(msg); Log("tests: frob of %d by %d sent", o, msg[5]); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { Log("tests: frob of %d failed", o); }
+}
+
+#define RVA_DROP_ITEM      0x41F6C0u   // the Drop key's command (no arguments)
+static void __cdecl CmdDrop(void)
+{
+    __try { ((void (*)(void))(g_img + RVA_DROP_ITEM))(); Log("tests: drop"); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { Log("tests: drop failed"); }
 }
 
 // (4) stats for the partner
@@ -2072,9 +2173,7 @@ static void InstallCombat(unsigned char *img)   // DllMain, co-op on
     int f = EntryDetour(img + RVA_SNEAK_FILTER, SNEAK_BYTES, (void *)SneakHook, 0, 0, "combat (sneak attack)");
     Log("combat: hooks effects %d, damage filter %d, forwarded damage %d, knockout %d, damage events %d", a, b, c, d, e);
     Log("combat: sneak attack hook %d", f);
-    if (strstr(GetCommandLineA(), "-multiplayer"))   // PROBE (test runs only)
-        Log("probe: drop hooks %d %d %d", EntryDetourLen(img + 0x41F6C0, DROPITEM_BYTES, 6, (void *)ProbeDropItem, 0, 0, "probe drop"),
-            EntryDetourLen(img + 0x41F280, THROWOBJ_BYTES, 7, (void *)ProbeThrow, 0, 0, "probe throw"), 0);
+    Log("body: drop gate %d", EntryDetourLen(img + RVA_THROW_OBJ, THROWOBJ_BYTES, 7, (void *)BodyThrowGate, 0, 3 | 0x10, "body (throw)"));
 }
 
 static void InstallModPictures(unsigned char *img)   // DllMain: no game threads yet
