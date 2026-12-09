@@ -1,0 +1,87 @@
+# Starting a co-op session without the console: plan (9 December 2026)
+
+Agreed with the user on 9 December 2026. Research behind it: `menu.md`.
+
+## Problem
+
+Today a session needs:
+- launch options `-multiplayer -lg-unset no_network -lg-set net_media=lan` (`-multiplayer` is only the proxy's on-switch, `dxgi_proxy.c` DllMain);
+- console `net_host` / `net_client ip:port`;
+- both players loading the same save by hand. This only works in tests because both copies share one Saved Games folder.
+
+Nothing in Thief tells a client what to load (System Shock 2's StartGame, LoadGame and NetSaveData messages are missing). No Squirrel runs at the menu, and the menu's Lua has no network API. So the proxy is the go-between. It gets a control channel of its own on **TCP 5069** (the game uses UDP 5069, so one router rule covers both) for the version check, "load this", the save transfer and "partner left". The same channel doubles as the test-driving pipe planned in the RE tooling notes.
+
+## Player flow
+
+1. Install once: `tfcoop.kpf` (avatar DML, net script, config), `dxgi.dll` in the game folder, the menu files. Enable TFCOOP in Mods (+17 characters, mod_path 192 of 255).
+2. Main menu > Co-op > **Host**: choose a save or a new mission (mission + difficulty). The screen shows "Your address: 192.168.x.x:5069" and the player list. **Start** unlocks when the partner has joined and the checks pass.
+3. Co-op > **Join**: an address field that remembers the last one, then Connect. It shows the host's choice and a status line ("Receiving save… 40%").
+4. The host presses Start. The save goes into a **dedicated co-op slot** on the client, never over the client's own saves. Both copies load it, and the proxy's synch runs as now.
+
+## Decisions (user, 9 December 2026)
+
+| Question | Decision |
+|---|---|
+| What the host can start | A save and a new mission. The save is the main path, so a campaign can continue across sessions. |
+| The client's gear | A copy of the host's Garrett (inventory, gold), since that's what loading the same save gives. Fine for v1. |
+| Saving | Host only, into the co-op slot. The client's saves are blocked. |
+| Partner drops | Prompt: wait, continue alone, or leave. |
+| Reach | LAN and direct IP (port forward or VPN) for v1. UPnP later. |
+| Distribution | Manual zip (kpf + dxgi.dll + menu files). The Workshop can't ship the DLL. |
+
+## Must-have (v1)
+
+1. **Always-on proxy.** Activates when `tfcoop` is in cam_mod.ini `mod_path`. Patches the `no_network` check (read once, in the cNetManager constructor FUN_1404ac0a0), the `net_media` default ("lan") and the player limit itself.
+2. **Co-op screen.** RmlUi + Lua through `menu/lua/modscript.lua`: a Co-op link on the main menu, plus coop.rml/coop.lua. Lua calls the proxy with `kex.execute('tfcoop_… args')` (registered console commands) and reads its state with `kex.cvar_get`.
+3. **Handshake** before Start: exe build, proxy version, mod list with versions. A mismatch means different object ids and a quiet desync.
+4. **Start for both**: new mission (`thief.start_game`) and load save (transfer, then `thief.load_game`).
+5. **"Waiting for partner…"** instead of the silent PAUSED while one copy is still loading. This covers the loadout screen between missions too.
+6. **Partner leaves or crashes**: detect it, show a message, offer wait, continue alone, or leave. Today the remaining player is probably stuck in the network pause.
+7. **Leave session**: both copies return to the menu cleanly, without restarting the game.
+8. **Mission success and the next mission**: debrief → loadout → next mission. Only failure (`TfcEndNow`) is tested.
+9. **Saving**: host only, into the co-op slot. Saving during a network game is untested.
+
+## Polish (after v1)
+
+- LAN discovery (the lan lobby driver probably searches), so no IP typing on a LAN.
+- Ping in the player list (latency icons are in base.kpf).
+- Death settings (`tp_coop.json`) on the Host screen. The host's values already reach the client.
+- Partner marker: a name tag or off-screen arrow through DrawHUD.
+- Internet play: UPnP from the proxy, plus a README section on port forwarding and Tailscale.
+- Co-op autosave at mission start.
+- A real avatar model instead of `thiefsw`.
+
+Separate track, not blocking: gongs, rope arrows, runtime-created object ids.
+
+## Order of work
+
+0. **Live tests** (one session): the seven in menu.md, plus:
+   - Does the proxy win the race against the `no_network` read (it waits for SteamStub to unpack)?
+   - Does `res\menu\` override the menu without `-local`?
+   - Can an RmlUi document poll something every frame?
+   - Where do save slots live, and can the proxy write one?
+   - Does saving in a network game work?
+1. **Always-on proxy.** Testable at once with the console.
+2. **Control channel** plus the client loading the save automatically. This removes the hand steps even before there's a UI.
+3. **Co-op screen.**
+4. **Robustness**: disconnects, leaving, mission changes, mismatches.
+5. **Polish.**
+
+Rough size: steps 1 and 2 are a few sessions, step 3 one or two, step 4 two or three.
+
+## Step 0 results (9 December 2026, runs m1-m4, `menutest.ps1`)
+
+| Question | Answer |
+|---|---|
+| Does `res\menu\` override the menu? | **No** (m1). The menu's file system is the Kex one, not Dark's `uber_mod_path`. (The older note that menu files load from res\ was wrong.) |
+| Does `-local` mount `<game>\local`, and does `local\menu\lua\modscript.lua` override base.kpf's? | **Yes** (m2, m3). The extra main-menu link works (`main.on_load` wrapped). `doc:CreateElement` returns an owning pointer: use the element `InsertBefore`/`AppendChild` return. Lua errors appear in kexengine.log as `[rmlui] WARN` with a traceback. |
+| Can the proxy force `-local` without the launch option? | Yes, statically: the only check is `je` at 0x15E45E (`0F 84 7D 01 00 00`) after `args->Check("-local")` in the mount function 0x15E3B0. The mount runs during engine start-up, after the proxy's DllMain. |
+| Does `kex.execute` pass arguments? | **Yes** (m3): `set tfc_lua_test 42` logged "setting 'tfc_lua_test' to '42'". `echo` isn't a console command. |
+| Proxy → Lua channel | **`dofile` on a Lua file the proxy writes** (m3). Absolute and relative paths both work (relative = the game folder, the process's working directory). A change made while the page was open showed up on the next poll. `io` and `os` are nil; `require`, `dofile` and `loadfile` exist. `kex.cvar_get` sees Kex cvars only (`net_media` → nil). |
+| Can a page poll? | **Yes** (m3): two keyframe animations swapped on `onanimationend` give about 4 ticks a second (19 in ~4.6 s). |
+| Save slots | Slot 15 = `saves\quick.sav`, any other slot N = `saves\gameNNNN.sav` (0x42DB00, no range check). **Slot 20 loads fine** (m4: `game0020.sav` = copy of quick.sav; a state-file change made the page call `thief.load_game(20)`; the mission started). So the client gets a **hidden co-op slot 20** outside the 16 the menu shows, and its own saves are never touched. |
+| New mission | `thief.start_game(mission, difficulty, startingLoot)` (mission.lua, mission_new.rml attributes). |
+| `no_network` | Two checks, both `je` (`74 1A`) after the config lookup: constructor 0x4AC28F and Init 0x4A9831. → `EB 1A`. |
+| `net_media` | Init 0x4A9855: if the var isn't set, the default "internet" is copied from 0xCCFD38 (`movsd xmm0,[rip+82645B]` at 0x4A98D5). Patch the displacement to the exe's own "lan\0" at 0xC2A1BC (`F2 0F 10 05 DF 08 78 00`). The "internet" string itself stays (other code may compare against it). A user-set `net_media` still wins. |
+| Proxy timing | The proxy's code check matches in the same millisecond it loads (logs), so the patches can go in DllMain, before any game code runs. |
+| Saving during a network game | Not tested yet (needs the two-copy setup; step 2). |

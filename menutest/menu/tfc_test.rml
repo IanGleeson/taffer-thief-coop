@@ -1,0 +1,111 @@
+<rml>
+    <!-- Co-op step 0 test page: kex.execute arguments, dofile as a proxy->Lua channel,
+         an animation-driven poll loop (Lua has no timers, see base.kpf dialog_saving.rml). -->
+    <head>
+        <link type="text/template" href="tpl_menu.rml" />
+        <style>
+            @keyframes tfca { 0% { opacity: 1; } 100% { opacity: 0.99; } }
+            @keyframes tfcb { 0% { opacity: 1; } 100% { opacity: 0.99; } }
+            tfc_poll { display: block; width: 1dp; height: 1dp; }
+            tfc_poll.a { animation: 0.25s tfca; }
+            tfc_poll.b { animation: 0.25s tfcb; }
+            tfc_out { display: block; position: absolute; left: 80dp; top: 120dp; width: 1400dp;
+                      font-size: 22dp; color: #ffffff; }
+        </style>
+        <script>
+            tfc = tfc or {}
+            tfc.abs_path = "C:/Users/Ian_G/Saved Games/Nightdive Studios/Thief Remastered/tfcoop_state.lua"
+            tfc.rel_path = "tfcoop_state.lua"
+
+            function tfc.esc(s)
+                s = tostring(s)
+                s = string.gsub(s, "&", "&amp;")
+                s = string.gsub(s, "<", "&lt;")
+                s = string.gsub(s, ">", "&gt;")
+                return s
+            end
+
+            function tfc.add(line)
+                table.insert(tfc.lines, tfc.esc(line))
+            end
+
+            function tfc.read(path)
+                tfc_state = nil
+                local ok, err = pcall(dofile, path)
+                if not ok then
+                    return "error: " .. tostring(err)
+                elseif tfc_state == nil then
+                    return "ran, no tfc_state"
+                end
+                return "n=" .. tostring(tfc_state.n) .. " msg=" .. tostring(tfc_state.msg)
+            end
+
+            function tfc.show(doc)
+                local out = doc:GetElementById("tfcout")
+                if out == nil then
+                    return
+                end
+                local text = table.concat(tfc.lines, "<br/>")
+                text = text .. "<br/>poll ticks: " .. tostring(tfc.n)
+                text = text .. "<br/>abs file now: " .. tfc.esc(tfc.read(tfc.abs_path))
+                text = text .. "<br/>rel file now: " .. tfc.esc(tfc.read(tfc.rel_path))
+                out.inner_rml = text
+            end
+
+            function tfc.on_load(doc)
+                tfc.n = 0
+                tfc.loading = false
+                tfc.lines = {}
+                tfc.add("TFC TEST PAGE")
+                tfc.add("globals: io=" .. type(io) .. " os=" .. type(os) .. " require=" .. type(require)
+                        .. " dofile=" .. type(dofile) .. " loadfile=" .. type(loadfile) .. " string=" .. type(string))
+
+                local ok, err = pcall(kex.execute, "echo TFC_ARGTEST one two three")
+                tfc.add("execute echo: ok=" .. tostring(ok) .. " ret=" .. tostring(err))
+                ok, err = pcall(kex.execute, "set tfc_lua_test 42")
+                tfc.add("execute set: ok=" .. tostring(ok) .. " ret=" .. tostring(err))
+                ok, err = pcall(kex.execute, "echo TFC_VARTEST $tfc_lua_test")
+                tfc.add("execute echo var: ok=" .. tostring(ok) .. " ret=" .. tostring(err))
+
+                ok, err = pcall(kex.cvar_get, "developer")
+                tfc.add("cvar_get developer: ok=" .. tostring(ok) .. " value=" .. tostring(err))
+                ok, err = pcall(kex.cvar_get, "net_media")
+                tfc.add("cvar_get net_media: ok=" .. tostring(ok) .. " value=" .. tostring(err))
+
+                tfc.show(doc)
+            end
+
+            function tfc.tick(ele)
+                tfc.n = tfc.n + 1
+                if ele:IsClassSet("a") then
+                    ele:SetClass("a", false)
+                    ele:SetClass("b", true)
+                else
+                    ele:SetClass("b", false)
+                    ele:SetClass("a", true)
+                end
+                tfc.show(ele.owner_document)
+                -- the "proxy" (here: the test script) asks for a load through the state file
+                tfc_state = nil
+                pcall(dofile, tfc.abs_path)
+                if tfc_state ~= nil and tfc_state.loadslot ~= nil and not tfc.loading then
+                    tfc.loading = true
+                    thief.refresh_save_slots()
+                    thief.load_game(tfc_state.loadslot)
+                end
+            end
+        </script>
+    </head>
+    <body template="menu" onload="tfc.on_load(document)">
+        <menu_container>
+            <tfc_out id="tfcout">loading</tfc_out>
+            <tfc_poll class="a" onanimationend="tfc.tick(element)" />
+        </menu_container>
+        <menu_actions>
+            <menu_action class="remains_right" kex-goback onclick="kex.pop_menu()">
+                <kex_cicon value="kscan_escape"/>
+                $back
+            </menu_action>
+        </menu_actions>
+    </body>
+</rml>

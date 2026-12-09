@@ -5,6 +5,7 @@
 #   front <pid>               bring that instance to the front (prints ok/FAIL)
 #   console <pid>             toggle its console (Ctrl+Alt+`)
 #   cmd <pid> <text>          type text + Enter into that instance (only if it is in front)
+#   type <pid> <text>         type text only (no Enter), e.g. into a menu text field
 #   ports                     UDP endpoints per Thief pid
 #   shot <png> [w]            screenshot of the primary screen
 #   kill                      close all Thief instances
@@ -65,7 +66,7 @@ function Tap([int]$sc, [int]$ms = 60) { [MP]::Key($sc, $false); Start-Sleep -Mil
 switch ($cmd) {
   'list' { Thieves | ForEach-Object { "{0} {1} '{2}'" -f $_.Id, $_.StartTime.ToString('HH:mm:ss'), $_.MainWindowTitle } }
   'launchB' {
-    Start-Process -FilePath (Join-Path $G 'Thief1Remastered.exe') -WorkingDirectory $G -ArgumentList '-skipmovies','-multiplayer','-lg-unset','no_network','-lg-set','net_media=lan'
+    Start-Process -FilePath (Join-Path $G 'Thief1Remastered.exe') -WorkingDirectory $G -ArgumentList '-skipmovies','-multiplayer'
     "launched"
   }
   'front' { if (Front ([int]$a1)) { "ok" } else { "FAIL" } }
@@ -79,6 +80,11 @@ switch ($cmd) {
     foreach ($ch in ([string]$a2).ToCharArray()) { [MP]::Uni($ch) }
     if ([MP]::FgPid() -ne [uint32]$a1) { "FAIL: lost focus before Enter"; exit 1 }
     Tap 0x1C; Start-Sleep -Milliseconds 1200; "sent: $a2"
+  }
+  'type' {
+    if (-not (Front ([int]$a1))) { "FAIL: not in front"; exit 1 }
+    foreach ($ch in ([string]$a2).ToCharArray()) { [MP]::Uni($ch) }
+    "typed: $a2"
   }
   'ports' { Thieves | ForEach-Object { $id = $_.Id; Get-NetUDPEndpoint -OwningProcess $id -ErrorAction SilentlyContinue | ForEach-Object { "{0} UDP {1}:{2}" -f $id, $_.LocalAddress, $_.LocalPort } } }
   'shot' {

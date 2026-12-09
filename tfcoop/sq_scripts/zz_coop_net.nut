@@ -1,4 +1,5 @@
-// Co-op network layer, script side (test only; copied into res\ by coop_run.ps1 and removed afterwards).
+// Taffer's Co-op: network layer, script side. Runs only in a network game (the co-op proxy dxgi.dll
+// makes one); in single player every handler returns at once.
 //
 // 1. World items. At load both copies give every loose item that a player can pick up (FrobInfo World
 //    Action has Move) the TFC_NetHosted metaproperty (NetworkCategory = Hosted), so pickups go through
@@ -9,6 +10,8 @@
 // 3. Shots. The bow sends nothing over the network, so ZZShotWatch (on every projectile) notices the
 //    player's own shot, Garrett broadcasts archetype/position/facing/velocity, and the other machine's
 //    avatar script fires a local copy with the same flight. Each copy then sticks or breaks on its own.
+
+//@include tp_config.nut
 
 ::TfcNet <- { lids = {}, hostScripts = ["StdLever", "StdButton", "gong"], player = 0, marked = false, remote = {}, watch = {}, tick = 0, shots = 0 };
 
@@ -237,7 +240,7 @@ function TfcPollLids()
     }
 }
 
-// called on the receiving machine by the avatar's script (ZZAvatarPuppet.OnTfcLid)
+// called on the receiving machine by the avatar's script (TfcAvatar.OnTfcLid)
 function TfcApplyLid(d)
 {
     local p = split(d.tostring(), " ");
@@ -267,7 +270,7 @@ function TfcApplyLid(d)
     TfcNetLog("lid: remote " + o + " AnimS " + v + " via " + how + (ok ? " applied" : " FAILED") + " (now " + ::TfcNet.lids[o] + ", proxy " + Networking.IsProxy(o) + ")");
 }
 
-// called on the receiving machine by the avatar's script (ZZAvatarPuppet.OnTfcShot)
+// called on the receiving machine by the avatar's script (TfcAvatar.OnTfcShot)
 function TfcSpawnShot(d)
 {
     local p = split(d.tostring(), " ");
@@ -591,7 +594,7 @@ class ZZCoopNet extends SqRootScript
         if (D.mode == "respawn") SetOneShotTimer("TfcRespawn", D.delay);
     }
 
-    // from the other player's avatar (ZZAvatarPuppet): they died / came back
+    // from the other player's avatar (TfcAvatar): they died / came back
     function OnTfcPartnerDead()
     {
         local D = ::TfcDeath, how = message().data + "";
@@ -675,4 +678,23 @@ class ZZShotWatch extends SqRootScript
         }
         SetOneShotTimer("TfcShotPoll", 0.05, n + 1);
     }
+}
+
+// The other player's stand-in ("Default Avatar <player number>", zz_coop_avatars.dml). A message the other
+// machine's Garrett broadcasts arrives here: Networking.Broadcast to a player object lands on that player's
+// avatar on the other copies.
+class TfcAvatar extends SqRootScript
+{
+    // the client's log lines (its own darkscript.log is lost when two copies share one PC)
+    function OnTfcLog() { print("[COOP][remote] " + message().data); }
+    // a footlocker lid moved / the other player fired an arrow: copy it here
+    function OnTfcLid() { try { ::TfcApplyLid(message().data); } catch (e) { print("[COOP] lid apply error " + e); } }
+    function OnTfcShot() { try { ::TfcSpawnShot(message().data); } catch (e) { print("[COOP] shot spawn error " + e); } }
+    // co-op death: the other player died / came back / ended the mission; watch view; the host's settings
+    function OnTfcDead() { SendMessage(::TfcNet.player, "TfcPartnerDead", message().data); }
+    function OnTfcAlive() { SendMessage(::TfcNet.player, "TfcPartnerAlive", message().data); }
+    function OnTfcEndNow() { SendMessage(::TfcNet.player, "TfcPartnerEndNow", message().data); }
+    function OnTfcLookReq() { SendMessage(::TfcNet.player, "TfcPartnerLookReq", message().data); }
+    function OnTfcLook() { ::TfcApplyLook(message().data); }
+    function OnTfcCfg() { try { ::TfcDeathFromHost(message().data); } catch (e) { print("[COOP] settings from host error " + e); } }
 }

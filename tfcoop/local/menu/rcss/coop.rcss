@@ -1,0 +1,97 @@
+/* Taffer's Co-op page. Positions in dp on the menu's 1920 x 1080 layout (main.rcss puts the
+   buttons at left 1251dp). */
+
+coop_panel {
+    position: absolute;
+    left: 120dp;
+    top: 300dp;
+    display: block;
+    width: 1020dp;
+    padding: 36dp 44dp 40dp 44dp;
+    background-color: #000000c8;
+    border: 2dp #6b5a33;
+}
+
+coop_title {
+    display: block;
+    font-size: 44dp;
+    color: var(--button-focus-color);
+    margin-bottom: 18dp;
+}
+
+coop_status {
+    display: block;
+    font-size: 30dp;
+    color: #e8dcc0;
+    margin-bottom: 14dp;
+}
+
+coop_info {
+    display: block;
+    font-size: 24dp;
+    line-height: 36dp;
+    color: #b8ab8c;
+}
+
+coop_addr_text {
+    color: #ffffff;
+}
+
+coop_notice {
+    color: #f0b040;
+}
+
+coop_join {
+    display: block;
+    margin-top: 26dp;
+}
+
+coop_join.hidden {
+    display: none;
+}
+
+coop_label {
+    display: block;
+    font-size: 24dp;
+    color: #e8dcc0;
+    margin-bottom: 8dp;
+}
+
+coop_join input {
+    nav: auto;
+    tab-index: auto;
+    display: block;
+    width: 640dp;
+    height: 56dp;
+    padding: 8dp 14dp;
+    font-size: 30dp;
+    color: #ffffff;
+    background-color: #1a1610;
+    border: 2dp #8a7a50;
+    cursor: text;
+}
+
+coop_join input:focus {
+    border-color: var(--button-focus-color);
+}
+
+/* Lua has no timers: two animations taking turns call coop.tick() about four times a second. */
+@keyframes coop_tick_a { 0% { opacity: 1; } 100% { opacity: 0.99; } }
+@keyframes coop_tick_b { 0% { opacity: 1; } 100% { opacity: 0.99; } }
+
+coop_poll {
+    display: block;
+    position: absolute;
+    left: 0dp;
+    top: 0dp;
+    width: 1dp;
+    height: 1dp;
+}
+
+coop_poll.a {
+    animation: 0.25s coop_tick_a;
+}
+
+coop_poll.b {
+    animation: 0.25s coop_tick_b;
+}

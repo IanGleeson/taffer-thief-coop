@@ -1,0 +1,37 @@
+<rml>
+    <!-- Taffer's Co-op: host or join a co-op session (opened from the main menu's Co-op link). -->
+    <head>
+        <link type="text/template" href="tpl_menu.rml" />
+        <link type="text/rcss" href="rcss/main.rcss" />
+        <link type="text/rcss" href="rcss/coop.rcss" />
+        <script src="lua/coop.lua"></script>
+    </head>
+    <body template="menu"
+          shock2-ambient="main"
+          onload="coop.on_load(document)">
+        <kex_movie src="/menu/movies/menu_bg_main.webm" looping="1" />
+        <main_logo>
+            <main_image/>
+        </main_logo>
+        <coop_panel>
+            <coop_title>Co-op</coop_title>
+            <coop_status id="coop_status">Starting...</coop_status>
+            <coop_info id="coop_info"></coop_info>
+            <coop_join id="coop_join" class="hidden">
+                <coop_label>Host address</coop_label>
+                <input type="text" id="coop_addr" maxlength="100" value="" />
+            </coop_join>
+        </coop_panel>
+        <menu_container>
+            <main_items id="coop_items"></main_items>
+        </menu_container>
+        <coop_poll class="a" onanimationend="coop.tick(element)" />
+        <menu_actions>
+            <menu_action class="remains_right" kex-goback onclick="coop.back()">
+                <kex_cicon value="kscan_escape"/>
+                <kex_cicon value="ijsb_cancel"/>
+                $back
+            </menu_action>
+        </menu_actions>
+    </body>
+</rml>

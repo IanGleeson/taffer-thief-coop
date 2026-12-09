@@ -442,14 +442,66 @@ static void __cdecl CmdUnfade(void)   // a dead player who watches the other one
 // Dark console command descriptor (0x28 bytes): name, type (0 = no argument, 5 = string argument),
 // function, help text, flags (ANDed with a global mask at dispatch: 0 = never runs; the engine uses -1).
 typedef struct { const char *name; int type; int pad; void *fn; const char *help; unsigned long long flags; } DarkCmd;
-static DarkCmd g_cmds[3] = {
+
+#include "tfc_session.c"   // v9: session control channel + the menu's commands
+
+static DarkCmd g_cmds[8] = {
     { "tfcoop_hold_death", 5, 0, (void *)CmdHoldDeath, "Co-op: 1 keeps the mission going while the local player is dead", 0xFFFFFFFFull },
     { "tfcoop_revive",     0, 0, (void *)CmdRevive,    "Co-op: bring the dead local player back to standing", 0xFFFFFFFFull },
     { "tfcoop_unfade",     0, 0, (void *)CmdUnfade,    "Co-op: lift the death fade-out (dead player watching the other)", 0xFFFFFFFFull },
+    { "tfcoop_ui",         5, 0, (void *)CmdUi,        "Co-op menu: page key (state file local/tfcoop/state_<key>.lua)", 0xFFFFFFFFull },
+    { "tfcoop_host",       0, 0, (void *)CmdHost,      "Co-op menu: wait for a partner (TCP 5069)", 0xFFFFFFFFull },
+    { "tfcoop_join",       5, 0, (void *)CmdJoin,      "Co-op menu: connect to a host: tfcoop_join <address[:port]>", 0xFFFFFFFFull },
+    { "tfcoop_start",      5, 0, (void *)CmdStart,     "Co-op menu (host): tfcoop_start save:<slot> | mission:<n>:<difficulty>:<loot>", 0xFFFFFFFFull },
+    { "tfcoop_leave",      0, 0, (void *)CmdLeave,     "Co-op menu: end the session", 0xFFFFFFFFull },
 };
+
+// The Kex console (kex.execute from the menu's Lua, the ~ console) has its own command list and doesn't
+// see Dark's command tables: "Unknown command: tfcoop_ui" (run c1). Its commands are nodes
+// { name, next, fn(void), 0 } appended by static initialisers (e.g. 0x11A60 for net_host) to the list at
+// console+0x10040 (head) / +0x10048 (tail); console = 0x13E0F0(). A command reads its argument text from
+// the args object [0x19C4E40]: +0x10 char*, +0x18 length (net_client's wrapper 0x3366D0 via 0x214E0).
+#define RVA_KEX_CONSOLE_FN 0x13E0F0u
+#define RVA_KEX_ARGS_PTR   0x19C4E40u
+typedef struct KexCmd { const char *name; struct KexCmd *next; void (*fn)(void); void *extra; } KexCmd;
+static void KexArgs(char *out, size_t n)
+{
+    out[0] = 0;
+    __try {
+        unsigned char *a = *(unsigned char **)(g_img + RVA_KEX_ARGS_PTR);
+        const char *s = a ? *(const char **)(a + 0x10) : NULL;
+        size_t len = a ? *(size_t *)(a + 0x18) : 0;
+        if (s && len) { if (len >= n) len = n - 1; memcpy(out, s, len); out[len] = 0; }
+    } __except (EXCEPTION_EXECUTE_HANDLER) { out[0] = 0; }
+}
+static void KexUi(void)    { char a[256]; KexArgs(a, sizeof a); CmdUi(a); }
+static void KexHost(void)  { CmdHost(); }
+static void KexJoin(void)  { char a[256]; KexArgs(a, sizeof a); CmdJoin(a); }
+static void KexStart(void) { char a[256]; KexArgs(a, sizeof a); CmdStart(a); }
+static void KexLeave(void) { CmdLeave(); }
+static KexCmd g_kexCmds[5] = {
+    { "tfcoop_ui", NULL, KexUi, NULL }, { "tfcoop_host", NULL, KexHost, NULL }, { "tfcoop_join", NULL, KexJoin, NULL },
+    { "tfcoop_start", NULL, KexStart, NULL }, { "tfcoop_leave", NULL, KexLeave, NULL },
+};
+static void RegisterKexCommands(void)   // game thread only, once
+{
+    __try {
+        unsigned char *con = ((unsigned char *(*)(void))(g_img + RVA_KEX_CONSOLE_FN))();
+        KexCmd **head = (KexCmd **)(con + 0x10040), **tail = (KexCmd **)(con + 0x10048);
+        for (int i = 0; i < 5; i++) {
+            KexCmd *c = &g_kexCmds[i];
+            c->next = NULL;
+            if (!*head) *head = c;
+            if (*tail) (*tail)->next = c;
+            *tail = c;
+        }
+        Log("commands: 5 menu commands added to the Kex console");
+    } __except (EXCEPTION_EXECUTE_HANDLER) { Log("commands: Kex console not reachable - the co-op menu can't talk to the proxy"); }
+}
 
 static void RegisterCommands(void)   // game thread only
 {
+    RegisterKexCommands();
     int *sets = (int *)(g_img + RVA_CMD_SETS);
     void **table = (void **)(g_img + RVA_CMD_TABLE);
     int *counts = (int *)(g_img + RVA_CMD_COUNTS);
@@ -459,7 +511,7 @@ static void RegisterCommands(void)   // game thread only
     table[*sets] = g_cmds;
     counts[*sets] = (int)(sizeof g_cmds / sizeof g_cmds[0]);
     (*sets)++;
-    Log("commands: tfcoop_hold_death, tfcoop_revive, tfcoop_unfade registered (command set %d)", *sets - 1);
+    Log("commands: %d tfcoop_* commands registered (command set %d)", (int)(sizeof g_cmds / sizeof g_cmds[0]), *sets - 1);
 }
 
 static int InstallEndMissionGate(unsigned char *img)
@@ -757,8 +809,8 @@ static DWORD WINAPI Worker(LPVOID unused)
 {
     (void)unused;
     unsigned char *img = (unsigned char *)GetModuleHandleW(NULL);
-    OpenLog();
-    Log("tfcoop proxy loaded, image base %p", img);
+    if (!g_log) OpenLog();
+    Log("worker started, image base %p", img);
 
     // wait for the code to be readable and matching (SteamStub unpacks the exe at start-up)
     int ok = 0;
@@ -771,6 +823,7 @@ static DWORD WINAPI Worker(LPVOID unused)
     Log("exe build matches; keeping the network player limit at %d", MAX_PLAYERS);
 
     g_img = img;
+    SesStartThread();   // v9: the menu's control channel
     g_noGhostSend = FlagFile("tfcoop_noghostsend.txt");
     if (g_noGhostSend) Log("ghost send pass disabled by flag file");
     InstallHook(img);
@@ -878,13 +931,71 @@ static DWORD WINAPI Worker(LPVOID unused)
     }
 }
 
+// --- start-up (v9) -----------------------------------------------------------------------------------
+// The proxy switches itself on when the tfcoop mod is enabled (Extras > Mods writes the list into
+// Saved Games\...\cam_mod.ini as mod_path) or when the command line has -multiplayer (test runs).
+// Then, in DllMain, before any game code runs, it patches what the launch options
+// -local -lg-unset no_network -lg-set net_media=lan used to do (each patch checks the original bytes).
+#define RVA_LOCAL_CHECK   0x15E45Eu   // mount: je past the <game>\local mount when -local is absent
+#define RVA_NONET_CTOR    0x4AC28Fu   // cNetManager ctor: je when no_network is not defined
+#define RVA_NONET_INIT    0x4A9831u   // netman Init: same check
+#define RVA_MEDIA_DEFAULT 0x4A98D5u   // netman Init: movsd xmm0,[rip+X] loads the default "internet"
+static const unsigned char LOCAL_OLD[6] = { 0x0F, 0x84, 0x7D, 0x01, 0x00, 0x00 }, LOCAL_NEW[6] = { 0x66, 0x0F, 0x1F, 0x44, 0x00, 0x00 };
+static const unsigned char NONET_OLD[2] = { 0x74, 0x1A }, NONET_NEW[2] = { 0xEB, 0x1A };
+// same instruction, displacement moved to the exe's own "lan" string at RVA 0xC2A1BC (a set net_media still wins)
+static const unsigned char MEDIA_OLD[8] = { 0xF2, 0x0F, 0x10, 0x05, 0x5B, 0x64, 0x82, 0x00 }, MEDIA_NEW[8] = { 0xF2, 0x0F, 0x10, 0x05, 0xDF, 0x08, 0x78, 0x00 };
+
+static int EarlyPatch(unsigned char *at, const unsigned char *expect, const unsigned char *repl, size_t n, const char *what)
+{
+    if (memcmp(at, expect, n) != 0) { Log("start-up: %s: original bytes differ - not patching", what); return 0; }
+    DWORD old;
+    if (!VirtualProtect(at, n, PAGE_EXECUTE_READWRITE, &old)) { Log("start-up: %s: VirtualProtect failed", what); return 0; }
+    memcpy(at, repl, n);
+    VirtualProtect(at, n, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), at, n);
+    Log("start-up: %s patched", what);
+    return 1;
+}
+
+// 1 when cam_mod.ini's mod_path lists kpf:/mods/tfcoop (kernel32 only: this runs inside DllMain)
+static int CoopModEnabled(void)
+{
+    char up[MAX_PATH], path[MAX_PATH];
+    if (!GetEnvironmentVariableA("USERPROFILE", up, sizeof up)) return 0;
+    _snprintf_s(path, sizeof path, _TRUNCATE, "%s\\Saved Games\\Nightdive Studios\\Thief Remastered\\cam_mod.ini", up);
+    char *text = NULL; DWORD size = 0;
+    if (!ReadWholeFile(path, &text, &size)) return 0;
+    char line[300];
+    int on = 0;
+    if (ModPathLine(text, line, sizeof line)) {
+        for (char *ctx = NULL, *tok = strtok_s(line, "+", &ctx); tok; tok = strtok_s(NULL, "+", &ctx))
+            if (_stricmp(tok, "kpf:/mods/tfcoop") == 0) on = 1;
+    }
+    free(text);
+    return on;
+}
+
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
 {
     (void)reserved;
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(inst);
         const char *cmd = GetCommandLineA();
-        if (cmd && strstr(cmd, "-multiplayer")) {
+        int viaArg = cmd && strstr(cmd, "-multiplayer") != NULL;
+        int viaMod = CoopModEnabled();
+        if (viaArg || viaMod) {
+            InitializeCriticalSection(&g_sesCs);
+            OpenLog();
+            unsigned char *img = (unsigned char *)GetModuleHandleW(NULL);
+            Log("tfcoop proxy v9 loaded (%s), image base %p", viaMod ? "tfcoop mod enabled" : "-multiplayer", img);
+            int ok = 1;
+            __try {
+                ok &= EarlyPatch(img + RVA_LOCAL_CHECK, LOCAL_OLD, LOCAL_NEW, sizeof LOCAL_OLD, "-local mount");
+                ok &= EarlyPatch(img + RVA_NONET_CTOR, NONET_OLD, NONET_NEW, sizeof NONET_OLD, "no_network (constructor)");
+                ok &= EarlyPatch(img + RVA_NONET_INIT, NONET_OLD, NONET_NEW, sizeof NONET_OLD, "no_network (Init)");
+                ok &= EarlyPatch(img + RVA_MEDIA_DEFAULT, MEDIA_OLD, MEDIA_NEW, sizeof MEDIA_OLD, "net_media default lan");
+            } __except (EXCEPTION_EXECUTE_HANDLER) { ok = 0; Log("start-up: code not readable yet - patches skipped"); }
+            if (!ok) Log("start-up: not every patch applied (different exe build?) - launch options may still be needed");
             HANDLE h = CreateThread(NULL, 0, Worker, NULL, 0, NULL);
             if (h) CloseHandle(h);
         }

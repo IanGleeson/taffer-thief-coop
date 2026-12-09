@@ -1,7 +1,11 @@
 # One co-op test run on this PC: host via Steam, client from the exe, both join, both load the Quick Save.
-# usage: coop_run.ps1 <tag> [nopause] [probe] [aighost] [manual] [test=<name>] [wait=N]   (probe: temporarily install the probe\ scripts into res\)
-# Installs dxgi.dll + steam_appid.txt only for the run and removes them (and the nopause flag) at the end.
-$tag = $args[0]; $nopause = ($args -contains 'nopause'); $probe = ($args -contains 'probe')
+# usage: coop_run.ps1 <tag> [menu] [probe] [nopause] [aighost] [manual] [test=<name>] [wait=N]
+#   menu:  start the session through the Co-op pages (Host / Join / Load Game) instead of console commands
+#   probe: also install the probe scripts (on-screen/log probe, door and loot watch)
+# Installs for the run only, and removes afterwards: dxgi.dll, steam_appid.txt (2nd copy), res\ (the tfcoop
+# package staged by build.py, plus the probe), local\ (the co-op menu). Launch option: -multiplayer only
+# (the proxy patches what -local / -lg-unset no_network / -lg-set net_media=lan used to do).
+$tag = $args[0]; $nopause = ($args -contains 'nopause'); $probe = ($args -contains 'probe'); $menu = ($args -contains 'menu')
 $wait = 0; foreach ($opt in $args) { if ("$opt" -match '^wait=(\d+)$') { $wait = [int]$Matches[1] } }   # wait=N: watch both copies N more seconds (shots every 10 s)
 $G = 'd:\SteamLibrary\steamapps\common\Thief The Dark Project Remastered'
 $T = "$G\_dromed\tools\tg.ps1"
@@ -9,41 +13,71 @@ $Q = Join-Path $env:TEMP 'tfcoop_runs'          # screenshots
 New-Item -ItemType Directory -Force $Q | Out-Null
 $M = "$G\mods-src\_coop\mp2.ps1"
 $SG = Join-Path $env:USERPROFILE 'Saved Games\Nightdive Studios\Thief Remastered'
-function Ps([string]$file) { & powershell -NoProfile -File $file @args }
 function Shot([int]$id, [string]$name) { if (Get-Process -Id $id -ErrorAction SilentlyContinue) { & powershell -NoProfile -File $M front $id | Out-Null; Start-Sleep -Milliseconds 800; & powershell -NoProfile -File $M shot "$Q\$tag`_$name.png" 1280 | Out-Null; "shot $name" } }
 function CoopLog([int]$id) { $f = "$SG\tfcoop_$id.log"; if (Test-Path $f) { $fs = [System.IO.File]::Open($f, 'Open', 'Read', 'ReadWrite'); $sr = New-Object System.IO.StreamReader -ArgumentList $fs; $t = $sr.ReadToEnd(); $sr.Close(); $t } }
+function TgP([int]$id) { $env:TG_PID = "$id"; & powershell -NoProfile -File $T @args; $env:TG_PID = $null }
+function KeyP([int]$id, [string]$sc, [int]$n = 1) { for ($i = 0; $i -lt $n; $i++) { TgP $id hold $sc 60 | Out-Null; Start-Sleep -Milliseconds 180 } }
+# main menu -> Co-op page (Continue, New Game, Load Game, Co-op)
+function OpenCoop([int]$id) { KeyP $id 148 3; KeyP $id 150 3; KeyP $id 1C; Start-Sleep -Milliseconds 1200 }
 
 if (Get-Process -Name Thief1Remastered -ErrorAction SilentlyContinue) { "Thief already running - abort"; exit 1 }
+if (Test-Path "$G\res") { "res\ already exists - abort (the run stages the tfcoop package there)"; exit 1 }
+if (Test-Path "$G\local") { "local\ already exists - abort (the run installs the co-op menu there)"; exit 1 }
 Copy-Item "$G\mods-src\_coop\dxgi.dll" "$G\dxgi.dll" -Force
 [System.IO.File]::WriteAllText("$G\steam_appid.txt", "4200960")
 Remove-Item "$SG\tfcoop_*.log" -ErrorAction SilentlyContinue
-$resMade = $false
+# the tfcoop package (as build.py would put it in the kpf) + the co-op menu
+& python -I "$G\mods-src\build.py" stage _coop/tfcoop "$G\res" | Out-Null
+Copy-Item "$G\mods-src\_coop\tfcoop\local" "$G\local" -Recurse
 if ($probe) {
-  if (Test-Path "$G\res") { "res\ already exists - abort (probe needs a clean res\)"; exit 1 }
-  Copy-Item "$G\mods-src\_coop\probe" "$G\res" -Recurse; $resMade = $true
-  # settings reader for config\tp_coop.json (build.py fills in the version; 0 lets an installed mod's newer copy win)
-  [System.IO.File]::WriteAllText("$G\res\sq_scripts\tp_config.nut", ([System.IO.File]::ReadAllText("$G\mods-src\_shared\sq\tp_config.nut") -replace '__SHARED_VERSION__', '0'))
+  Copy-Item "$G\mods-src\_coop\probe\dbmods\*" "$G\res\dbmods\" -Force
+  Copy-Item "$G\mods-src\_coop\probe\sq_scripts\*" "$G\res\sq_scripts\" -Force
   Remove-Item "$SG\coop_probe_*.txt" -ErrorAction SilentlyContinue
-  # test=<name>: tell the probe scripts which driven test to run (::TFC_TEST)
-  foreach ($opt in $args) { if ("$opt" -match '^test=(\w+)$') { [System.IO.File]::WriteAllText("$G\res\sq_scripts\zz_coop_testcfg.nut", "::TFC_TEST <- `"$($Matches[1])`";`r`n"); "test: $($Matches[1])" } }
 }
+# test=<name>: tell the scripts which driven test to run (::TFC_TEST)
+foreach ($opt in $args) { if ("$opt" -match '^test=(\w+)$') { [System.IO.File]::WriteAllText("$G\res\sq_scripts\zz_coop_testcfg.nut", "::TFC_TEST <- `"$($Matches[1])`";`r`n"); "test: $($Matches[1])" } }
 if ($nopause) { [System.IO.File]::WriteAllText("$SG\tfcoop_nopause.txt", "test") } else { Remove-Item "$SG\tfcoop_nopause.txt" -ErrorAction SilentlyContinue }
 # aighost: the proxy registers every AI with the ghost system after the synch (v5)
 if ($args -contains 'aighost') { [System.IO.File]::WriteAllText("$SG\tfcoop_aighost.txt", "test") } else { Remove-Item "$SG\tfcoop_aighost.txt" -ErrorAction SilentlyContinue }
 try {
-  Start-Process "c:/program files (x86)/steam/steam.exe" -ArgumentList '-applaunch','4200960','-skipmovies','-multiplayer','-lg-unset','no_network','-lg-set','net_media=lan'
+  Start-Process "c:/program files (x86)/steam/steam.exe" -ArgumentList '-applaunch','4200960','-skipmovies','-multiplayer'
   & powershell -NoProfile -File $T start
   $A = (Get-Process -Name Thief1Remastered | Sort-Object StartTime | Select-Object -First 1).Id; "host A pid $A"
-  & powershell -NoProfile -File $M console $A; & powershell -NoProfile -File $M cmd $A "net_host"; & powershell -NoProfile -File $M console $A
+  if ($menu) {
+    "--- host: Co-op > Host"
+    OpenCoop $A; KeyP $A 1C; Start-Sleep -Seconds 1
+    Shot $A 'host_page'
+  } else {
+    & powershell -NoProfile -File $M console $A; & powershell -NoProfile -File $M cmd $A "net_host"; & powershell -NoProfile -File $M console $A
+  }
   & powershell -NoProfile -File $M launchB | Out-Null
   $t0 = Get-Date; while (((Get-Date) - $t0).TotalSeconds -lt 40) { $ps = @(Get-Process -Name Thief1Remastered -ErrorAction SilentlyContinue | Sort-Object StartTime); if ($ps.Count -ge 2 -and $ps[-1].MainWindowHandle -ne 0) { break }; Start-Sleep -Milliseconds 500 }
   Start-Sleep -Seconds 6
   $B = (Get-Process -Name Thief1Remastered | Sort-Object StartTime | Select-Object -Last 1).Id; "client B pid $B"
-  & powershell -NoProfile -File $M console $B; & powershell -NoProfile -File $M cmd $B "net_client 127.0.0.1:5069"; & powershell -NoProfile -File $M console $B
-  Start-Sleep -Seconds 3
-  "--- host loads"; $env:TG_PID = "$A"; & powershell -NoProfile -File $T load; $env:TG_PID = $null
-  Start-Sleep -Seconds 2
-  "--- client loads"; $env:TG_PID = "$B"; & powershell -NoProfile -File $T load; $env:TG_PID = $null
+  if ($menu) {
+    "--- client: Co-op > Join > 127.0.0.1 > Connect"
+    OpenCoop $B; KeyP $B 150 1; KeyP $B 1C; Start-Sleep -Milliseconds 800
+    Shot $B 'client_form'
+    & powershell -NoProfile -File $M front $B | Out-Null
+    & powershell -NoProfile -File $M type $B "127.0.0.1"
+    KeyP $B 0F 1; KeyP $B 1C            # Tab to Connect, Enter
+    Start-Sleep -Seconds 5
+    Shot $B 'client_joined'; Shot $A 'host_joined'
+    "--- host: Load Game > Quick Save"
+    KeyP $A 1C; Start-Sleep -Milliseconds 800     # Load Game (first button)
+    TgP $A listload
+    Start-Sleep -Seconds 1
+    Shot $A 'host_wait'
+    "--- both loading"
+    TgP $A waitplay 60
+    TgP $B waitplay 30
+  } else {
+    & powershell -NoProfile -File $M console $B; & powershell -NoProfile -File $M cmd $B "net_client 127.0.0.1:5069"; & powershell -NoProfile -File $M console $B
+    Start-Sleep -Seconds 3
+    "--- host loads"; TgP $A load
+    Start-Sleep -Seconds 2
+    "--- client loads"; TgP $B load
+  }
   Start-Sleep -Seconds 6
   if ($args -contains 'manual') {
     # hand over to the user: no input from here; wait until both windows are closed (or wait=N seconds)
@@ -58,10 +92,10 @@ try {
     $wait = 0
   } else {
   Shot $A 'host1'; Shot $B 'client1'
-  "--- host walks forward 2 s"; & powershell -NoProfile -File $M front $A | Out-Null; $env:TG_PID = "$A"; & powershell -NoProfile -File $T hold 11 2000 | Out-Null; $env:TG_PID = $null
+  "--- host walks forward 2 s"; & powershell -NoProfile -File $M front $A | Out-Null; TgP $A hold 11 2000 | Out-Null
   Start-Sleep -Milliseconds 500
   Shot $A 'host2'; Shot $B 'client2'
-  "--- client walks forward 2 s"; & powershell -NoProfile -File $M front $B | Out-Null; $env:TG_PID = "$B"; & powershell -NoProfile -File $T hold 11 2000 | Out-Null; $env:TG_PID = $null
+  "--- client walks forward 2 s"; & powershell -NoProfile -File $M front $B | Out-Null; TgP $B hold 11 2000 | Out-Null
   Start-Sleep -Milliseconds 500
   Shot $B 'client3'; Shot $A 'host3'
   for ($k = 1; $k -le [math]::Floor($wait / 10); $k++) {
@@ -79,6 +113,6 @@ try {
   & powershell -NoProfile -File $M kill | Out-Null
   Start-Sleep -Seconds 1
   Remove-Item "$G\steam_appid.txt", "$G\dxgi.dll", "$SG\tfcoop_nopause.txt", "$SG\tfcoop_aighost.txt" -Force -ErrorAction SilentlyContinue
-  if ($resMade) { Remove-Item "$G\res" -Recurse -Force -ErrorAction SilentlyContinue; "res\ removed: $(-not (Test-Path "$G\res"))" }
-  "cleanup: dxgi.dll present=$(Test-Path "$G\dxgi.dll") steam_appid.txt present=$(Test-Path "$G\steam_appid.txt") nopause flag present=$(Test-Path "$SG\tfcoop_nopause.txt")"
+  Remove-Item "$G\res", "$G\local" -Recurse -Force -ErrorAction SilentlyContinue
+  "cleanup: dxgi.dll=$(Test-Path "$G\dxgi.dll") steam_appid.txt=$(Test-Path "$G\steam_appid.txt") res=$(Test-Path "$G\res") local=$(Test-Path "$G\local")"
 }

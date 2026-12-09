@@ -65,32 +65,8 @@ function CPSeen(obj, who, m)
     ::CP.lastMsg <- who + " got " + m.message;
 }
 
-class ZZAvatarPuppet extends SqRootScript
-{
-    function OnMessage() { CPSeen(self, "avatar", message()); }
-    // the client's probe sends its log lines here (its own darkscript.log is lost); the host prints them
-    function OnTfcLog() { print("[COOP][remote] " + message().data); }
-    // the other player fired an arrow: fire a local copy with the same flight (zz_coop_net.nut)
-    function OnTfcLid() { try { ::TfcApplyLid(message().data); } catch (e) { print("[COOP] lid apply error " + e); } }
-    function OnTfcShot() { try { ::TfcSpawnShot(message().data); } catch (e) { print("[COOP] shot spawn error " + e); } }
-    // co-op death (zz_coop_net.nut): the other player died / came back; the host's death settings
-    function OnTfcDead() { SendMessage(::TfcNet.player, "TfcPartnerDead", message().data); }
-    function OnTfcAlive() { SendMessage(::TfcNet.player, "TfcPartnerAlive", message().data); }
-    function OnTfcEndNow() { SendMessage(::TfcNet.player, "TfcPartnerEndNow", message().data); }
-    function OnTfcLookReq() { SendMessage(::TfcNet.player, "TfcPartnerLookReq", message().data); }
-    function OnTfcLook() { ::TfcApplyLook(message().data); }
-    function OnTfcCfg() { try { ::TfcDeathFromHost(message().data); } catch (e) { print("[COOP] settings from host error " + e); } }
-
-    function OnTfcPos()
-    {
-        local d = message().data;
-        local p = split(d.tostring(), " ");
-        if (p.len() < 4) return;
-        Object.Teleport(self, vector(p[0].tofloat(), p[1].tofloat(), p[2].tofloat()), vector(0, 0, p[3].tofloat()));
-        ::CP.got++;
-        if (::CP.got <= 3 || ::CP.got % 25 == 0) print("[COOP] puppet " + self + " moved to " + d + " (#" + ::CP.got + ")");
-    }
-}
+// (The avatar's script is TfcAvatar in tfcoop/sq_scripts/zz_coop_net.nut; the old position puppet is gone:
+// the engine's own player ghost moves and animates the avatar.)
 
 // The lowest-id concrete object without scripts of its own (identical on both copies: same save).
 function CPPickChannel()
