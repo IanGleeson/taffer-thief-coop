@@ -96,6 +96,15 @@ Harness command that makes the partner's avatar play a list of tag sets in turn,
 - Carry look experiment (test=carrylook, run cl2): a local copy of a guard (BeginCreate + NetworkCategory 0, knocked out with ActReact.Stimulate, Physics.DeregisterModel) attached by CreatureAttachment keeps its knocked-out pose and follows the joint. Joint 5 (left shoulder) and 2 (neck) read as a body over the shoulders; 6 and 3 clip. No offset: the link's relative transform isn't in the sdesc (only Joint, Rot Mode, Is Weapon?); a proxy write into the link data would allow placement. Not built into play yet: waiting for the user's look decision.
 - Open: blackjack shown as the sword model (attachment needs an offset baked or written by the proxy); hold-motions freeze the legs while walking.
 
+## Probes and rebuild (later 9 December 2026, runs pr1-pr4, sw4-sw6, sk4-sk5)
+
+- Combat walks: "locomote, meleecombat, withsword" = an ordinary walk with the sword low, "+ locourgent" a run, "+ direction 1" a sidestep with the sword out; "locomote, withbow" walks holding the bow; "locomote, rangedcombat, withbow" matches nothing. Used: while the partner moves (avatar position over ~1.4 ft/s between our 0.25 s polls), a wind-up or draw plays no stance and a held stance is let go; the swing itself still plays.
+- MeshTex: no effect with any name form ("ND-thief.psd", path, ".png"). Material alpha in the KEX block: ignored. KEX material record: name[20], float alpha at +20, ..., then flag, first index, index count; the u32 pair before a name belongs to the previous material.
+- OTxtRepr0/1 work on meshes whose materials are named replace0/replace1, with a FULL path ("mesh/txt16/TC-gsbthie"; the bare name shows magenta). TFC_none (.mtl "blend ZERO ONE") and a fully transparent PNG both hide a material.
+- Blackjack: obj model "blacjack" (HD, ND-blackjack) on a local-only Marker attached at joint 10 (right wrist) with no offset sits in the hand and follows the overhead swing. A sword at the left hip (joint 13, "swordsbr", no offset) hangs hilt forward, blade down and back, but moves with the thigh.
+- Rebuilt: make_skins.py now writes one replace0/replace1 copy per base mesh (tcgars/tcgarb, tcthfs/b, tcgrds/b, tcbafs/b, tcmags/b, tchams; Hammerite bow = old hambow untouched) and recolour textures only; the skin table rows carry the cloth texture path per mesh. TfcAvLook sets ModelName (always: Property.Get returns the old name for a while), OTxtRepr0, OTxtRepr1 and the held object. 6.2 MB instead of 7.2.
+- Found in the gallery: the partner's own 5-second state message overwrote the look under test (test=skins now ignores it).
+
 ## Carried body and skin previews (later 9 December 2026, uncommitted)
 
 - Attachment placement: proxy `tfcoop_attachxf <link> x y z heading pitch bank` writes the CreatureAttachment link data (relation [0x1507D80], IRelation vt+0x68 GetData: int joint, ushort flags at +6, float rot[9] at +8, pos[3] at +0x2C; the per-frame placement 0x3FAE0 reads them every frame). Abdomen-joint axes (run cf1): x forward, y left, z up; heading 90 lays a lying body across the shoulders.

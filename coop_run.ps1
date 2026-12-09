@@ -226,6 +226,12 @@ try {
     KeyP $B '04'; Start-Sleep -Milliseconds 1800; Shot $A 'sw_bow_held'
     $r = TgP $B ldown; Start-Sleep -Milliseconds 900; Shot $A 'sw_bow_draw1'; Start-Sleep -Milliseconds 900; Shot $A 'sw_bow_draw2'
     $r = TgP $B lup; Start-Sleep -Milliseconds 400; Shot $A 'sw_bow_after'
+    # v17: a swing while sidestepping (A held): the wind-up must not freeze the legs
+    KeyP $B '02'; Start-Sleep -Milliseconds 1800
+    $r = TgP $B down 1E; Start-Sleep -Milliseconds 500; Shot $A 'sw_walk0'
+    $r = TgP $B ldown; Start-Sleep -Milliseconds 500; Shot $A 'sw_walk_windup'
+    $r = TgP $B lup; Start-Sleep -Milliseconds 250; Shot $A 'sw_walk_swing'; Start-Sleep -Milliseconds 600; Shot $A 'sw_walk_after'
+    $r = TgP $B up 1E
     Start-Sleep -Seconds 2
   } elseif ($args -contains 'avanim') {
     # with test=avanim (v17 research): the host faces the client's avatar and tries one thing every 3 s on it

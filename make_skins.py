@@ -1,16 +1,19 @@
-"""Partner avatar skins for Taffer's Co-op (tfcoop).
+"""Partner avatar skins for Taffer's Co-op (tfcoop), v17.
 
-Colour variants of the remaster's HD creature meshes: a copy of the mesh (and its .cal skeleton) with one
-texture name changed (material names are fixed 16-byte fields, e.g. "ND-thief.psd"), plus a recoloured copy of
-that texture with the original's .mtl (same specular map). Stock skins need no files: they use the game's own
-meshes by name.
+Each base look (Garrett, the thief, the guards, the Hammerite) gets one copy of its HD sword mesh and one of its
+HD bow mesh (mods/thiefee.kpf) in which the cloth material is renamed "replace0" and the sword "replace1". The
+mission script then picks the textures at runtime with the OTxtRepr0/OTxtRepr1 properties (a full path,
+"mesh/txt16/<name>"): the original cloth or a recolour, the sword or TFC_none (draws nothing: no sword in the hand
+while holding the blackjack or nothing). So a colour is only a texture, and every look has an unarmed form.
+HD material records sit in a KEX block after the classic mesh: name[20] (e.g. "ND-thief.psd"), alpha, ..., and the
+index range; only the name is changed.
 
     python mods-src/_coop/make_skins.py            (numpy + Pillow; reads mods/thiefee.kpf)
-    python mods-src/_coop/make_skins.py preview    (texture previews only, to the folder given by TFC_PREVIEW)
+    python mods-src/_coop/make_skins.py preview    (recolour texture previews only, to the folder in TFC_PREVIEW)
     python mods-src/_coop/make_skins.py previews <run tag>   (Settings-page pictures from a test=skins run)
 
-Output: tfcoop/mesh/<model>.bin/.cal, tfcoop/mesh/txt16/<tex>.png/.mtl, and tfcoop/sq_scripts/zz_coop_skins.nut
-(the skin table the mission script uses).
+Output: tfcoop/mesh/<model>.bin/.cal, tfcoop/mesh/txt16/<tex>.png/.mtl, tfcoop/sq_scripts/zz_coop_skins.nut (the
+skin table) and the Settings page choices in tfcoop/local/menu/lua/coop.lua.
 """
 import io
 import os
@@ -25,31 +28,42 @@ GAME = os.path.abspath(os.path.join(HERE, '..', '..'))
 PKG = os.path.join(HERE, 'tfcoop')
 HD = os.path.join(GAME, 'mods', 'thiefee.kpf')
 
-# Skins: key, name shown on the Settings page, sword model, bow model, motion tags the model's own NPCs carry.
-# A recolour: (base skin key, {texture: new texture}, hue in degrees or None for grey, saturation, brightness).
-STOCK = [
-    ('garrett', 'Garrett', 'expgarsw', 'expgarb', 'withsword'),
-    ('thief', 'Purple-hooded thief', 'thiefsw', 'thiefbow', 'withsword'),
-    ('guard', 'City watch', 'mguard', 'bowman2', 'withsword'),
-    ('bafford', 'Bafford\'s guard', 'opguarsw', 'opguabow', 'withsword'),
-    ('mage', 'Mage tower guard', 'magswgu', 'magbowgu', 'withsword'),
-    ('hammer', 'Hammerite', 'exphams4', 'hambow', 'withsword'),   # no HD Hammerite archer: the old hambow
-]
-RECOLOUR = [
-    # key, name, base, model suffix, hue, saturation, brightness
-    ('garrett_red', 'Garrett, crimson', 'garrett', 'r', 355, 0.55, 1.15),
-    ('garrett_blue', 'Garrett, midnight blue', 'garrett', 'b', 222, 0.55, 1.15),
-    ('garrett_green', 'Garrett, forest green', 'garrett', 'g', 105, 0.45, 1.1),
-    ('garrett_grey', 'Garrett, ash grey', 'garrett', 'a', None, 0.0, 1.6),
-    ('thief_red', 'Thief, red hood', 'thief', 'r', 355, 0.6, 1.1),
-]
-# the texture each base model's cloth is on (what a recolour replaces); short new names, 8 chars before .psd
-CLOTH = {
-    'expgarsw': 'ND-thief', 'expgarb': 'ND-thiefbow',
-    'thiefsw': 'ND-thiefpsw', 'thiefbow': 'ND-thiefpurp',
-    'mguard': 'ND-newguard', 'bowman2': 'ND-newguard',
+# Base looks: key -> (sword mesh, its cloth, bow mesh, its cloth, our model id, motion tags). The Hammerite has no
+# HD archer: its bow form is the old hambow as it is (no texture swaps).
+BASES = {
+    'garrett': ('expgarsw', 'ND-thief', 'expgarb', 'ND-thiefbow', 'gar'),
+    'thief': ('thiefsw', 'ND-thiefpsw', 'thiefbow', 'ND-thiefpurp', 'thf'),
+    'guard': ('mguard', 'ND-newguard', 'bowman2', 'ND-newguard', 'grd'),
+    'bafford': ('opguarsw', 'ND-opguard', 'opguabow', 'ND-opguard', 'baf'),
+    'mage': ('magswgu', 'ND-magswgu', 'magbowgu', 'ND-magswgu', 'mag'),
+    'hammer': ('exphams4', 'ND-hamguard', None, None, 'ham'),
 }
-MODEL_ID = {'expgarsw': 'tcgs', 'expgarb': 'tcgb', 'thiefsw': 'tcts', 'thiefbow': 'tctb', 'mguard': 'tcms', 'bowman2': 'tcmb'}
+TAGS = 'withsword'
+# Looks offered on the Settings page: key, name, base, recolour (hue in degrees or None for grey, saturation,
+# brightness) or None for the original textures.
+LOOKS = [
+    ('garrett', 'Garrett', 'garrett', None),
+    ('thief', 'Purple-hooded thief', 'thief', None),
+    ('guard', 'City watch', 'guard', None),
+    ('bafford', "Bafford's guard", 'bafford', None),
+    ('mage', 'Mage tower guard', 'mage', None),
+    ('hammer', 'Hammerite', 'hammer', None),
+    ('garrett_red', 'Garrett, crimson', 'garrett', (355, 0.55, 1.15)),
+    ('garrett_blue', 'Garrett, midnight blue', 'garrett', (222, 0.55, 1.15)),
+    ('garrett_green', 'Garrett, forest green', 'garrett', (105, 0.45, 1.1)),
+    ('garrett_grey', 'Garrett, ash grey', 'garrett', (None, 0.0, 1.6)),
+    ('thief_red', 'Thief, red hood', 'thief', (355, 0.6, 1.1)),
+]
+NONE_MTL = """// Taffer's Co-op: a material that draws nothing (the partner avatar's sword while it holds something else)
+render_material_only 1
+
+render_pass
+{
+   texture $TEXTURE
+   blend ZERO ONE
+   shaded 0
+}
+"""
 
 
 def recolour(rgba, hue, sat, bright):
@@ -91,21 +105,12 @@ def recolour(rgba, hue, sat, bright):
     return Image.fromarray((a * 255 + 0.5).astype(np.uint8), 'RGBA')
 
 
-def rename_material(data, old, new):
-    old_b = (old + '.psd').encode(); new_b = (new + '.psd').encode()
-    assert len(new_b) < 16, new
-    i = data.find(old_b + b'\0')
-    assert i > 0 and data.find(old_b + b'\0', i + 1) < 0, (old, i)
-    return data[:i] + new_b + b'\0' * (len(old_b) - len(new_b)) + data[i + len(old_b):] if len(new_b) <= len(old_b) else \
-        data[:i] + new_b + data[i + len(new_b):]
-
-
 def previews(tag):
     """Settings-page pictures from a test=skins run (coop_run.ps1 <tag> menu test=skins avanim phases=23): each skin's
     sword shot and bow shot side by side -> tfcoop/local/menu/skins/<key>.png (shown under the skin row)."""
     from PIL import ImageEnhance
     runs = os.path.join(os.environ['TEMP'], 'tfcoop_runs')
-    keys = [k for k, _, _, _, _ in STOCK] + [r[0] for r in RECOLOUR]
+    keys = [k for k, _, _, _ in LOOKS]
     out = os.path.join(PKG, 'local', 'menu', 'skins')
     os.makedirs(out, exist_ok=True)
     n = len(keys)
@@ -122,43 +127,66 @@ def previews(tag):
     print('previews:', n, 'in', out)
 
 
+def hd_member(z, name):
+    """The largest archive member with this name (a few names appear twice, the low-poly copy in other case)."""
+    c = [i for i in z.infolist() if i.filename.lower() == name.lower()]
+    return z.read(max(c, key=lambda i: i.file_size)) if c else None
+
+
+def rename_material(data, old, new):
+    o = (old + '.psd').encode() + b'\0'
+    i = data.find(o)
+    assert i > 0 and data.find(o, i + 1) < 0, (old, i)
+    n = (new + '.psd').encode()
+    assert len(n) < 20, new
+    return data[:i] + n.ljust(20, b'\0') + data[i + 20:]
+
+
 def main():
     if len(sys.argv) > 2 and sys.argv[1] == 'previews':
         return previews(sys.argv[2])
     preview = len(sys.argv) > 1 and sys.argv[1] == 'preview'
     z = zipfile.ZipFile(HD)
-    low = {n.lower(): n for n in z.namelist()}
-    stock = {k: (name, sw, bw, tags) for k, name, sw, bw, tags in STOCK}
-    rows = [(k, name, sw, bw, tags) for k, name, sw, bw, tags in STOCK]
-    os.makedirs(os.path.join(PKG, 'mesh', 'txt16'), exist_ok=True)
+    mesh, txt = os.path.join(PKG, 'mesh'), os.path.join(PKG, 'mesh', 'txt16')
+    os.makedirs(txt, exist_ok=True)
     if not preview:   # start clean: only this run's files
-        for sub in ('mesh', os.path.join('mesh', 'txt16')):
-            for f in os.listdir(os.path.join(PKG, sub)):
-                if f.lower().startswith(('tc', 'tc-')) and os.path.isfile(os.path.join(PKG, sub, f)):
-                    os.remove(os.path.join(PKG, sub, f))
-    pv = []
-    for key, name, base, suf, hue, sat, bright in RECOLOUR:
-        _, sw, bw, tags = stock[base]
-        models = []
-        for src in (sw, bw):
-            tex = CLOTH[src]
-            newtex = 'TC-' + MODEL_ID[src][2:] + suf + tex[3:7]          # e.g. TC-gsrthie
-            newtex = newtex[:12]
-            img = Image.open(io.BytesIO(z.read(low['mesh/txt16/%s.dds' % tex.lower()]))).convert('RGBA')
-            out = recolour(img, hue, sat, bright)
-            pv.append((key + ' ' + src, out))
-            model = MODEL_ID[src] + suf                                    # e.g. tcgsr
-            models.append(model)
-            if preview:
+        for d in (mesh, txt):
+            for f in os.listdir(d):
+                if f.lower().startswith('tc') and os.path.isfile(os.path.join(d, f)):
+                    os.remove(os.path.join(d, f))
+        open(os.path.join(txt, 'TFC_none.mtl'), 'w', newline='\r\n').write(NONE_MTL)
+        Image.new('RGBA', (8, 8), (0, 0, 0, 0)).save(os.path.join(txt, 'TFC_none.png'))
+        for base, (sw, swc, bw, bwc, mid) in BASES.items():
+            for src, cloth, kind in ((sw, swc, 's'), (bw, bwc, 'b')):
+                if not src:
+                    continue
+                data = rename_material(hd_member(z, 'mesh/%s.bin' % src), cloth, 'replace0')
+                if kind == 's':
+                    data = rename_material(data, 'ND-plsword', 'replace1')
+                open(os.path.join(mesh, 'tc%s%s.bin' % (mid, kind)), 'wb').write(data)
+                open(os.path.join(mesh, 'tc%s%s.cal' % (mid, kind)), 'wb').write(hd_member(z, 'mesh/%s.cal' % src))
+    rows, pv = [], []
+    for key, name, base, rc in LOOKS:
+        sw, swc, bw, bwc, mid = BASES[base]
+        tex = []
+        for src, cloth, kind in ((sw, swc, 's'), (bw, bwc, 'b')):
+            if not src:
+                tex.append('')
                 continue
-            out.save(os.path.join(PKG, 'mesh', 'txt16', newtex + '.png'))
-            mtl = z.read(low['mesh/txt16/%s.mtl' % tex.lower()]).decode('utf-8', 'replace')
-            mtl = mtl.replace("from: '%s.png'" % tex, "from: '%s.png' (Taffer's Co-op recolour of %s)" % (newtex, tex))
-            open(os.path.join(PKG, 'mesh', 'txt16', newtex + '.mtl'), 'w', newline='\r\n').write(mtl)
-            data = rename_material(z.read(low['mesh/%s.bin' % src]), tex, newtex)
-            open(os.path.join(PKG, 'mesh', model + '.bin'), 'wb').write(data)
-            open(os.path.join(PKG, 'mesh', model + '.cal'), 'wb').write(z.read(low['mesh/%s.cal' % src]))
-        rows.append((key, name, models[0], models[1], tags))
+            if rc is None:
+                tex.append('mesh/txt16/' + cloth)
+                continue
+            newtex = 'TC-%s-%s' % (key, kind)
+            img = Image.open(io.BytesIO(hd_member(z, 'mesh/txt16/%s.dds' % cloth))).convert('RGBA')
+            out = recolour(img, *rc)
+            pv.append((newtex, out))
+            if not preview:
+                out.save(os.path.join(txt, newtex + '.png'))
+                mtl = hd_member(z, 'mesh/txt16/%s.mtl' % cloth).decode('utf-8', 'replace')
+                mtl = mtl.replace("from: '%s.png'" % cloth, "from: '%s.png' (Taffer's Co-op recolour of %s)" % (newtex, cloth))
+                open(os.path.join(txt, newtex + '.mtl'), 'w', newline='\r\n').write(mtl.replace('\r\n', '\n'))
+            tex.append('mesh/txt16/' + newtex)
+        rows.append((key, name, 'tc%ss' % mid, ('tc%sb' % mid) if bw else 'hambow', TAGS, tex[0], tex[1]))
     if preview:
         dest = os.environ.get('TFC_PREVIEW', '.')
         w = 256
@@ -169,17 +197,17 @@ def main():
         print('preview:', [k for k, _ in pv])
         return
     with open(os.path.join(PKG, 'sq_scripts', 'zz_coop_skins.nut'), 'w', newline='\r\n') as f:
-        f.write('// Taffer\'s Co-op: the partner avatar skins (written by make_skins.py - edit the script, not this).\n')
-        f.write('// key: [name, model with a sword, model with a bow, the motion tags that model\'s own NPCs carry]\n')
+        f.write("// Taffer's Co-op: the partner avatar skins (written by make_skins.py - edit the script, not this).\n")
+        f.write("// key: [name, sword mesh, bow mesh, motion tags, cloth texture on the sword mesh, on the bow mesh ('' = none)]\n")
         f.write('::TFC_SKINS <- [\n')
-        for k, name, sw, bw, tags in rows:
-            f.write('    ["%s", "%s", "%s", "%s", "%s"],\n' % (k, name.replace('"', '\\"'), sw, bw, tags))
+        for k, name, sw, bw, tags, t0, t1 in rows:
+            f.write('    ["%s", "%s", "%s", "%s", "%s", "%s", "%s"],\n' % (k, name.replace('"', '\\"'), sw, bw, tags, t0, t1))
         f.write('];\n')
     # the Settings page's choices (tfcoop/local/menu/lua/coop.lua, between the skins markers)
     lua = os.path.join(PKG, 'local', 'menu', 'lua', 'coop.lua')
     t = open(lua, encoding='utf-8').read()
     a = t.index('    -- skins (written by make_skins.py)\n'); b = t.index('    -- end skins\n')
-    items = ', '.join('{ "%s", "%s" }' % (k, name.replace('"', '\\"')) for k, name, _, _, _ in rows)
+    items = ', '.join('{ "%s", "%s" }' % (k, name.replace('"', '\\"')) for k, name, _, _, _, _, _ in rows)
     t = t[:a] + '    -- skins (written by make_skins.py)\n    skin = { %s },\n' % items + t[b:]
     open(lua, 'w', encoding='utf-8', newline='\r\n').write(t)
     print('skins:', len(rows))

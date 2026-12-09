@@ -1,0 +1,9 @@
+// Taffer's Co-op: a material that draws nothing (the partner avatar's sword while it holds something else)
+render_material_only 1
+
+render_pass
+{
+   texture $TEXTURE
+   blend ZERO ONE
+   shaded 0
+}
