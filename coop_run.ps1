@@ -11,14 +11,26 @@ $G = 'd:\SteamLibrary\steamapps\common\Thief The Dark Project Remastered'
 $T = "$G\_dromed\tools\tg.ps1"
 $Q = Join-Path $env:TEMP 'tfcoop_runs'          # screenshots
 New-Item -ItemType Directory -Force $Q | Out-Null
-$M = "$G\mods-src\_coop\mp2.ps1"
+$M = "$G\mods-src\_coop\mp2.ps1"   # NOTE: PowerShell names ignore case - never use $m, $t, $q, $g for anything else
 $SG = Join-Path $env:USERPROFILE 'Saved Games\Nightdive Studios\Thief Remastered'
-function Shot([int]$id, [string]$name) { if (Get-Process -Id $id -ErrorAction SilentlyContinue) { & powershell -NoProfile -File $M front $id | Out-Null; Start-Sleep -Milliseconds 800; & powershell -NoProfile -File $M shot "$Q\$tag`_$name.png" 1280 | Out-Null; "shot $name $(Get-Date -Format HH:mm:ss.fff)" } }
+. $T   # the harness, loaded once into this process: tg / tgp run its commands without starting a process each
+# a picture of that copy's own window (no focus change; works while the other copy covers it)
+function Shot([int]$id, [string]$name) { if (Get-Process -Id $id -ErrorAction SilentlyContinue) { $r = tgp $id wshot "$Q\$tag`_$name.png" 1280; "shot $name $(Get-Date -Format HH:mm:ss.fff)" + $(if ($TGRC) { " ($r)" } else { '' }) } }
 function CoopLog([int]$id) { $f = "$SG\tfcoop_$id.log"; if (Test-Path $f) { $fs = [System.IO.File]::Open($f, 'Open', 'Read', 'ReadWrite'); $sr = New-Object System.IO.StreamReader -ArgumentList $fs; $t = $sr.ReadToEnd(); $sr.Close(); $t } }
-function TgP([int]$id) { $env:TG_PID = "$id"; & powershell -NoProfile -File $T @args; $env:TG_PID = $null }
-function KeyP([int]$id, [string]$sc, [int]$n = 1) { for ($i = 0; $i -lt $n; $i++) { TgP $id hold $sc 60 | Out-Null; Start-Sleep -Milliseconds 180 } }
-# main menu -> Co-op page (Continue, New Game, Load Game, Co-op)
-function OpenCoop([int]$id) { KeyP $id 148 3; KeyP $id 150 3; KeyP $id 1C; Start-Sleep -Milliseconds 1200 }
+# TgP <pid> <cmd> ... below is the harness's own tgp (PowerShell names ignore case)
+# keys: names (up/down/left/right/enter/esc/tab) or hex scan codes IN QUOTES ('14D' unquoted is the number 14)
+function KeyP([int]$id, [string]$sc, [int]$n = 1) { tgp $id key $sc $n | Out-Null }
+# wait for a line in that copy's proxy log written after $mark (tgLogSize before the action); prints how long it took
+function WaitLog([int]$id, [long]$mark, [string]$re, [double]$secs, [string]$what) {
+  $sw = [Diagnostics.Stopwatch]::StartNew(); $ln = tgWaitLog "tfcoop_$id.log" $re $secs $mark
+  if ($ln) { "  ($what after {0:N1} s)" -f $sw.Elapsed.TotalSeconds } else { "  ($what NOT seen in $secs s)" }
+}
+# main menu -> Co-op page (Continue, New Game, Load Game, Co-op); waits for the page's own log line
+function OpenCoop([int]$id) {
+  $mark = tgLogSize "tfcoop_$id.log"
+  KeyP $id up 3; KeyP $id down 3; KeyP $id enter
+  WaitLog $id $mark 'session: page key' 5 'co-op page'; Start-Sleep -Milliseconds 300
+}
 
 if (Get-Process -Name Thief1Remastered -ErrorAction SilentlyContinue) { "Thief already running - abort"; exit 1 }
 if (Test-Path "$G\res") { "res\ already exists - abort (the run stages the tfcoop package there)"; exit 1 }
@@ -44,12 +56,14 @@ if ($nopause) { [System.IO.File]::WriteAllText("$SG\tfcoop_nopause.txt", "test")
 # aighost: the proxy registers every AI with the ghost system after the synch (v5)
 if ($args -contains 'aighost') { [System.IO.File]::WriteAllText("$SG\tfcoop_aighost.txt", "test") } else { Remove-Item "$SG\tfcoop_aighost.txt" -ErrorAction SilentlyContinue }
 try {
-  Start-Process "c:/program files (x86)/steam/steam.exe" -ArgumentList '-applaunch','4200960','-skipmovies','-multiplayer'
-  & powershell -NoProfile -File $T start
+  $runClock = [Diagnostics.Stopwatch]::StartNew()
+  $env:TG_ARGS = '-multiplayer'; tg start; $env:TG_ARGS = $null   # launches through Steam, waits for the menu
+  if ($TGRC) { throw "host didn't reach the main menu" }
   $A = (Get-Process -Name Thief1Remastered | Sort-Object StartTime | Select-Object -First 1).Id; "host A pid $A"
   if ($menu) {
     "--- host: Co-op > Host"
-    OpenCoop $A; KeyP $A 1C; Start-Sleep -Seconds 1
+    OpenCoop $A; $mark = tgLogSize "tfcoop_$A.log"; KeyP $A enter
+    WaitLog $A $mark 'session: listening' 5 'host listening'; Start-Sleep -Milliseconds 300
     Shot $A 'host_page'
   } else {
     & powershell -NoProfile -File $M console $A; & powershell -NoProfile -File $M cmd $A "net_host"; & powershell -NoProfile -File $M console $A
@@ -59,18 +73,21 @@ try {
   $env:TFCOOP_NAME = 'Player Two'   # both copies share one Steam account: give the 2nd its own name
   & powershell -NoProfile -File $M launchB | Out-Null
   $env:TFCOOP_FAKEMODS = $null; $env:TFCOOP_NAME = $null
-  $t0 = Get-Date; while (((Get-Date) - $t0).TotalSeconds -lt 40) { $ps = @(Get-Process -Name Thief1Remastered -ErrorAction SilentlyContinue | Sort-Object StartTime); if ($ps.Count -ge 2 -and $ps[-1].MainWindowHandle -ne 0) { break }; Start-Sleep -Milliseconds 500 }
-  Start-Sleep -Seconds 6
+  $t0 = Get-Date; while (((Get-Date) - $t0).TotalSeconds -lt 40) { $ps = @(Get-Process -Name Thief1Remastered -ErrorAction SilentlyContinue | Sort-Object StartTime); if ($ps.Count -ge 2 -and $ps[-1].MainWindowHandle -ne 0) { break }; Start-Sleep -Milliseconds 200 }
   $B = (Get-Process -Name Thief1Remastered | Sort-Object StartTime | Select-Object -Last 1).Id; "client B pid $B"
+  if ($B -eq $A) { throw "the second copy didn't start" }
+  TgP $B waitmenu 30
   if ($menu) {
     $addr = '127.0.0.1'; foreach ($opt in $args) { if ("$opt" -match '^addr=(.+)$') { $addr = $Matches[1] } }   # addr=: type another address
     "--- client: Co-op > Join > $addr > Connect"
-    OpenCoop $B; KeyP $B 150 1; KeyP $B 1C; Start-Sleep -Milliseconds 800
+    OpenCoop $B; KeyP $B down 1; KeyP $B enter; Start-Sleep -Milliseconds 500
     Shot $B 'client_form'
-    & powershell -NoProfile -File $M front $B | Out-Null
-    & powershell -NoProfile -File $M type $B $addr
-    KeyP $B 0F 1; KeyP $B 1C            # Tab to Connect, Enter
-    Start-Sleep -Seconds 7
+    TgP $B type $addr | Out-Null
+    $markB = tgLogSize "tfcoop_$B.log"; $markA = tgLogSize "tfcoop_$A.log"
+    KeyP $B tab 1; KeyP $B enter            # Tab to Connect, Enter
+    WaitLog $B $markB 'session: ready - Connected' 15 'client connected'
+    WaitLog $A $markA 'session: ready - .* joined' 5 'host saw the join'
+    Start-Sleep -Milliseconds 500           # the pages redraw their text
     Shot $B 'client_joined'; Shot $A 'host_joined'
     if ($args -contains 'pages') {
       "--- host: Settings, change the first line, back"
@@ -99,14 +116,14 @@ try {
       "--- join only: no mission"
     } elseif ($args -contains 'newgame') {
       "--- host: New Game > Start Mission (the picker's current mission)"
-      KeyP $A 150 1; KeyP $A 1C; Start-Sleep -Milliseconds 1500     # New Game (second button)
+      KeyP $A 150 1; KeyP $A 1C; Start-Sleep -Milliseconds 1000     # New Game (second button)
       Shot $A 'host_newgame'
       KeyP $A 1C                                                    # Start Mission (focused)
       "--- host to play"; TgP $A toplay
       "--- client: loads the relayed save"; TgP $B waitplay 60
     } else {
     "--- host: Load Game > Quick Save"
-    KeyP $A 1C; Start-Sleep -Milliseconds 800     # Load Game (first button)
+    KeyP $A 1C; Start-Sleep -Milliseconds 300     # Load Game (first button)
     TgP $A listload
     if ($args -contains 'slow') { Shot $B 'client_xfer'; Shot $A 'host_xfer' }
     Start-Sleep -Seconds 1
@@ -122,7 +139,7 @@ try {
     Start-Sleep -Seconds 2
     "--- client loads"; TgP $B load
   }
-  Start-Sleep -Seconds 6
+  Start-Sleep -Seconds 3   # both copies settle (the partner appears) before the first shots
   if ($args -contains 'joinonly') {
     Shot $B 'client_end'; Shot $A 'host_end'
   } elseif ($args -contains 'manual') {
@@ -138,10 +155,10 @@ try {
     $wait = 0
   } else {
   Shot $A 'host1'; Shot $B 'client1'
-  "--- host walks forward 2 s"; & powershell -NoProfile -File $M front $A | Out-Null; TgP $A hold 11 2000 | Out-Null
+  "--- host walks forward 2 s"; TgP $A hold 11 2000 | Out-Null
   Start-Sleep -Milliseconds 500
   Shot $A 'host2'; Shot $B 'client2'
-  "--- client walks forward 2 s"; & powershell -NoProfile -File $M front $B | Out-Null; TgP $B hold 11 2000 | Out-Null
+  "--- client walks forward 2 s"; TgP $B hold 11 2000 | Out-Null
   Start-Sleep -Milliseconds 500
   Shot $B 'client3'; Shot $A 'host3'
   # drop=client|host: kill that copy mid-mission, then see whether the other one can still play
@@ -150,7 +167,7 @@ try {
     "--- killing the $($Matches[1]) ($victim) mid-mission"
     Stop-Process -Id $victim -Force; Start-Sleep -Seconds 8
     Shot $surv 'survivor1'
-    & powershell -NoProfile -File $M front $surv | Out-Null; TgP $surv hold 11 2000 | Out-Null
+    TgP $surv hold 11 2000 | Out-Null
     Shot $surv 'survivor2'
     Start-Sleep -Seconds 20
     Shot $surv 'survivor3'
@@ -161,7 +178,7 @@ try {
     "--- the $($Matches[1]) ($pauser) opens the game menu"
     KeyP $pauser 01; Start-Sleep -Seconds 2
     Shot $pauser 'pauser_menu'; Shot $other 'other1'
-    & powershell -NoProfile -File $M front $other | Out-Null; TgP $other hold 1E 1500 | Out-Null
+    TgP $other hold 1E 1500 | Out-Null
     Shot $other 'other2'
     Start-Sleep -Seconds 4
     "--- the $($Matches[1]) closes the menu"
@@ -179,7 +196,7 @@ try {
     KeyP $leaver 1C
     Start-Sleep -Seconds 2
     Shot $stay 'stayer1'; Shot $leaver 'leaver_menu'
-    & powershell -NoProfile -File $M front $stay | Out-Null; TgP $stay hold 1E 1500 | Out-Null
+    TgP $stay hold 1E 1500 | Out-Null
     Shot $stay 'stayer2'
     Start-Sleep -Seconds 15
     Shot $stay 'stayer3'
@@ -194,23 +211,24 @@ try {
   # next: after a completed mission (test=win), both press Continue on the debrief and play the next mission
   if ($args -contains 'next') {
     "--- next mission: Continue on both debriefs"
-    foreach ($id in @($B, $A)) { KeyP $id 14D 2; KeyP $id 1C; Start-Sleep -Milliseconds 800 }
+    foreach ($id in @($B, $A)) { KeyP $id right 2; KeyP $id enter; Start-Sleep -Milliseconds 800 }
     Shot $B 'next_client0'; Shot $A 'next_host0'
     "--- host to play (its fresh start is relayed to the client)"; TgP $A toplay
     "--- client: waits on the Co-op page, loads the relayed save"; TgP $B waitplay 60
-    Start-Sleep -Seconds 6
+    Start-Sleep -Seconds 3
     Shot $A 'next_host1'; Shot $B 'next_client1'
-    "--- host walks"; & powershell -NoProfile -File $M front $A | Out-Null; TgP $A hold 11 2000 | Out-Null
+    "--- host walks"; TgP $A hold 11 2000 | Out-Null
     Start-Sleep -Seconds 2
     Shot $B 'next_client2'; Shot $A 'next_host2'
   }
+  "--- run took {0:N0} s (launch to here)" -f $runClock.Elapsed.TotalSeconds
   & powershell -NoProfile -File $M list
   "=== tfcoop host ($A):"; CoopLog $A
   "=== tfcoop client ($B):"; CoopLog $B
   if ($probe) { foreach ($k in 'A','B') { "=== probe ${k}:"; Get-Content "$SG\coop_probe_$k.txt" -ErrorAction SilentlyContinue | Select-Object -First 40 } }
 } finally {
-  & powershell -NoProfile -File $M kill | Out-Null
-  Start-Sleep -Seconds 1
+  Get-Process -Name Thief1Remastered -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.Id -Force; $_.WaitForExit(10000) | Out-Null }   # closed before the files go (the proxy rewrites local\)
+  Start-Sleep -Milliseconds 300
   Remove-Item "$G\steam_appid.txt", "$G\dxgi.dll", "$SG\tfcoop_nopause.txt", "$SG\tfcoop_aighost.txt" -Force -ErrorAction SilentlyContinue
   Remove-Item "$G\res", "$G\local" -Recurse -Force -ErrorAction SilentlyContinue
   Remove-Item "$SG\saves\game0020.sav", "$SG\saves\game0021.sav" -Force -ErrorAction SilentlyContinue   # hidden co-op slots (client's copy, host's relay)
