@@ -27,6 +27,7 @@
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <intrin.h>
 #include <stdio.h>
 #include <string.h>
 #include <share.h>
@@ -407,6 +408,7 @@ static void PartnerOutCheck(void)
     // whether they left the mission or only opened the menu comes over the control channel (M_STATE)
 }
 
+static void CombatTick(void);   // v16
 static void __cdecl LoopExtra(unsigned char *loop, unsigned char *frameInfo)
 {
     if (!g_cmdsRegistered) RegisterCommands();   // game thread, after start-up registration
@@ -417,6 +419,7 @@ static void __cdecl LoopExtra(unsigned char *loop, unsigned char *frameInfo)
         if (LoadSlot(20) < 0) { Log("kit: the host's mission didn't load - back to the menu flow"); g_kit = 0; }
     }
     EconSync();
+    CombatTick();
     if (!*(volatile int *)(g_img + RVA_NET_ACTIVE)) return;   // only in a network session
     ULONGLONG now = GetTickCount64();
     unsigned elapsed = (unsigned)(now - g_loop400Last);
@@ -918,7 +921,9 @@ typedef struct { const char *name; int type; int pad; void *fn; const char *help
 
 #include "tfc_session.c"   // v9/v10: session control channel + the menu's commands
 
-static DarkCmd g_cmds[14] = {
+static void __cdecl CmdOwnShot(const char *arg);   // v16 (combat section)
+static void __cdecl CmdIds(const char *arg);
+static DarkCmd g_cmds[16] = {
     { "tfcoop_hold_death", 5, 0, (void *)CmdHoldDeath, "Co-op: 1 keeps the mission going while the local player is dead", 0xFFFFFFFFull },
     { "tfcoop_revive",     0, 0, (void *)CmdRevive,    "Co-op: bring the dead local player back to standing", 0xFFFFFFFFull },
     { "tfcoop_unfade",     0, 0, (void *)CmdUnfade,    "Co-op: lift the death fade-out (dead player watching the other)", 0xFFFFFFFFull },
@@ -933,6 +938,8 @@ static DarkCmd g_cmds[14] = {
     { "tfcoop_loot",       5, 0, (void *)CmdLoot,      "Co-op (mission script): the loot this player carries", 0xFFFFFFFFull },
     { "tfcoop_slog",       5, 0, (void *)CmdScriptLog, "Co-op (mission script): a line in the proxy log", 0xFFFFFFFFull },
     { "tfcoop_gear",       5, 0, (void *)CmdGear,      "Co-op (mission script, client): shop goods and loot, kept with the host's saves", 0xFFFFFFFFull },
+    { "tfcoop_shot",       5, 0, (void *)CmdOwnShot,   "Co-op (mission script): a shot that has a twin on the other copy", 0xFFFFFFFFull },
+    { "tfcoop_ids",        5, 0, (void *)CmdIds,       "Co-op (mission script): the Knockout stimulus id", 0xFFFFFFFFull },
 };
 
 // The Kex console (kex.execute from the menu's Lua, the ~ console) has its own command list and doesn't
@@ -1732,7 +1739,9 @@ static const char *__cdecl ZipPathFix(const char *path)
 }
 
 // A detour at a function's first 5 bytes (one whole instruction, copied to the trampoline): fn is called with
-// rcx = the original rcx (argReg 0) or r8 (argReg 2); with useResult, rax replaces rcx before the original runs.
+// rcx = the original rcx (argReg 0) or r8 (argReg 2), the other argument registers as they were. useResult:
+// 1 = rax replaces rcx before the original runs, 2 = rax replaces rdx, 3 = gate: when fn returns nonzero the
+// function returns fn's result minus 1 at once (the original doesn't run).
 static int EntryDetour(unsigned char *at, const unsigned char *orig, void *fn, int argReg, int useResult, const char *what)
 {
     __try { if (memcmp(at, orig, 5) != 0) { Log("%s: original bytes differ - not installed", what); return 0; } }
@@ -1747,7 +1756,12 @@ static int EntryDetour(unsigned char *at, const unsigned char *orig, void *fn, i
     *p++ = 0xFF; *p++ = 0xD0;                                                       // call rax
     *p++ = 0x48; *p++ = 0x83; *p++ = 0xC4; *p++ = 0x28;                             // add rsp,28h
     *p++ = 0x41; *p++ = 0x59; *p++ = 0x41; *p++ = 0x58; *p++ = 0x5A; *p++ = 0x59;   // pop r9, r8, rdx, rcx
-    if (useResult) { *p++ = 0x48; *p++ = 0x89; *p++ = 0xC1; }                       // mov rcx,rax
+    if (useResult == 1) { *p++ = 0x48; *p++ = 0x89; *p++ = 0xC1; }                  // mov rcx,rax
+    if (useResult == 2) { *p++ = 0x48; *p++ = 0x89; *p++ = 0xC2; }                  // mov rdx,rax
+    if (useResult == 3) {                                                           // test eax,eax / jz +4
+        *p++ = 0x85; *p++ = 0xC0; *p++ = 0x74; *p++ = 0x04;
+        *p++ = 0x8D; *p++ = 0x40; *p++ = 0xFF; *p++ = 0xC3;                         // lea eax,[rax-1] / ret
+    }
     memcpy(p, orig, 5); p += 5;                                                     // the original first instruction
     *p++ = 0xE9; *(int *)p = (int)((at + 5) - (p + 4)); p += 4;                     // jmp back
     FlushInstructionCache(GetCurrentProcess(), t, (SIZE_T)(p - t));
@@ -1761,6 +1775,202 @@ static int EntryDetour(unsigned char *at, const unsigned char *orig, void *fn, i
     VirtualProtect(at, sizeof patch, old, &old);
     FlushInstructionCache(GetCurrentProcess(), at, sizeof patch);
     return 1;
+}
+
+// --- v16: the other player's blackjack, sword and shots --------------------------------------------------
+// Found with probes (runs p1-p5, a1-a3): on the client the guards are proxies. A blackjack hit on one runs the
+// guard's receptrons there, but the effect dispatcher 0x3A1350 skips every effect without flag 8 on a proxy
+// ("AwareFilter", "add_metaprop" M-KnockedOut, "Knockout"): only "damage" (flag 8) runs, and the damage filter
+// 0x44A730 sends that damage to the owner as "Damage By Local Object" with the culprit stripped to 0 (a local
+// weapon). So the client's knockouts never happened, and nobody was blamed or credited for its damage. And a
+// client arrow hit twice: its own arrow's damage was forwarded, and the host's relayed copy hit as well.
+//  1. Knockout: when the "Knockout" effect is about to be skipped on a proxy and the hit comes from our own
+//     player (not from one of our shots), the stimulus goes to the owner (M_STIM), which runs it on the real
+//     object through the ActReact service (as ActReact.Stimulate does) with our avatar as the source - the
+//     guard's own receptrons (AwareFilter, ...) decide there, as for the host's own blackjack.
+//  2. Shots: the scripts report each of their own shots (tfcoop_ownshot); damage those do to a proxy is not
+//     forwarded, because the other copy simulates the relayed shot itself.
+//  3. Damage forwarded with culprit 0 is blamed on the sender's avatar (0x44A690 is only ever reached by that
+//     net message), so the guard turns on the right player.
+//  4. Stats: a knockout, damage or kill the world credits to the partner's avatar is sent to the partner
+//     (M_CREDIT), which adds it to its own mission stats (0x441900, the game's stat counter).
+#define RVA_FX_DISPATCH    0x3A1350u   // (reaction table, effect index, event, params)
+#define RVA_DMG_FILTER     0x44A730u   // (victim, culprit, int *damage) -> 1 = handled
+#define RVA_DMG_NETRECV    0x44A690u   // "Damage By Local Object" handler (victim, culprit, damage)
+#define RVA_DMG_FROMNET    0xF720920u  // set while that handler runs
+#define RVA_KO_REACTION    0x416610u   // "Knockout" receptron effect (event, {target, source})
+#define RVA_DMG_EVENT      0x44AD00u   // damage-model event listener: +0x10 kind (2 damage, 4 slain), +0x14 victim, +0x18 culprit, +0x20 int* amount
+#define RVA_CULPRIT_ROOT   0x46E940u   // int (int obj): who is to blame for obj (CulpableFor)
+#define RVA_STAT_ADD       0x441900u   // void (const char *stat, int amount, int)
+#define RVA_IS_AI          0x3E6F60u   // AIManager_IsAI(obj)
+#define RVA_AIFLAGS_PROP   0xF720870u  // property*: vtable +0xA0 Get(obj, &v); bit 0 innocent, bit 4 robot
+#define RVA_ACTREACT_SRV   0xF720210u  // ActReact script service*: +0x30 Stimulate(obj, stim, float, source)
+#define RVA_NETWORKING_SRV 0xF720310u  // Networking script service*: +0xD8 PlayerNumToObj(num)
+static const unsigned char FXD_BYTES[5] = { 0x48, 0x89, 0x5C, 0x24, 0x10 };     // mov [rsp+10h],rbx
+static const unsigned char DMGF_BYTES[5] = { 0x48, 0x89, 0x5C, 0x24, 0x08 };    // mov [rsp+8],rbx
+static const unsigned char DMGR_BYTES[5] = { 0x48, 0x89, 0x5C, 0x24, 0x08 };
+static const unsigned char KOR_BYTES[5] = { 0x48, 0x89, 0x5C, 0x24, 0x08 };
+static const unsigned char DEV_BYTES[5] = { 0x48, 0x89, 0x5C, 0x24, 0x10 };
+static volatile int g_koStim;                // the Knockout stimulus (script: tfcoop_ids)
+static int g_ownShots[64]; static volatile long g_ownShotN;
+static int g_lastKoObj; static ULONGLONG g_lastKoAt;
+static volatile long g_combatLogs;
+
+static int NetActive(void) { return *(volatile int *)(g_img + RVA_NET_ACTIVE) != 0; }
+static int MyNum(void)
+{
+    unsigned char *net = *(unsigned char * volatile *)(g_img + RVA_NETMAN_PTR);
+    return (net && NetActive()) ? *(volatile int *)(net + 0x200) : 1;
+}
+static int IsProxyObj(int obj)
+{
+    void *on = *(void **)(g_img + RVA_OBJNET);
+    typedef int (*F)(void *, int);
+    return on ? (*(F **)on)[0x38 / 8](on, obj) : 0;
+}
+static int CulpritRoot(int obj) { return obj ? ((int (*)(int))(g_img + RVA_CULPRIT_ROOT))(obj) : 0; }
+static int PartnerAvatar(void)
+{
+    void **srv = *(void ***)(g_img + RVA_NETWORKING_SRV);
+    if (!srv || !NetActive()) return 0;
+    typedef int (*F)(void *, int);
+    return ((F)(*(void ***)srv)[0xD8 / 8])(srv, MyNum() == 1 ? 2 : 1);
+}
+static int IsOwnShot(int obj)
+{
+    if (!obj) return 0;
+    for (int i = 0; i < 64; i++) if (g_ownShots[i] == obj) return 1;
+    return 0;
+}
+static void __cdecl CmdOwnShot(const char *arg)   // mission script: a shot with a twin on the other copy (ours, or a relayed one)
+{
+    int o = arg ? atoi(arg) : 0;
+    if (o) g_ownShots[InterlockedIncrement(&g_ownShotN) & 63] = o;
+}
+static void __cdecl CmdIds(const char *arg)       // mission script: "<Knockout stimulus>"
+{
+    int k = arg ? atoi(arg) : 0;
+    if (k && k != g_koStim) { g_koStim = k; Log("combat: Knockout stimulus is %d", k); }
+}
+static void CombatLog(const char *fmt, int a, int b, int c)   // fmt: three %d at most
+{
+    if (InterlockedIncrement(&g_combatLogs) <= 60) Log(fmt, a, b, c);
+}
+
+// (1) client side: a knockout on a proxy that the game is about to skip
+static void __cdecl FxDispatchHook(unsigned char *table, unsigned idx, unsigned char *ev, int *par)
+{
+    if (!g_koStim || !NetActive() || !ev || !par) return;
+    __try {
+        unsigned char *ent = *(unsigned char **)(table + 0x50) + (size_t)idx * 0x98;
+        if (memcmp(ent, "Knockout", 9) != 0) return;
+        if (*(unsigned *)(ent + 0x80) & 8) return;            // runs on proxies anyway
+        int target = *(int *)(ev + 0x10), src = par[1];
+        unsigned char *se = *(unsigned char **)ev;
+        int stim = *(int *)(se + 0x10); float inten = *(float *)(se + 0x14);
+        if (stim != g_koStim || !IsProxyObj(target)) return;
+        if (CulpritRoot(src) != *(volatile int *)(g_img + RVA_PLAYER_OBJ) || IsOwnShot(src)) return;
+        ULONGLONG now = GetTickCount64();
+        if (target == g_lastKoObj && now - g_lastKoAt < 500) return;
+        g_lastKoObj = target; g_lastKoAt = now;
+        SesStimSend(target, stim, inten);
+        Log("combat: our knockout on %d (stimulus %d, %.2f, by %d) goes to its owner", target, stim, inten, src);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+}
+
+// (2) our shots' damage on a proxy is not forwarded: the relayed copy does it over there
+static int __cdecl DmgFilterGate(int victim, int culprit, int *dmg)
+{
+    if (!NetActive() || *(volatile int *)(g_img + RVA_DMG_FROMNET) || !dmg) return 0;
+    __try {
+        if (!IsOwnShot(culprit) || !IsProxyObj(victim)) return 0;
+        CombatLog("combat: shot %d hit proxy %d for %d - its twin on the other copy does the damage", culprit, victim, *dmg);
+        *dmg = 0;
+        return 2;   // the trampoline returns 1 (handled)
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+
+// (3) forwarded damage: blame the sender's avatar instead of nobody
+static int __cdecl DmgNetRecv(int victim, int culprit, void *dmg)
+{
+    (void)dmg;
+    if (culprit) return culprit;
+    int av = 0;
+    __try { av = PartnerAvatar(); } __except (EXCEPTION_EXECUTE_HANDLER) { av = 0; }
+    if (av) CombatLog("combat: damage from the other player on %d: blamed on their avatar %d", victim, av, 0);
+    return av ? av : culprit;
+}
+
+// (4) stats for the partner
+static void __cdecl KoReactionHook(void *ev, int *par)
+{
+    (void)ev;
+    if (!NetActive() || !par) return;
+    __try {
+        int av = PartnerAvatar();
+        if (av && CulpritRoot(par[1]) == av) { SesCreditSend("DrSKnockout", 1); Log("combat: the partner knocked out %d", par[0]); }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+}
+static void __cdecl DmgEventHook(unsigned char *ev)
+{
+    if (!NetActive() || !ev) return;
+    __try {
+        int kind = *(int *)(ev + 0x10), victim = *(int *)(ev + 0x14), culprit = *(int *)(ev + 0x18);
+        if (kind != 2 && kind != 4) return;
+        int av = PartnerAvatar();
+        if (!av || CulpritRoot(culprit) != av || victim == av) return;
+        if (!((int (*)(int))(g_img + RVA_IS_AI))(victim)) return;   // guards and other AIs only (no friendly fire)
+        if (kind == 2) {
+            int amt = **(int **)(ev + 0x20);
+            if (amt > 0) SesCreditSend("DrSDmgDealt", amt);
+            return;
+        }
+        const char *stat = "DrSKills";
+        {
+            void **prop = *(void ***)(g_img + RVA_AIFLAGS_PROP);
+            int v = 0, got = 0;
+            typedef int (*G)(void *, int, int *);
+            if (prop) got = ((G)(*(void ***)prop)[0xA0 / 8])(prop, victim, &v);
+            stat = (got && (v & 1)) ? "DrSInnocent" : (got && (v & 0x10)) ? "DrSRobotsKilled" : "DrSKills";
+        }
+        SesCreditSend(stat, 1);
+        Log("combat: the partner killed %d (%s)", victim, stat);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+}
+
+// game thread, every frame: run what the partner sent (knockouts to replay, stats to add)
+static const char *const CREDIT_NAMES[] = { "DrSKnockout", "DrSDmgDealt", "DrSObjDmg", "DrSKills", "DrSInnocent", "DrSRobotsKilled", "DrSObjKilled" };
+static void CombatTick(void)
+{
+    int obj, stim; float inten;
+    while (SesStimTake(&obj, &stim, &inten)) {
+        int av = PartnerAvatar();
+        void **srv = *(void ***)(g_img + RVA_ACTREACT_SRV);
+        if (!srv || !av) { Log("combat: partner's knockout on %d dropped (no service %p or avatar %d)", obj, srv, av); continue; }
+        __try {
+            typedef int (*SF)(void *, int, int, float, int);
+            int r = ((SF)(*(void ***)srv)[0x30 / 8])(srv, obj, stim, inten, av);
+            Log("combat: the partner's knockout on %d run here (stimulus %d, %.2f, source avatar %d) -> %d", obj, stim, inten, av, r);
+        } __except (EXCEPTION_EXECUTE_HANDLER) { Log("combat: stimulating %d failed", obj); }
+    }
+    char name[32]; int amount;
+    while (SesCreditTake(name, sizeof name, &amount)) {
+        const char *known = NULL;
+        for (int i = 0; i < (int)(sizeof CREDIT_NAMES / sizeof CREDIT_NAMES[0]); i++) if (!strcmp(name, CREDIT_NAMES[i])) known = CREDIT_NAMES[i];
+        if (!known || amount <= 0 || amount > 100000) continue;
+        __try { ((void (*)(const char *, int, int))(g_img + RVA_STAT_ADD))(known, amount, 0); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+        Log("combat: credited by the partner's copy: %s +%d", known, amount);
+    }
+}
+
+static void InstallCombat(unsigned char *img)   // DllMain, co-op on
+{
+    int a = EntryDetour(img + RVA_FX_DISPATCH, FXD_BYTES, (void *)FxDispatchHook, 0, 0, "combat (effects)");
+    int b = EntryDetour(img + RVA_DMG_FILTER, DMGF_BYTES, (void *)DmgFilterGate, 0, 3, "combat (damage filter)");
+    int c = EntryDetour(img + RVA_DMG_NETRECV, DMGR_BYTES, (void *)DmgNetRecv, 0, 2, "combat (forwarded damage)");
+    int d = EntryDetour(img + RVA_KO_REACTION, KOR_BYTES, (void *)KoReactionHook, 0, 0, "combat (knockout)");
+    int e = EntryDetour(img + RVA_DMG_EVENT, DEV_BYTES, (void *)DmgEventHook, 0, 0, "combat (damage events)");
+    Log("combat: hooks effects %d, damage filter %d, forwarded damage %d, knockout %d, damage events %d", a, b, c, d, e);
 }
 
 static void InstallModPictures(unsigned char *img)   // DllMain: no game threads yet
@@ -1789,7 +1999,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
             InitializeCriticalSection(&g_sesCs);
             OpenLog();
             unsigned char *img = (unsigned char *)GetModuleHandleW(NULL);
-            Log("tfcoop proxy v15 loaded (%s), image base %p", viaMod ? "tfcoop mod enabled" : "-multiplayer", img);
+            Log("tfcoop proxy v16 loaded (%s), image base %p", viaMod ? "tfcoop mod enabled" : "-multiplayer", img);
             int ok = 1;
             // the engine stops at start-up with an error dialog when it mounts a <game>\local that isn't there
             // (seen 2026-12-09 in a one-copy test without the menu files): only mount it when it exists
@@ -1806,6 +2016,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
                 ok &= EarlyPatch(img + RVA_MEDIA_DEFAULT, MEDIA_OLD, MEDIA_NEW, sizeof MEDIA_OLD, "net_media default lan");
                 SwapHandler(img, RVA_NETMSG_QUESSET, RVA_FN_QUESSET, (void *)QuesSetFilter, &g_origQuesSet, "quest net \"Set Quest Data\"");
                 SwapHandler(img, RVA_NETMSG_QUESCREATE, RVA_FN_QUESCREATE, (void *)QuesCreateFilter, &g_origQuesCreate, "quest net \"Create Quest Data\"");
+                InstallCombat(img);   // v16
             } __except (EXCEPTION_EXECUTE_HANDLER) { ok = 0; Log("start-up: code not readable yet - patches skipped"); }
             if (!ok) Log("start-up: not every patch applied (different exe build?) - launch options may still be needed");
             HANDLE h = CreateThread(NULL, 0, Worker, NULL, 0, NULL);

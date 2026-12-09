@@ -43,6 +43,8 @@ PLAYING
     gone from the other's shop, and what they put back returns to it.
     Something sold out can't come back.
   - Loot objectives ("steal 700 worth") count what both players stole.
+  - Both players can knock out and fight the guards. The guards turn on
+    whoever hit them, and the mission stats count it for that player.
   - After a failed mission the other player clicks Continue and waits on
     the Co-op page for the host's choice.
   - Only the host can save. Saves are the host's normal saves; to carry on
@@ -91,8 +93,6 @@ KNOWN LIMITATIONS
   - Connecting over the internet hasn't been tested yet either; everything
     else was tested with two copies of the game on one PC.
   - The other player looks like a generic thief.
-  - The other player's blackjack and sword don't affect the guards yet
-    (found while testing the stats; the host's do).
 
 INSTALLING
   Unpack the download into the game folder, e.g.

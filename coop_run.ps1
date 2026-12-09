@@ -206,7 +206,7 @@ try {
     # with test=stats (v15): the econ loot (the client picks up the test loot, its script adds 400 gold), then the host
     # puts a guard in front of the client and the client knocks it out with its blackjack; the host ends the mission
     # and both debriefs open View Stats
-    $markA = tgLogSize "tfcoop_$A.log"
+    $markA = tgLogSize "tfcoop_$A.log"; $markB0 = tgLogSize "tfcoop_$B.log"
     Start-Sleep -Seconds 8
     "--- stats: the client picks up the test loot (right click)"
     $r = TgP $B rhold 150; "  $r"
@@ -215,9 +215,11 @@ try {
     Shot $B 'stats_client_guard'; Shot $A 'stats_host_guard'
     "--- stats: the client takes its blackjack (2) and swings"
     $S1 = if ($args -contains 'test=statsh') { $A } else { $B }   # test=statsh: the host swings instead
-    KeyP $S1 '03'; Start-Sleep -Milliseconds 1800
-    $r = TgP $S1 lhold 500; "  $r"; Start-Sleep -Milliseconds 400; Shot $S1 'stats_swing1'; Start-Sleep -Milliseconds 800
-    $r = TgP $S1 lhold 500; "  $r"; Start-Sleep -Milliseconds 1500
+    $wkey = '03'; $hold = 500   # blackjack (2), a short swing
+    if ($args -contains 'test=statsa') { $wkey = '04'; $hold = 1400 }   # broadhead (3): held to draw, released to loose
+    KeyP $S1 $wkey; Start-Sleep -Milliseconds 1800
+    $r = TgP $S1 lhold $hold; "  $r"; Start-Sleep -Milliseconds 400; Shot $S1 'stats_swing1'; Start-Sleep -Milliseconds 800
+    $r = TgP $S1 lhold $hold; "  $r"; Start-Sleep -Milliseconds 1500
     Shot $B 'stats_client_ko'; Shot $A 'stats_host_ko'
     "--- stats: waiting for the mission end"
     WaitLog $A $markA 'EndMission allowed|end success|session: .*complete' 30 'mission end'

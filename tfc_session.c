@@ -47,7 +47,8 @@
 
 enum { M_HELLO = 1, M_START_SAVE = 2, M_START_MISSION = 3, M_READY = 4, M_BYE = 5, M_PING = 6, M_END = 7,
        M_STATE = 8, M_NOTE = 9, M_PONG = 10, M_INFO = 11, M_SETTINGS = 12, M_LOOT = 13,
-       M_LOOTLIVE = 14, M_FRESH = 15, M_GEAR = 16, M_GEARLOAD = 17, M_SHOP = 18, M_STATS = 19 };
+       M_LOOTLIVE = 14, M_FRESH = 15, M_GEAR = 16, M_GEARLOAD = 17, M_SHOP = 18, M_STATS = 19,
+       M_STIM = 20, M_CREDIT = 21 };
 enum { R_NONE = 0, R_HOST = 1, R_CLIENT = 2 };
 
 static CRITICAL_SECTION g_sesCs;
@@ -88,6 +89,10 @@ static struct {
     int liveOut[3], reqLive, pLive[3];   // v12: our / the partner's loot so far this mission (gold, gems, goods)
     char myStats[800], pStats[800];      // v15: mission stats "key=value;..." (ours, the partner's), for the stats page
     int reqStats;
+    struct { int obj, stim; float inten; } stimOut[16], stimIn[16];   // v16: knockouts for the owner to run
+    int nStimOut, nStimIn;
+    struct { char name[24]; int amount; } creditOut[32], creditIn[32];   // v16: stats the partner earned here
+    int nCreditOut, nCreditIn;
     char shop[12];                        // v12: separate / shared - one shop stock for both (host's applies)
     int shopSeq; char shopLog[100][120]; int nShop;   // v12: the partner's shop moves ("+1|name|price")
     char shopOut[200]; int reqShop;
@@ -946,6 +951,24 @@ static void HandleMsg(int type, const char *p, unsigned len)
         Log("session: the partner's shop: %s", t);
         return;
     }
+    if (type == M_STIM && len >= 12) {   // v16: the partner knocked out one of our objects
+        int v[3]; memcpy(v, p, 12);
+        SesLock();
+        if (S.nStimIn < 16) { S.stimIn[S.nStimIn].obj = v[0]; S.stimIn[S.nStimIn].stim = v[1]; memcpy(&S.stimIn[S.nStimIn].inten, &v[2], 4); S.nStimIn++; }
+        SesUnlock();
+        return;
+    }
+    if (type == M_CREDIT) {   // v16: a stat we earned on the partner's copy ("name amount")
+        char t[48]; unsigned m = len < sizeof t - 1 ? len : (unsigned)sizeof t - 1;
+        memcpy(t, p, m); t[m] = 0; CleanText(t);
+        char n[24]; int a = 0;
+        if (sscanf_s(t, "%23s %d", n, (unsigned)sizeof n, &a) == 2) {
+            SesLock();
+            if (S.nCreditIn < 32) { strcpy_s(S.creditIn[S.nCreditIn].name, sizeof S.creditIn[0].name, n); S.creditIn[S.nCreditIn].amount = a; S.nCreditIn++; }
+            SesUnlock();
+        }
+        return;
+    }
     if (type == M_STATS) {   // v15: the partner's mission stats
         char t[800]; unsigned m = len < sizeof t - 1 ? len : (unsigned)sizeof t - 1;
         memcpy(t, p, m); t[m] = 0; CleanText(t);
@@ -1104,6 +1127,15 @@ static DWORD WINAPI SessionThread(LPVOID unused)
             int statsReq; char stats[800];
             SesLock(); statsReq = S.reqStats; strcpy_s(stats, sizeof stats, S.myStats); S.reqStats = 0; SesUnlock();
             if (statsReq && g_conn != INVALID_SOCKET) { SendMsg(M_STATS, stats, (unsigned)strlen(stats)); Log("session: our mission stats: %s (sent)", stats); }
+            int nStim, nCred; int stimMsg[16][3]; char credMsg[32][48];
+            SesLock();
+            nStim = S.nStimOut; nCred = S.nCreditOut;
+            for (int i = 0; i < nStim; i++) { stimMsg[i][0] = S.stimOut[i].obj; stimMsg[i][1] = S.stimOut[i].stim; memcpy(&stimMsg[i][2], &S.stimOut[i].inten, 4); }
+            for (int i = 0; i < nCred; i++) _snprintf_s(credMsg[i], sizeof credMsg[i], _TRUNCATE, "%s %d", S.creditOut[i].name, S.creditOut[i].amount);
+            S.nStimOut = 0; S.nCreditOut = 0;
+            SesUnlock();
+            for (int i = 0; i < nStim && g_conn != INVALID_SOCKET; i++) SendMsg(M_STIM, stimMsg[i], 12);
+            for (int i = 0; i < nCred && g_conn != INVALID_SOCKET; i++) SendMsg(M_CREDIT, credMsg[i], (unsigned)strlen(credMsg[i]));
         }
         if (settings && g_conn != INVALID_SOCKET && SesRole() == R_HOST) SendSettings();
         if (leave) {
@@ -1347,6 +1379,42 @@ static void SesLootLive(int gold, int gems, int art)
 }
 static void SesPartnerLive(int *v3) { SesLock(); v3[0] = S.pLive[0]; v3[1] = S.pLive[1]; v3[2] = S.pLive[2]; SesUnlock(); }
 static void SesLootMine(int *v3) { SesLock(); v3[0] = S.liveOut[0]; v3[1] = S.liveOut[1]; v3[2] = S.liveOut[2]; SesUnlock(); }
+// v16 (game thread): knockouts for the owner, stats for the partner, and what the partner sent us
+static void SesStimSend(int obj, int stim, float inten)
+{
+    SesLock();
+    if (S.nStimOut < 16) { S.stimOut[S.nStimOut].obj = obj; S.stimOut[S.nStimOut].stim = stim; S.stimOut[S.nStimOut].inten = inten; S.nStimOut++; }
+    SesUnlock();
+}
+static int SesStimTake(int *obj, int *stim, float *inten)
+{
+    int got = 0;
+    SesLock();
+    if (S.nStimIn > 0) {
+        *obj = S.stimIn[0].obj; *stim = S.stimIn[0].stim; *inten = S.stimIn[0].inten; got = 1;
+        memmove(&S.stimIn[0], &S.stimIn[1], sizeof S.stimIn[0] * (size_t)(S.nStimIn - 1)); S.nStimIn--;
+    }
+    SesUnlock();
+    return got;
+}
+static void SesCreditSend(const char *name, int amount)
+{
+    SesLock();
+    if (S.nCreditOut < 32) { strcpy_s(S.creditOut[S.nCreditOut].name, sizeof S.creditOut[0].name, name); S.creditOut[S.nCreditOut].amount = amount; S.nCreditOut++; }
+    SesUnlock();
+}
+static int SesCreditTake(char *name, size_t n, int *amount)
+{
+    int got = 0;
+    SesLock();
+    if (S.nCreditIn > 0) {
+        strcpy_s(name, n, S.creditIn[0].name); *amount = S.creditIn[0].amount; got = 1;
+        memmove(&S.creditIn[0], &S.creditIn[1], sizeof S.creditIn[0] * (size_t)(S.nCreditIn - 1)); S.nCreditIn--;
+    }
+    SesUnlock();
+    return got;
+}
+
 static void SesStatsMine(const char *text)   // v15 (game thread): our stats changed -> partner + state file
 {
     SesLock();

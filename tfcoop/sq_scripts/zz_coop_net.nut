@@ -272,7 +272,7 @@ function TfcApplyLid(d)
 }
 
 // called on the receiving machine by the avatar's script (TfcAvatar.OnTfcShot)
-function TfcSpawnShot(d)
+function TfcSpawnShot(d, av = 0)
 {
     local p = split(d.tostring(), " ");
     if (p.len() < 10) return;
@@ -285,6 +285,10 @@ function TfcSpawnShot(d)
     ::TfcNet.remote[o] <- true;   // our own shot watcher must not send it back
     Object.Teleport(o, pos, fac);
     Object.EndCreate(o);
+    // v16: the shooter is to blame for what it does here (guards turn on them, the stats credit them), and its
+    // damage on our proxies isn't forwarded (the shooter's own copy of the shot hits those)
+    if (av) try { Link.Create(LinkTools.LinkKindNamed("CulpableFor"), av, o); } catch (e) { TfcNetLog("shot: no culprit link " + e); }
+    try { Debug.Command("tfcoop_shot", o + ""); } catch (e) {}
     local ok = true;
     try { Physics.SetVelocity(o, vel); } catch (e) { ok = false; }
     TfcNetLog("shot: remote " + Object.GetName(arch) + " fired as obj " + o + (ok ? "" : " (no velocity: no physics model?)"));
@@ -617,7 +621,14 @@ function TfcEconTick(plr)
     else if (t == 7 && me == 2 && ::TFC_TEST.find("stats") == 0)   // step away from the host's avatar (it shares the start spot)
         Object.Teleport(plr, Object.ObjectToWorld(plr, vector(8.0, 0, 0)), Object.Facing(plr));
     else if (t == 9 && me == 1 && ::TFC_TEST.find("stats") == 0) TfcStatsGuard(plr);
+    else if (t == 8 && me == 2 && ::TFC_TEST.find("stats") == 0) {   // where the client really looks, for the host
+        local cp = Camera.GetPosition(), cf = Camera.GetFacing();
+        Networking.Broadcast(plr, "TfcAim", false, format("%f %f %f %f", cp.x, cp.y, cp.z, cf.z));
+        TfcSlog(format("stats test: client aims from %.1f %.1f %.1f heading %.1f", cp.x, cp.y, cp.z, cf.z));
+    }
     else if (t == 15 && ::TFC_TEST.find("stats") == 0) TfcStatsLog("before the end");
+    else if (t >= 9 && t <= 16 && me == 1 && ("statsGuard" in ::TfcNet))
+        TfcNetLog("stats test: guard " + ::TfcNet.statsGuard + " hp " + Property.Get(::TfcNet.statsGuard, "HitPoints"));
     else if (t == ((::TFC_TEST.find("stats") == 0) ? 17 : 14) && me == 1) {
         TfcNetLog("econ: host completes the mission");
         Quest.Set("MISSION_COMPLETE", 1, eQuestDataType.kQuestDataMission);
@@ -650,8 +661,15 @@ function TfcStatsGuard(plr)
     }
     if (!best) { TfcSlog("stats test: no guard"); return; }
     try { Property.SetSimple(best, "AI_Vision", 0); Property.SetSimple(best, "AI_Hearing", 0); } catch (e) { TfcSlog("stats test: blinding failed " + e); }
-    local f = Object.Facing(av);
-    Object.Teleport(best, Object.ObjectToWorld(av, vector(2.5, 0, 0)), vector(0, 0, f.z));
+    local dist = (::TFC_TEST == "statsa") ? 4.0 : 2.5;   // statsa: room for an arrow to fly
+    local at = Object.ObjectToWorld(av, vector(dist, 0, 0)), h = Object.Facing(av).z;
+    if (::TFC_TEST != "statsh" && ("aim" in ::TfcNet)) {   // along the client's own view, on the floor below it
+        local a = ::TfcNet.aim, r = a[3] * PI / 180.0;
+        at = vector(a[0] + dist * cos(r), a[1] + dist * sin(r), Object.Position(av).z);
+        h = a[3];
+    }
+    Object.Teleport(best, at, vector(0, 0, h));
+    ::TfcNet.statsGuard <- best;
     TfcStatsLog("guard placed");
     TfcSlog(format("stats test: guard placed (%d %s, was %.0f ft away)", best, Object.GetName(Object.Archetype(best)), bd));
 }
@@ -1142,6 +1160,7 @@ class ZZCoopNet extends SqRootScript
         }
         TfcSlog("begin script: multiplayer " + Networking.IsMultiplayer() + ", player " + Networking.MyPlayerNum() + ", tp_coop_kit " + TfcQ("tp_coop_kit"));
         if (Networking.IsMultiplayer()) try { TfcWaitMessage(); } catch (e) { TfcSlog("wait message: " + e); }
+        if (Networking.IsMultiplayer()) try { Debug.Command("tfcoop_ids", Object.Named("Knockout") + ""); } catch (e) {}   // v16
         if (Networking.IsMultiplayer() || TfcQ("tp_coop_kit")) SetOneShotTimer("TfcNetStart", 0.05);
     }
 
@@ -1417,6 +1436,7 @@ class ZZShotWatch extends SqRootScript
                 local plr = ::TfcNet.player;
                 if (!plr || (Object.Position(self) - Object.Position(plr)).Length() > 12.0) return;   // not our shot
                 local p = Object.Position(self), f = Object.Facing(self);
+                try { Debug.Command("tfcoop_shot", self + ""); } catch (e) {}   // v16: its twin on the other copy does the damage
                 SendMessage(plr, "TfcShotOut", format("%d %.3f %.3f %.3f %.2f %.2f %.2f %.3f %.3f %.3f",
                     Object.Archetype(self), p.x, p.y, p.z, f.x, f.y, f.z, v.x, v.y, v.z));
                 return;
@@ -1433,9 +1453,14 @@ class TfcAvatar extends SqRootScript
 {
     // the client's log lines (its own darkscript.log is lost when two copies share one PC)
     function OnTfcLog() { print("[COOP][remote] " + message().data); }
+    function OnTfcAim()   // test=stats*: the client's camera position and heading
+    {
+        local p = split(message().data.tostring(), " ");
+        if (p.len() == 4) ::TfcNet.aim <- [p[0].tofloat(), p[1].tofloat(), p[2].tofloat(), p[3].tofloat()];
+    }
     // a footlocker lid moved / the other player fired an arrow: copy it here
     function OnTfcLid() { try { ::TfcApplyLid(message().data); } catch (e) { print("[COOP] lid apply error " + e); } }
-    function OnTfcShot() { try { ::TfcSpawnShot(message().data); } catch (e) { print("[COOP] shot spawn error " + e); } }
+    function OnTfcShot() { try { ::TfcSpawnShot(message().data, self); } catch (e) { print("[COOP] shot spawn error " + e); } }
     // co-op death: the other player died / came back / ended the mission; watch view; the host's settings
     function OnTfcDead() { SendMessage(::TfcNet.player, "TfcPartnerDead", message().data); }
     function OnTfcAlive() { SendMessage(::TfcNet.player, "TfcPartnerAlive", message().data); }

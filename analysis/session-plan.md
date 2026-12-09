@@ -147,3 +147,12 @@ User: "end-of-mission stats including your partner's loot - plan this out", then
 - View Stats in a co-op session: You, the partner and Together side by side for every mission stat, a Gold / Gems / Goods row, the loot there was to find, bodies found (the host's copy), each player's shop money from the mission under the gold setting, and this player's campaign stats. The other player's numbers arrive from their debrief even if they never open View Stats.
 - The host's numbers no longer include the partner's loot (the stand-in purses that make loot goals count): mission loot, loot to find, campaign loot and campaign loot to find.
 - Found while testing: the client's blackjack does nothing to the host's guards. Client melee (and probably client arrows' damage) needs its own fix; until then the client's knockouts and kills stay 0.
+
+### Client melee and arrows (v16, 9 December 2026)
+
+User: "fix the client's melee (and checking the arrows) next"; during the arrow test: "the arrow require a held down press like the blackjack and the guard is behind a wall" (the test guard was placed along the client avatar's facing on the host, which isn't the client's view; the client now reports its real camera position and heading).
+
+- The client's blackjack knocks guards out (the knockout runs on the host, where the guard's own awareness decides).
+- Client arrows hit once (before: twice, once from the client's arrow, once from the host's copy of it). The same holds for the host's arrows on the client's copy.
+- The guard turns on whoever hit him, and the stats credit the player who did it (knockouts, damage, kills, innocents).
+- Not tested yet: the sword (same damage path as the blackjack's bash), kills, gas/water/fire arrows by the client (their effects come from the host's copy of the shot, as before). The host's copy of a client arrow did less damage than the client's own arrow would have in one shot (2 vs 5; same stimulus strength, probably a different hit spot).
