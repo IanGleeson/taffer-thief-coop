@@ -3,7 +3,8 @@ TAFFER'S CO-OP  0.2.0  (experimental)
 
 WHAT IT DOES
   Two players in the same mission, each on their own PC. One player hosts
-  and chooses what to play; the other joins with the host's address. Both
+  and chooses what to play; the other joins through a Steam invite, a short
+  code from the host's page, or the host's address. Both
   see each other, the guards chase whoever they notice, and doors, levers,
   pickups, crystals, footlockers and arrows fired by the other player show
   up on both screens.
@@ -17,15 +18,22 @@ WHAT IT DOES
 PLAYING
   Both players: main menu > Co-op.
 
-  The host clicks Host. The page shows the host's address, for example
-  192.168.1.20 (port 5069). Once the other player has joined, choose a save
+  The host clicks Host. With Steam running, Invite Friend opens Steam's
+  friends list to send an invite, and the page shows a join code such as
+  K7M2-QX9 (Copy puts it on the clipboard). The code is new every time the
+  host clicks Host. The page also shows the host's address, for players
+  on the same network. Once the other player has joined, choose a save
   with Load Game or start one with New Game, as usual. The other player's
   game loads the same thing by itself.
 
-  The other player clicks Join, types the host's address (or picks the
-  host from "On this network" or "Recent") and clicks Connect, then stays
-  on the Co-op page until the mission loads. The page shows both players,
-  what each is doing, the connection's delay, and the save being played.
+  The other player either accepts the Steam invite (or uses "Join Game" on
+  the host in the Steam friends list), which opens the Co-op page and
+  joins by itself, or clicks Join, types the code or the host's address
+  (or picks the host from "Steam friends hosting", "On this network" or
+  "Recent") and presses Enter or Connect. Then they stay on the Co-op page
+  until the mission loads. The page shows both players, what each is
+  doing, the connection's delay, how the two games are linked, and the
+  save being played.
 
   - Each player has their own gold and their own equipment, and both get
     the briefing and the shop before every new mission (New Game too).
@@ -85,12 +93,21 @@ PLAYING
   order. If anything differs, the Co-op page says which mod.
 
 CONNECTING OVER THE INTERNET
-  On the same home network the host appears under "On this network" (the
-  search uses UDP port 5070), or use the address the host's page shows;
-  Copy puts it on the clipboard. Over the internet the host needs one of
-  these:
-  - port 5069 forwarded to their PC in the router, both TCP and UDP. The
-    other player then joins with the host's public address.
+  With Steam, nothing needs setting up: an invite or the join code goes
+  through Steam, which links the two games directly when it can and
+  through Valve's relay servers when a router is in the way. The page says
+  which. The game is a Steam lobby that only our Co-op page uses; Steam
+  friends see "Join Game" on the host while it is open.
+
+  Without Steam (or to use an address anyway): on the same home network the
+  host appears under "On this network" (the search uses UDP port 5070), or
+  use the address the host's page shows. Over the internet the host needs
+  one of these:
+  - port 5069 forwarded to their PC, both TCP and UDP. If the router
+    allows it (UPnP), the host's game asks for this by itself while
+    hosting and the page shows the public address to give out; Settings
+    can switch that off. Otherwise set the forward up in the router. The
+    other player joins with the host's public address.
   - a virtual network such as Tailscale or ZeroTier on both PCs. The other
     player joins with the address that program shows for the host's PC.
 

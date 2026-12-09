@@ -27,8 +27,8 @@
                 </coop_now_text>
             </coop_now>
             <coop_join id="coop_join" class="hidden">
-                <coop_label>Host address</coop_label>
-                <input type="text" id="coop_addr" maxlength="100" value="" />
+                <coop_label>Host's code or address</coop_label>
+                <input type="text" id="coop_addr" maxlength="100" value="" onkeydown="coop.addr_keydown(event)" />
             </coop_join>
             <coop_lists id="coop_lists"></coop_lists>
             <coop_extra id="coop_extra"></coop_extra>

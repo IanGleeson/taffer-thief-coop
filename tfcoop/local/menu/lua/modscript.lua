@@ -163,6 +163,23 @@ function tfcoop.shop_apply()
     end
     local st = tfcoop.read_state()
     local log = (st and st.shoplog) or {}
+    -- v18: items we gave back to the host's purchase: now back on our shelf, they come off it
+    if tfcoop.shop_deny ~= nil and #tfcoop.shop_deny > 0 then
+        local left = {}
+        for _, d in ipairs(tfcoop.shop_deny) do
+            local hit = nil
+            for _, row in ipairs(doc:QuerySelectorAll("#LEFT shop_item")) do
+                if tfcoop.row_key(row) == d[1] then hit = row break end
+            end
+            if hit ~= nil then
+                kex.execute("tfcoop_shopsub " .. tostring(hit:GetAttribute("objid")) .. " " .. tostring(d[2]))
+            elseif (d[3] or 0) < 8 then   -- not redrawn yet: try again next tick (2 s at most)
+                d[3] = (d[3] or 0) + 1
+                table.insert(left, d)
+            end
+        end
+        tfcoop.shop_deny = left
+    end
     tfcoop.shop_applied = tfcoop.shop_applied or 0
     if tfcoop.shop_applied > #log then
         tfcoop.shop_applied = 0
@@ -193,6 +210,24 @@ function tfcoop.shop_apply()
             end
             if hit ~= nil then
                 kex.execute("tfcoop_shopsub " .. tostring(hit:GetAttribute("objid")) .. " " .. tostring(sums[key]))
+            elseif sums[key] > 0 and st ~= nil and st.role == 2 then
+                -- v18: both players bought the last of it within the network's delay. The host's purchase stands:
+                -- ours goes back (money refunded, nothing sent to the host), then off our shelf on the next tick
+                local undone = 0
+                for _, row in ipairs(doc:QuerySelectorAll("#RIGHT shop_item")) do
+                    if undone < sums[key] and tfcoop.row_key(row) == key then
+                        local id = row:GetAttribute("objid")
+                        while undone < sums[key] and tfcoop.orig_move(id, -1) do
+                            undone = undone + 1
+                        end
+                    end
+                end
+                if undone > 0 then
+                    tfcoop.shop_deny = tfcoop.shop_deny or {}
+                    table.insert(tfcoop.shop_deny, { key, undone })
+                    pcall(thief.sfx_play, "atten1")
+                end
+                kex.execute("tfcoop_log shop: the host bought the last " .. key .. " too - ours goes back (" .. tostring(undone) .. ")")
             else
                 kex.execute("tfcoop_log shop: the partner's " .. key .. " (" .. tostring(sums[key]) .. ") isn't on this shelf")
             end
@@ -678,6 +713,30 @@ if thief ~= nil and thief.refresh_stats ~= nil and not tfcoop.stats_wrapped then
     end
 end
 
+-- v18: Steam invites. The proxy writes local/tfcoop/invite.lua when this copy was started for an invite
+-- ("+connect_lobby") or an invite / "Join Game" arrives while it runs; the main menu opens the Co-op page,
+-- which joins. A tick on the main menu (kex.animate -> animationend) looks once a second.
+function tfcoop.invite_check()
+    tfc_invite = nil
+    local ok = pcall(dofile, "local/tfcoop/invite.lua")
+    if not ok or tfc_invite == nil or tfc_invite.seq == nil then
+        return
+    end
+    if tfc_invite.seq <= (tfcoop.invite_seen or 0) then
+        return
+    end
+    tfcoop.invite_seen = tfc_invite.seq
+    tfcoop.invite_pending = tfc_invite.lobby
+    kex.execute("tfcoop_log main menu: Steam invite " .. tostring(tfc_invite.lobby) .. ", opening the Co-op page")
+    kex.push_menu("coop.rml")
+end
+
+function tfcoop.invite_tick(el)
+    pcall(tfcoop.invite_check)
+    tfcoop.invite_flip = not tfcoop.invite_flip
+    pcall(kex.animate, el, "opacity", tfcoop.invite_flip and "0.99" or "1", 1.0)
+end
+
 if main ~= nil and main.on_load ~= nil and main.tfcoop_wrapped == nil then
     main.tfcoop_wrapped = true
     local orig_on_load = main.on_load
@@ -711,6 +770,13 @@ if main ~= nil and main.on_load ~= nil and main.tfcoop_wrapped == nil then
         end
         link.inner_rml = "<span>Co-op</span>"
         link:SetAttribute("onclick", "kex.push_menu('coop.rml')")
+
+        -- v18: look for Steam invites while the main menu is up
+        local poll = doc:AppendChild(doc:CreateElement("tfc_poll"))
+        poll.id = "tfc_invite_poll"
+        poll:SetAttribute("style", "display: block; position: absolute; left: 0dp; top: 0dp; width: 1dp; height: 1dp; opacity: 1;")
+        poll:SetAttribute("onanimationend", "tfcoop.invite_tick(element)")
+        pcall(kex.animate, poll, "opacity", "0.99", 1.0)
 
     end
 

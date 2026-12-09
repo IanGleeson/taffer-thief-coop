@@ -1001,7 +1001,8 @@ static void KexLog(void) { char a[300]; KexArgs(a, sizeof a); Log("menu: %s", a)
 static void KexPage(void)  { char a[8]; KexArgs(a, sizeof a); CmdPage(a); }
 static void KexInfo(void)  { char a[200]; KexArgs(a, sizeof a); CmdInfo(a); }
 static void KexSet(void)   { char a[64]; KexArgs(a, sizeof a); CmdSet(a); }
-static void KexCopy(void)  { CmdCopy(); }
+static void KexCopy(void)  { char a[16]; KexArgs(a, sizeof a); CmdCopy(a); }
+static void KexInvite(void) { CmdInvite(); }
 static void KexScan(void)  { char a[8]; KexArgs(a, sizeof a); CmdScan(a); }
 static void KexLoadSlot(void) { char a[8]; KexArgs(a, sizeof a); CmdLoadSlot(a); }
 // tfcoop_kitarm (menu, client's Play on its own shop screen): this mission start is a shop run
@@ -1063,7 +1064,7 @@ static void KexKitArm(void)
     QuestRelease(q);
     Log("kit: shop run armed (the client pressed Play)");
 }
-#define KEX_CMDS 19
+#define KEX_CMDS 20
 static KexCmd g_kexCmds[KEX_CMDS] = {
     { "tfcoop_ui", NULL, KexUi, NULL }, { "tfcoop_host", NULL, KexHost, NULL }, { "tfcoop_join", NULL, KexJoin, NULL },
     { "tfcoop_start", NULL, KexStart, NULL }, { "tfcoop_leave", NULL, KexLeave, NULL }, { "tfcoop_note", NULL, KexNote, NULL },
@@ -1073,6 +1074,7 @@ static KexCmd g_kexCmds[KEX_CMDS] = {
     { "tfcoop_kitarm", NULL, KexKitArm, NULL },
     { "tfcoop_saved", NULL, KexSaved, NULL }, { "tfcoop_shopbuy", NULL, KexShopBuy, NULL }, { "tfcoop_shopsub", NULL, KexShopSub, NULL },
     { "tfcoop_where", NULL, KexWhere, NULL }, { "tfcoop_stats", NULL, KexStats, NULL },
+    { "tfcoop_invite", NULL, KexInvite, NULL },
 };
 static void RegisterKexCommands(void)   // game thread only, once
 {
@@ -1126,6 +1128,7 @@ static void WrapSaveCommands(void)   // game thread, once
 static void RegisterCommands(void)   // game thread only
 {
     RegisterKexCommands();
+    TunRegisterCallbacks();   // v18: Steam invites, "Join Game", networking session requests
     __try { WrapSaveCommands(); } __except (EXCEPTION_EXECUTE_HANDLER) { Log("commands: wrapping quick save/load faulted"); }
     int *sets = (int *)(g_img + RVA_CMD_SETS);
     void **table = (void **)(g_img + RVA_CMD_TABLE);
@@ -1824,6 +1827,69 @@ static const unsigned char NONET_OLD[2] = { 0x74, 0x1A }, NONET_NEW[2] = { 0xEB,
 // same instruction, displacement moved to the exe's own "lan" string at RVA 0xC2A1BC (a set net_media still wins)
 static const unsigned char MEDIA_OLD[8] = { 0xF2, 0x0F, 0x10, 0x05, 0x5B, 0x64, 0x82, 0x00 }, MEDIA_NEW[8] = { 0xF2, 0x0F, 0x10, 0x05, 0xDF, 0x08, 0x78, 0x00 };
 
+// v18: the client's join could hang for 12 s and fail (DPERR_TIMEOUT) when the host's accept and its player table
+// arrive in the same burst. DPlay_InitializeConnection 0x1624F0 pumps the lobby until the accept (state 2), then
+// sets "waiting for the player table" (session+0x55 = 1) - but one pump handles every queued datagram, so the
+// table (lobby message type 3, which clears +0x55 in 0x168030) may already have come, and it is never sent again.
+// The session reset 0x161F30 sets +0x55 = 1 before every join anyway, so the late set is dropped (5-byte nop).
+// Found by static analysis 9 December 2026 (runs l10-l12: lag + jitter or loss bunched the host's packets).
+#define RVA_JOIN_WAITFLAG 0x163C7Fu   // mov byte [r15+55h], 1
+static const unsigned char JOINFLAG_OLD[5] = { 0x41, 0xC6, 0x47, 0x55, 0x01 };
+static const unsigned char JOINFLAG_NEW[5] = { 0x0F, 0x1F, 0x44, 0x00, 0x00 };   // nop dword [rax+rax+0]
+
+// v18: the game's reliable sequence numbers are 16 bits, but the ack handler (message 0x82 in 0x10EB40) drops
+// pending packets with an unsigned compare: "if (pending > acked) stop". Across the wrap (65535 -> 0) that
+// either keeps an acked packet at the head of the queue for good - nothing is cleared again, and after 40
+// resends without progress the partner is dropped ("UDP: Netnode timed out") - or clears packets still in
+// flight, which are then never resent if lost. About 200-340 reliable packets a minute in play (run r1/r2), so a
+// wrap comes every 3-6 hours of one session. Patch: the 16-bit difference decides (serial arithmetic). The
+// bounds assert after the compare is dead code (the loop only runs with a count >= 1), so it gives the room:
+//   cmp cx,r14w / ja stop / cmp edx,1 / jae remove   ->   sub cx,r14w / dec cx / jns stop / jmp remove
+#define RVA_ACK_COMPARE   0x10ED19u
+static const unsigned char ACKCMP_OLD[15] = { 0x66, 0x41, 0x3B, 0xCE, 0x0F, 0x87, 0xC0, 0x00, 0x00, 0x00, 0x83, 0xFA, 0x01, 0x73, 0x53 };
+static const unsigned char ACKCMP_NEW[15] = { 0x66, 0x41, 0x2B, 0xCE, 0x66, 0xFF, 0xC9, 0x0F, 0x89, 0xBD, 0x00, 0x00, 0x00, 0xEB, 0x53 };
+
+// Test only (Saved Games\...\tfcoop_seqwrap.txt): bring the wrap within seconds. Hook on VerifyMessage 0x1101B0
+// (driver, peer node, const uchar *&packet, ushort &len, len): node +0x104 send sequenced seq, +0x106 send reliable
+// seq, +0x108 / +0x10A last received sequenced / reliable seq, +0x8C unacked reliable count. Every 15 s, with
+// nothing unacked, our send numbers jump to 20 before the wrap; the receiving copy takes a big forward jump as the
+// new starting point (outside the test it would refuse those packets).
+#define RVA_VERIFYMSG     0x1101B0u
+static const unsigned char VERIFYMSG_BYTES[5] = { 0x48, 0x89, 0x5C, 0x24, 0x10 };
+static void __cdecl SeqWrapHook(void *drv, unsigned char *node, const unsigned char **pkt)
+{
+    (void)drv;
+    static ULONGLONG lastBump;
+    __try {
+        if (!node || !pkt || !*pkt) return;
+        const unsigned char *b = *pkt;
+        int fl = b[1] & 15;
+        if (fl & 3) {   // reliable or sequenced: carries sseq, rseq
+            unsigned short s = (unsigned short)((b[2] << 8) | b[3]), r = (unsigned short)((b[4] << 8) | b[5]);
+            unsigned short *lastS = (unsigned short *)(node + 0x108), *lastR = (unsigned short *)(node + 0x10A);
+            unsigned short dr = (unsigned short)(r - *lastR);
+            if (dr >= 1000 && dr < 0x8000) {   // the partner jumped forward: start from there
+                Log("seqwrap: partner jumped (reliable %u -> %u, sequenced %u -> %u): following", *lastR, r, *lastS, s);
+                *lastR = (fl & 1) ? (unsigned short)(r - 1) : r;
+                *lastS = (unsigned short)(s - 1);
+                *(unsigned short *)(node + 0x10C) = (unsigned short)(s - 1);
+            }
+        }
+        ULONGLONG now = GetTickCount64();
+        unsigned short *sendS = (unsigned short *)(node + 0x104), *sendR = (unsigned short *)(node + 0x106);
+        if (now - lastBump > 15000 && *(int *)(node + 0x8C) == 0 && *sendR < 65000) {
+            // forward only, less than half the circle per step (a bigger step reads as old packets): two or three
+            // steps reach 20 before the wrap
+            unsigned short to = (unsigned short)(65536 - 20), step = (unsigned short)(to - *sendR);
+            if (step > 30000) step = 30000;
+            Log("seqwrap: our send numbers %u / %u -> %u / %u (nothing unacked)", *sendS, *sendR,
+                (unsigned short)(*sendS + step), (unsigned short)(*sendR + step));
+            *sendS = (unsigned short)(*sendS + step); *sendR = (unsigned short)(*sendR + step);
+            lastBump = now;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+}
+
 static int EarlyPatch(unsigned char *at, const unsigned char *expect, const unsigned char *repl, size_t n, const char *what)
 {
     if (memcmp(at, expect, n) != 0) { Log("start-up: %s: original bytes differ - not patching", what); return 0; }
@@ -2318,7 +2384,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
             InitializeCriticalSection(&g_sesCs);
             OpenLog();
             unsigned char *img = (unsigned char *)GetModuleHandleW(NULL);
-            Log("tfcoop proxy v17 loaded (%s), image base %p", viaMod ? "tfcoop mod enabled" : "-multiplayer", img);
+            Log("tfcoop proxy v18 loaded (%s), image base %p", viaMod ? "tfcoop mod enabled" : "-multiplayer", img);
             int ok = 1;
             // the engine stops at start-up with an error dialog when it mounts a <game>\local that isn't there
             // (seen 2026-12-09 in a one-copy test without the menu files): only mount it when it exists
@@ -2333,6 +2399,11 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
                 ok &= EarlyPatch(img + RVA_NONET_CTOR, NONET_OLD, NONET_NEW, sizeof NONET_OLD, "no_network (constructor)");
                 ok &= EarlyPatch(img + RVA_NONET_INIT, NONET_OLD, NONET_NEW, sizeof NONET_OLD, "no_network (Init)");
                 ok &= EarlyPatch(img + RVA_MEDIA_DEFAULT, MEDIA_OLD, MEDIA_NEW, sizeof MEDIA_OLD, "net_media default lan");
+                ok &= EarlyPatch(img + RVA_JOIN_WAITFLAG, JOINFLAG_OLD, JOINFLAG_NEW, sizeof JOINFLAG_OLD, "join: player-table wait (v18)");
+                if (FlagFile("tfcoop_noackfix.txt")) Log("start-up: ack sequence wrap fix left out (test flag tfcoop_noackfix.txt)");
+                else ok &= EarlyPatch(img + RVA_ACK_COMPARE, ACKCMP_OLD, ACKCMP_NEW, sizeof ACKCMP_OLD, "acks: sequence wrap (v18)");
+                if (FlagFile("tfcoop_seqwrap.txt"))   // test only: sequence numbers near the wrap
+                    EntryDetour(img + RVA_VERIFYMSG, VERIFYMSG_BYTES, (void *)SeqWrapHook, 0, 0, "seqwrap test (VerifyMessage)");
                 SwapHandler(img, RVA_NETMSG_QUESSET, RVA_FN_QUESSET, (void *)QuesSetFilter, &g_origQuesSet, "quest net \"Set Quest Data\"");
                 SwapHandler(img, RVA_NETMSG_QUESCREATE, RVA_FN_QUESCREATE, (void *)QuesCreateFilter, &g_origQuesCreate, "quest net \"Create Quest Data\"");
                 InstallCombat(img);   // v16

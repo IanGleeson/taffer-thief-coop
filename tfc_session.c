@@ -11,18 +11,22 @@
 //     played, the host's death settings, mission end;
 //   - partner left: BYE, a closed connection or 15 s of silence.
 // LAN search: hosts answer "TFCOOP?" broadcasts on UDP TFC_LAN_PORT.
+// v18 internet play (tfc_tunnel.c): Host also makes a Steam lobby (invites, friends' "Join Game", a join code);
+// a partner who joins that way reaches us through Steam's networking, and the tunnel hands this thread an
+// ordinary loopback socket for the same control channel.
 //
 // The menu talks to us with Kex console commands (registered in dxgi_proxy.c):
 //   tfcoop_ui <key>      the co-op page's id; we write our state to local\tfcoop\state_<key>.lua, which the
 //                        page reads with dofile about four times a second
 //   tfcoop_page 0|1      the page was hidden / shown (the partner sees "on the Co-op page")
 //   tfcoop_host          listen for a partner
-//   tfcoop_join <addr>   connect to a host (name or IP, optional :port)
+//   tfcoop_join <addr>   connect to a host (name or IP, optional :port; a join code; steam:<lobby id>)
+//   tfcoop_invite        host: the Steam overlay's invite list for our lobby
 //   tfcoop_start <spec>  host: "save:<slot>", "fresh" (it starts a new mission itself)
 //   tfcoop_info <text>   host: what is being played, shown on both pages
 //   tfcoop_set <k>=<v>   death settings (Saved Games\...\tp_coop.json)
-//   tfcoop_copy          host: the address to the clipboard
-//   tfcoop_scan 0|1      look for hosts on the local network
+//   tfcoop_copy [code]   host: the address (or the join code) to the clipboard
+//   tfcoop_scan 0|1      look for hosts on the local network and Steam friends hosting
 //   tfcoop_leave         end the session (the page also runs net_leave)
 // The mission script reports the mission it is in with Debug.Command("tfcoop_mission", text) (Dark command).
 // The page itself runs the game's own net_host / net_client / load_game / start_game.
@@ -60,6 +64,7 @@ static struct {
     char msg[300];
     char addrs[256];     // host: this PC's IPv4 addresses
     char myName[64], peerName[64], peerAddr[64];
+    char via[8];         // v18: how the partner is linked: direct / steam / test
     int peer;            // TCP partner connected and handshake passed
     int pingMs;          // -1 unknown
     int cmdSeq;          // bumped for every new command for the page
@@ -82,6 +87,7 @@ static struct {
     int respawnDelay;
     double watchDistance, watchHeight; int haveDistance, haveHeight;
     char hostSettings[64];   // client: the host's "onDeath|delay|at|gold"
+    char upnp[4];            // v18: on / off - the host asks the router to forward port 5069 (UPnP)
     char gold[12];           // v11: own / shared / split - whose loot pays for each player's next shop (host's applies)
     int partnerLoot;         // v11: the partner's loot in the last mission (M_LOOT at their mission end)
     int relayReady;          // v11 client: the host's new mission (relay) is stored in slot 20, not loaded yet
@@ -157,6 +163,11 @@ static void LinkWrite(const char *state)
     int major = strncmp(state, "end", 3) == 0 || strcmp(state, "gone") == 0 || strcmp(state, "out") == 0;
     int lastMajor = strncmp(g_linkLast, "end", 3) == 0 || strcmp(g_linkLast, "gone") == 0 || strcmp(g_linkLast, "out") == 0;
     if (!major && lastMajor && GetTickCount64() - g_linkLastAt < 3000) { Log("link: %s skipped (keeps %s)", state, g_linkLast); return; }
+    // v18: the host's mission end, then the host leaving soon after (its game goes back to the menu, or the link
+    // drops): the end must stay, or the client fails a mission the host completed (the script reads once a second)
+    if ((strcmp(state, "gone") == 0 || strcmp(state, "out") == 0) && strncmp(g_linkLast, "end", 3) == 0 && GetTickCount64() - g_linkLastAt < 15000) {
+        Log("link: %s skipped (keeps %s)", state, g_linkLast); return;
+    }
     strncpy_s(g_linkLast, sizeof g_linkLast, state, _TRUNCATE);
     g_linkLastAt = GetTickCount64();
     char path[MAX_PATH], body[64];
@@ -301,6 +312,7 @@ static void SettingsLoad(void)   // session thread, at start
     strcpy_s(S.marker, sizeof S.marker, "both");
     strcpy_s(S.skin, sizeof S.skin, "garrett");
     strcpy_s(S.colour, sizeof S.colour, "original");
+    strcpy_s(S.upnp, sizeof S.upnp, "on");
     char path[MAX_PATH], *t = NULL; DWORD n = 0; double v;
     SettingsPath(path, sizeof path);
     if (!ReadWholeFile(path, &t, &n)) return;
@@ -313,6 +325,7 @@ static void SettingsLoad(void)   // session thread, at start
     if (JsonStr(t, "partnerMarker", s, sizeof s) && MarkerOk(s)) strcpy_s(S.marker, sizeof S.marker, s);
     if (JsonStr(t, "skin", s, sizeof s) && SkinOk(s)) strcpy_s(S.skin, sizeof S.skin, s);
     if (JsonStr(t, "colour", s, sizeof s) && SkinOk(s) && strlen(s) < sizeof S.colour) strcpy_s(S.colour, sizeof S.colour, s);
+    if (JsonStr(t, "upnp", s, sizeof s) && (!strcmp(s, "on") || !strcmp(s, "off"))) strcpy_s(S.upnp, sizeof S.upnp, s);
     if (JsonNum(t, "respawnDelay", &v)) S.respawnDelay = (int)v;
     if (JsonNum(t, "watchDistance", &v)) { S.watchDistance = v; S.haveDistance = 1; }
     if (JsonNum(t, "watchHeight", &v)) { S.watchHeight = v; S.haveHeight = 1; }
@@ -326,8 +339,8 @@ static void SettingsSave(void)   // lock held
     if (S.haveHeight) { size_t at = strlen(extra); _snprintf_s(extra + at, sizeof extra - at, _TRUNCATE, ",\n    \"watchHeight\": %g", S.watchHeight); }
     _snprintf_s(body, sizeof body, _TRUNCATE,
         "{\n  \"_about\": \"Written by the Co-op page (Settings). Values here are laid over the mod's own config/tp_coop.json.\",\n"
-        "  \"settings\": {\n    \"onDeath\": \"%s\",\n    \"respawnDelay\": %d,\n    \"respawnAt\": \"%s\",\n    \"watchView\": \"%s\",\n    \"gold\": \"%s\",\n    \"shop\": \"%s\",\n    \"partnerMarker\": \"%s\",\n    \"skin\": \"%s\",\n    \"colour\": \"%s\"%s\n  }\n}\n",
-        S.onDeath, S.respawnDelay, S.respawnAt, S.watchView, S.gold, S.shop, S.marker, S.skin, S.colour, extra);
+        "  \"settings\": {\n    \"onDeath\": \"%s\",\n    \"respawnDelay\": %d,\n    \"respawnAt\": \"%s\",\n    \"watchView\": \"%s\",\n    \"gold\": \"%s\",\n    \"shop\": \"%s\",\n    \"partnerMarker\": \"%s\",\n    \"skin\": \"%s\",\n    \"colour\": \"%s\",\n    \"upnp\": \"%s\"%s\n  }\n}\n",
+        S.onDeath, S.respawnDelay, S.respawnAt, S.watchView, S.gold, S.shop, S.marker, S.skin, S.colour, S.upnp, extra);
     SettingsPath(path, sizeof path);
     if (!WriteWholeFile(path, body, (DWORD)strlen(body))) Log("settings: could not write %s", path);
     else Log("settings: %s %d %s %s, gold %s, shop %s", S.onDeath, S.respawnDelay, S.respawnAt, S.watchView, S.gold, S.shop);
@@ -467,6 +480,9 @@ static int CompareHello(const char *mine, const char *theirs, char *why, size_t 
     return 1;
 }
 
+#include "tfc_tunnel.c"   // v18: internet play through Steam
+#include "tfc_upnp.c"     // v18: router port forward for address joins
+
 // --- socket helpers ------------------------------------------------------------------------------------
 static SOCKET g_listen = INVALID_SOCKET, g_conn = INVALID_SOCKET;
 static SOCKET g_lanHost = INVALID_SOCKET, g_lanScan = INVALID_SOCKET;
@@ -521,6 +537,7 @@ static int SendBig(int type, const char *data, unsigned len)
         if (GetTickCount64() - lastWrite > 100) { WriteState(); lastWrite = GetTickCount64(); }
     }
     g_lastTx = GetTickCount64();
+    g_lastRx = g_lastTx;   // v18: we weren't reading while it went (a slow upload can take longer than the silence timeout)
     SesLock(); S.xferDir = 0; S.dirty = 1; SesUnlock();
     return 1;
 }
@@ -724,6 +741,24 @@ static void WriteState(void)   // session thread; takes the lock itself
     PutStr(body, sizeof body, "addrs", S.addrs);
     PutStr(body, sizeof body, "myname", S.myName); PutStr(body, sizeof body, "peername", S.peerName);
     PutStr(body, sizeof body, "peeraddr", S.peerAddr);
+    PutStr(body, sizeof body, "via", S.peer ? S.via : "");
+    {   // v18: the Steam link
+        TunView tv; TunGetView(&tv);
+        PutStr(body, sizeof body, "code", tv.lobbyState == 2 ? tv.code : "");
+        Put(body, sizeof body, "steam = %s, lobby = %d, tport = %d, relayed = %d, inviteseq = %d, ",
+            tv.kind != TK_NONE && tv.lobbyState != 3 ? "true" : "false", tv.lobbyState, S.role == R_CLIENT && tv.up ? tv.bridgePort : 0, tv.relayed, tv.inviteSeq);
+        char il[40]; _snprintf_s(il, sizeof il, _TRUNCATE, "steam:%llu", (unsigned long long)tv.inviteLobby);
+        PutStr(body, sizeof body, "invite", tv.inviteSeq ? il : "");
+        Put(body, sizeof body, "simlag = %d, simloss = %d, ", tv.up ? tv.lag : 0, tv.up ? tv.loss : 0);
+        char fn[TUN_FRIENDS_MAX][64], fp[TUN_FRIENDS_MAX][8]; uint64_t fl[TUN_FRIENDS_MAX];
+        int nf = TunFriends(fn, fl, fp, TUN_FRIENDS_MAX);
+        Put(body, sizeof body, "friends = { ");
+        for (int i = 0; i < nf; i++) {
+            char a[40]; _snprintf_s(a, sizeof a, _TRUNCATE, "steam:%llu", (unsigned long long)fl[i]);
+            Put(body, sizeof body, "{ "); PutStr(body, sizeof body, "n", fn[i]); PutStr(body, sizeof body, "a", a); PutStr(body, sizeof body, "p", fp[i]); Put(body, sizeof body, "}, ");
+        }
+        Put(body, sizeof body, "}, ");
+    }
     PutStr(body, sizeof body, "last", S.nRecent ? S.recent[0].addr : "");
     Put(body, sizeof body, "peer = %s, ping = %d, players = %d, ingame = %s, ", S.peer ? "true" : "false", S.pingMs, S.players, S.ingame ? "true" : "false");
     Put(body, sizeof body, "pstate = %d, ppage = %s, ", S.partnerState, S.partnerPage ? "true" : "false");
@@ -739,6 +774,9 @@ static void WriteState(void)   // session thread; takes the lock itself
     PutStr(body, sizeof body, "partnerMarker", S.marker);
     PutStr(body, sizeof body, "skin", S.skin);
     PutStr(body, sizeof body, "colour", S.colour);
+    PutStr(body, sizeof body, "upnp", S.upnp);
+    Put(body, sizeof body, "upnpstate = %ld, ", (long)g_upnpState);
+    PutStr(body, sizeof body, "extip", g_upnpExt);
     PutStr(body, sizeof body, "mystats", S.myStats); PutStr(body, sizeof body, "pstats", S.pStats);
     Put(body, sizeof body, "plive = { %d, %d, %d }, ", S.pLive[0], S.pLive[1], S.pLive[2]);
     Put(body, sizeof body, "shopseq = %d, shoplog = { ", S.shopSeq);
@@ -812,9 +850,10 @@ static void PartnerGone(const char *why)
     S.peer = 0;
     if (S.role == R_HOST) SesSet("left", "%s Waiting for a player to join.", why);
     else if (S.role == R_CLIENT) SesSet("left", "%s", why);
-    int ingame = S.ingame;
+    int ingame = S.ingame, client = S.role == R_CLIENT;
     SesUnlock();
     CloseConn();
+    if (client) TunStop();   // v18: out of the host's Steam lobby (a host keeps its own for the next player)
     if (wasPeer && ingame) LinkWrite("gone");
 }
 
@@ -847,7 +886,7 @@ static void HandleMsg(int type, const char *p, unsigned len)
         if (ok) SesSet("ready", S.role == R_HOST ? "%s joined." : "Connected to %s.", S.peerName);
         else if (S.role == R_HOST) SesSet("listening", "%s couldn't join. %s", S.peerName, why);   // free for a retry
         else SesSet("mismatch", "%s", why);
-        if (ok && S.role == R_CLIENT) RecentAdd(S.joinAddr, S.peerName);
+        if (ok && S.role == R_CLIENT && strcmp(S.via, "direct") == 0) RecentAdd(S.joinAddr, S.peerName);   // codes change every session
         SesUnlock();
         if (!ok) { CloseConn(); return; }
         g_hostEnd = 0;
@@ -1111,6 +1150,9 @@ static DWORD WINAPI SessionThread(LPVOID unused)
     SesUnlock();
     BuildHello(g_myHello, sizeof g_myHello);
     Log("session: ready (saved games %s, game %s); my hello: %s", g_savedGames, g_gameDir, g_myHello);
+    DeleteFileA("local\\tfcoop\\invite.lua");   // v18: an old run's invite
+    TunStartThread();   // v18: catches "+connect_lobby" on the command line (launched for a Steam invite)
+    UpnpStartupCleanup();
     ULONGLONG lastWrite = 0;
     for (;;) {
         // requests from the console commands
@@ -1158,6 +1200,8 @@ static DWORD WINAPI SessionThread(LPVOID unused)
             int oldRole = SesRole();
             if (oldRole != R_NONE) LinkClear(oldRole);
             CloseAll();
+            TunStop();
+            if (g_upnpState == 1 || g_upnpState == 2) UpnpRun(0);   // v18: take the router forward away again
             SesLock(); S.role = R_NONE; S.peer = 0; S.info[0] = 0; S.hostSettings[0] = 0; S.peerName[0] = 0; S.peerAddr[0] = 0; SesSet("idle", ""); SesUnlock();
         }
         if (host || join) {   // Steam is only up once the game has started: ask for the name now, not at start-up
@@ -1168,6 +1212,8 @@ static DWORD WINAPI SessionThread(LPVOID unused)
             CloseConn();
             int ok = StartListening();
             char addrs[256]; LocalAddrs(addrs, sizeof addrs);
+            TunHost();   // v18: a Steam lobby as well (invites, Join Game, the code)
+            { char up[4]; SesLock(); strcpy_s(up, sizeof up, S.upnp); SesUnlock(); if (strcmp(up, "on") == 0 && ok) UpnpRun(1); }
             SesLock();
             S.role = R_HOST; S.peer = 0; S.peerName[0] = 0;
             strcpy_s(S.addrs, sizeof S.addrs, addrs);
@@ -1177,15 +1223,44 @@ static DWORD WINAPI SessionThread(LPVOID unused)
         }
         if (join) {
             CloseAll();
-            SesLock(); S.role = R_CLIENT; S.peer = 0; S.peerName[0] = 0; S.info[0] = 0; SesSet("connecting", "Connecting to %s...", addr); SesUnlock();
+            uint64_t lobby = 0;
+            int viaTun = strncmp(addr, "steam:", 6) == 0 ? (lobby = _strtoui64(addr + 6, NULL, 10)) != 0 : CodeToLobby(addr, &lobby);
+            SesLock(); S.role = R_CLIENT; S.peer = 0; S.peerName[0] = 0; S.info[0] = 0;
+            SesSet("connecting", viaTun ? "Finding the game..." : "Connecting to %s...", addr); SesUnlock();
             WriteState();
+            if (viaTun) {   // v18: a join code or a Steam invite: through the tunnel
+                TunJoin(lobby);
+                SOCKET s = INVALID_SOCKET; char why[300] = "", step[120] = "", shown[120] = "";
+                ULONGLONG t0 = GetTickCount64();
+                int r = 0;
+                while (r == 0) {
+                    r = TunJoinPoll(&s, why, sizeof why, step, sizeof step);
+                    if (r) break;
+                    if (step[0] && strcmp(step, shown)) { strcpy_s(shown, sizeof shown, step); SesLock(); SesSet("connecting", "%s", step); SesUnlock(); WriteState(); }
+                    int leaving; SesLock(); leaving = S.reqLeave; SesUnlock();
+                    if (leaving) { r = -2; break; }   // the loop's next pass leaves
+                    if (GetTickCount64() - t0 > 45000) { strcpy_s(why, sizeof why, "Timed out joining the game."); r = -1; break; }
+                    Sleep(50);
+                }
+                if (r == 1) {
+                    TunView tv; TunGetView(&tv);
+                    g_conn = s; g_lastRx = GetTickCount64(); g_rxLen = 0;
+                    SendMsg(M_HELLO, g_myHello, (unsigned)strlen(g_myHello));
+                    SesLock();
+                    strcpy_s(S.via, sizeof S.via, tv.kind == TK_TEST ? "test" : "steam");
+                    strcpy_s(S.peerAddr, sizeof S.peerAddr, tv.kind == TK_TEST ? "test link" : "Steam");
+                    SesSet("handshake", "Linked, checking versions...");
+                    SesUnlock();
+                } else if (r == -1) { TunStop(); SesLock(); SesSet("failed", "%s", why); SesUnlock(); }
+            } else {
             char why[300] = "", ip[64] = "";
             SOCKET s = ConnectTo(addr, why, sizeof why, ip, sizeof ip);
             if (s == INVALID_SOCKET) { SesLock(); SesSet("failed", "%s", why); SesUnlock(); }
             else {
                 g_conn = s; g_lastRx = GetTickCount64(); g_rxLen = 0;
                 SendMsg(M_HELLO, g_myHello, (unsigned)strlen(g_myHello));
-                SesLock(); SesSet("handshake", "Connected, checking versions..."); strcpy_s(S.peerAddr, sizeof S.peerAddr, ip); SesUnlock();
+                SesLock(); SesSet("handshake", "Connected, checking versions..."); strcpy_s(S.peerAddr, sizeof S.peerAddr, ip); strcpy_s(S.via, sizeof S.via, "direct"); SesUnlock();
+            }
             }
         }
         if (start) DoStart(spec);
@@ -1207,7 +1282,7 @@ static DWORD WINAPI SessionThread(LPVOID unused)
                         else {
                             g_conn = c; g_lastRx = GetTickCount64(); g_rxLen = 0;
                             SendMsg(M_HELLO, g_myHello, (unsigned)strlen(g_myHello));
-                            SesLock(); inet_ntop(AF_INET, &from.sin_addr, S.peerAddr, sizeof S.peerAddr); SesSet("handshake", "A player is connecting..."); SesUnlock();
+                            SesLock(); inet_ntop(AF_INET, &from.sin_addr, S.peerAddr, sizeof S.peerAddr); strcpy_s(S.via, sizeof S.via, "direct"); SesSet("handshake", "A player is connecting..."); SesUnlock();
                         }
                     }
                 }
@@ -1217,10 +1292,26 @@ static DWORD WINAPI SessionThread(LPVOID unused)
             }
         } else Sleep(100);
 
+        {   // v18: a partner who came through Steam (or the test link)
+            SOCKET ts = TunTakeAccepted();
+            if (ts != INVALID_SOCKET) {
+                if (g_conn != INVALID_SOCKET || SesRole() != R_HOST) { Log("session: second partner (tunnel) refused (one at a time)"); closesocket(ts); }
+                else {
+                    TunView tv; TunGetView(&tv);
+                    g_conn = ts; g_lastRx = GetTickCount64(); g_rxLen = 0;
+                    SendMsg(M_HELLO, g_myHello, (unsigned)strlen(g_myHello));
+                    SesLock();
+                    strcpy_s(S.via, sizeof S.via, tv.kind == TK_TEST ? "test" : "steam");
+                    strcpy_s(S.peerAddr, sizeof S.peerAddr, tv.kind == TK_TEST ? "test link" : "Steam");
+                    SesSet("handshake", "A player is connecting through %s...", tv.kind == TK_TEST ? "the test link" : "Steam");
+                    SesUnlock();
+                }
+            }
+        }
         ULONGLONG now = GetTickCount64();
         if (g_conn != INVALID_SOCKET) {
             if (now - g_lastPing > 2000) { g_lastPing = now; SendMsg(M_PING, &now, sizeof now); }
-            if (now - g_lastRx > 15000) PartnerGone("The other player stopped answering.");
+            if (now - g_lastRx > 30000) PartnerGone("The other player stopped answering.");   // v18: 30 s like the tunnel (internet hiccups)
         }
         int scanning; SesLock(); scanning = S.scanning; LanExpire(); SesUnlock();
         if (scanning && now - g_lastScan > 1500) { g_lastScan = now; LanScanSend(); }
@@ -1258,14 +1349,16 @@ static DWORD WINAPI SessionThread(LPVOID unused)
         if (ingame != S.ingame) {
             S.ingame = ingame; S.dirty = 1;
             if (ingame) { S.relayReady = 0; S.saveWaiting = 0; S.lastEnd = 0; S.nShop = 0; S.pLive[0] = S.pLive[1] = S.pLive[2] = 0; S.myWhere = 0;
-                          S.myStats[0] = 0; S.pStats[0] = 0; }
+                          S.myStats[0] = 0; S.pStats[0] = 0;
+                          S.partnerLoot = 0; }   // v18: the last mission's loot is spent; a late M_LOOT mustn't count twice
             if (S.peer && ingame) SesSet("playing", "In a co-op mission.");
             else if (S.peer && !ingame && strcmp(S.phase, "playing") == 0)
                 SesSet("ready", S.role == R_HOST ? "Back from the mission." : "Waiting for the host to start the next mission.");
         }
         int dirty = S.dirty;
         char pf[96] = ""; int role = S.role;
-        if (S.peer && role != R_NONE) _snprintf_s(pf, sizeof pf, _TRUNCATE, "%s\n%d\n", S.peerName, S.partnerState);
+        // v18: third line = round trip in ms (to 20 ms, so the file isn't rewritten for every ping): shot twins start ahead
+        if (S.peer && role != R_NONE) _snprintf_s(pf, sizeof pf, _TRUNCATE, "%s\n%d\n%d\n", S.peerName, S.partnerState, S.pingMs > 0 ? (S.pingMs + 10) / 20 * 20 : 0);
         int pfChanged = strcmp(pf, S.partnerFile) != 0;
         if (pfChanged) strcpy_s(S.partnerFile, sizeof S.partnerFile, pf);
         SesUnlock();
@@ -1317,7 +1410,13 @@ static void __cdecl CmdInfo(const char *arg)   // menu (tfcoop_info) or mission 
     Log("session: playing \"%s\"", arg);
     SesLock(); strncpy_s(S.info, sizeof S.info, arg, _TRUNCATE); CleanText(S.info); S.reqInfo = 1; S.dirty = 1; SesUnlock();
 }
-static void __cdecl CmdScan(const char *arg) { SesLock(); S.scanning = arg && arg[0] == '1'; S.dirty = 1; SesUnlock(); }
+static void __cdecl CmdScan(const char *arg)
+{
+    int on = arg && arg[0] == '1';
+    SesLock(); S.scanning = on; S.dirty = 1; SesUnlock();
+    TunScanFriends(on);   // v18: Steam friends hosting
+}
+static void __cdecl CmdInvite(void) { TunOpenInvite(); }
 static void __cdecl CmdSet(const char *arg)   // key=value, checked
 {
     char k[32] = "", v[32] = "";
@@ -1333,6 +1432,10 @@ static void __cdecl CmdSet(const char *arg)   // key=value, checked
     else if (!strcmp(k, "partnerMarker") && MarkerOk(v)) strcpy_s(S.marker, sizeof S.marker, v);
     else if (!strcmp(k, "skin") && SkinOk(v)) strcpy_s(S.skin, sizeof S.skin, v);
     else if (!strcmp(k, "colour") && SkinOk(v) && strlen(v) < sizeof S.colour) strcpy_s(S.colour, sizeof S.colour, v);
+    else if (!strcmp(k, "upnp") && (!strcmp(v, "on") || !strcmp(v, "off"))) {
+        strcpy_s(S.upnp, sizeof S.upnp, v);
+        if (S.role == R_HOST) UpnpRun(v[1] == 'n');   // hosting now: open / close straight away
+    }
     else ok = 0;
     if (ok) { SettingsSave(); S.reqSettings = 1; S.dirty = 1; }
     SesUnlock();
@@ -1343,13 +1446,19 @@ static BOOL CALLBACK FindOwnWindow(HWND h, LPARAM lp)
     if (pid == GetCurrentProcessId() && IsWindowVisible(h) && !GetWindow(h, GW_OWNER)) { *(HWND *)lp = h; return FALSE; }
     return TRUE;
 }
-static void __cdecl CmdCopy(void)   // host: "<first address>:<port>" to the clipboard
+static void __cdecl CmdCopy(const char *arg)   // host: "<first address>:<port>" (or "code": the join code) to the clipboard
 {
     char t[96], a[64];
+    if (arg && strcmp(arg, "code") == 0) {
+        TunView tv; TunGetView(&tv);
+        if (tv.lobbyState != 2 || !tv.code[0]) return;
+        strcpy_s(t, sizeof t, tv.code);
+    } else {
     SesLock(); strncpy_s(a, sizeof a, S.addrs, _TRUNCATE); SesUnlock();
     char *comma = strchr(a, ','); if (comma) *comma = 0;
     if (!a[0]) return;
     _snprintf_s(t, sizeof t, _TRUNCATE, "%s:%d", a, TFC_PORT);
+    }
     HWND w = NULL; EnumWindows(FindOwnWindow, (LPARAM)&w);
     if (!OpenClipboard(w)) { Log("copy: clipboard busy"); return; }
     EmptyClipboard();

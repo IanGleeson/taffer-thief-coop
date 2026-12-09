@@ -30,7 +30,7 @@ function WaitLog([int]$id, [long]$mark, [string]$re, [double]$secs, [string]$wha
 # lost while the window came to the front and the host ended up in the save list). A highlighted button has
 # ~150 more bright-green pixels (Save Game 417 highlighted, Continue 266 not). Throws when it can't get there.
 function DebriefContinue([int]$id) {
-  for ($k = 0; $k -lt 6; $k++) {
+  for ($k = 0; $k -lt 16; $k++) {   # v18: up to ~5 s (a lagged client's debrief comes later)
     $old = $env:TG_PID; $env:TG_PID = "$id"
     try { $n = tgBox 795 590 1075 630 'green' } finally { $env:TG_PID = $old }
     if ($n -gt 340) { KeyP $id enter; "  (debrief $id`: Continue highlighted ($n), Enter)"; return }
@@ -91,6 +91,14 @@ if ($probe) {
 foreach ($opt in $args) { if ("$opt" -match '^test=(\w+)$') { [System.IO.File]::WriteAllText("$G\res\sq_scripts\zz_coop_testcfg.nut", "::TFC_TEST <- `"$($Matches[1])`";`r`n"); "test: $($Matches[1])" } }
 if ($args -contains 'slow') { [System.IO.File]::WriteAllText("$SG\tfcoop_slowsend.txt", "test") } else { Remove-Item "$SG\tfcoop_slowsend.txt" -ErrorAction SilentlyContinue }   # slow: visible save transfer
 if ($nopause) { [System.IO.File]::WriteAllText("$SG\tfcoop_nopause.txt", "test") } else { Remove-Item "$SG\tfcoop_nopause.txt" -ErrorAction SilentlyContinue }
+# v18 link: the internet tunnel between the copies over the local test link (port 5075) instead of Steam;
+# the client types the host's code. sim=<lag>,<jitter>,<loss%>: simulated network on both sending sides.
+if ($args -contains 'link') { [System.IO.File]::WriteAllText("$SG\tfcoop_testlink.txt", "test"); "link: test link" } else { Remove-Item "$SG\tfcoop_testlink.txt" -ErrorAction SilentlyContinue }
+Remove-Item "$SG\tfcoop_netsim.txt" -ErrorAction SilentlyContinue
+# v18 seqwrap: both copies jump their reliable sequence numbers near the 16-bit wrap every 15 s; noackfix: without
+# the ack wrap fix (to see the failure)
+foreach ($f in 'seqwrap','noackfix') { if ($args -contains $f) { [System.IO.File]::WriteAllText("$SG\tfcoop_$f.txt", "test"); "${f}: on" } else { Remove-Item "$SG\tfcoop_$f.txt" -ErrorAction SilentlyContinue } }
+foreach ($opt in $args) { if ("$opt" -match '^sim=(\d+),(\d+),(\d+)$') { [System.IO.File]::WriteAllText("$SG\tfcoop_netsim.txt", "lag=$($Matches[1]) jitter=$($Matches[2]) loss=$($Matches[3])"); "sim: $($Matches[1]) ms lag, $($Matches[2]) ms jitter, $($Matches[3])% loss" } }
 # aighost: the proxy registers every AI with the ghost system after the synch (v5)
 if ($args -contains 'aighost') { [System.IO.File]::WriteAllText("$SG\tfcoop_aighost.txt", "test") } else { Remove-Item "$SG\tfcoop_aighost.txt" -ErrorAction SilentlyContinue }
 try {
@@ -103,6 +111,11 @@ try {
     OpenCoop $A; $mark = tgLogSize "tfcoop_$A.log"; KeyP $A enter
     WaitLog $A $mark 'session: listening' 5 'host listening'; Start-Sleep -Milliseconds 300
     Shot $A 'host_page'
+    if ($args -contains 'invite') {   # v18: Invite Friend (first button) opens the Steam overlay's invite list
+      WaitLog $A 0 'Steam lobby .* ready' 15 'Steam lobby'; Start-Sleep -Milliseconds 600
+      $mk = tgLogSize "tfcoop_$A.log"; KeyP $A enter; WaitLog $A $mk 'invite dialog' 5 'invite dialog'
+      Start-Sleep -Seconds 2; Shot $A 'host_invite'   # left open (Esc could reach the page and leave)
+    }
   } else {
     & powershell -NoProfile -File $M console $A; & powershell -NoProfile -File $M cmd $A "net_host"; & powershell -NoProfile -File $M console $A
   }
@@ -116,13 +129,18 @@ try {
   if ($B -eq $A) { throw "the second copy didn't start" }
   TgP $B waitmenu 30
   if ($menu) {
-    $addr = '127.0.0.1'; foreach ($opt in $args) { if ("$opt" -match '^addr=(.+)$') { $addr = $Matches[1] } }   # addr=: type another address
+    $addr = '127.0.0.1'; if ($args -contains 'link') { $addr = 'TEST-123' }   # v18: the test link's join code
+    if ($args -contains 'steamcode') {   # v18: the host's real Steam join code (same account: expect "your own game")
+      WaitLog $A 0 'Steam lobby .* ready, code' 15 'Steam lobby'
+      $m = [regex]::Match((CoopLog $A), 'ready, code (\S+)'); if ($m.Success) { $addr = $m.Groups[1].Value }
+    }
+    foreach ($opt in $args) { if ("$opt" -match '^addr=(.+)$') { $addr = $Matches[1] } }   # addr=: type another address
     "--- client: Co-op > Join > $addr > Connect"
     OpenCoop $B; KeyP $B down 1; KeyP $B enter; Start-Sleep -Milliseconds 500
     Shot $B 'client_form'
     TgP $B type $addr | Out-Null
     $markB = tgLogSize "tfcoop_$B.log"; $markA = tgLogSize "tfcoop_$A.log"
-    KeyP $B tab 1; KeyP $B enter            # Tab to Connect, Enter
+    KeyP $B enter                          # v18: Enter in the field connects (Tab landed on a LAN row)
     WaitLog $B $markB 'session: ready - Connected' 15 'client connected'
     WaitLog $A $markA 'session: ready - .* joined' 5 'host saw the join'
     Start-Sleep -Milliseconds 500           # the pages redraw their text
@@ -523,6 +541,7 @@ try {
   # next: after a completed mission (test=win), both press Continue on the debrief and play the next mission
   if ($args -contains 'next') {
     "--- next mission: Continue on both debriefs"
+    WaitLog $B 0 "the host's mission ended" 60 'host ended the mission'; Start-Sleep -Seconds 2   # v18: under lag the win comes later
     foreach ($id in @($B, $A)) { DebriefContinue $id; Start-Sleep -Milliseconds 800 }
     Shot $B 'next_client0'; Shot $A 'next_host0'
     "--- client: its own briefing, Play (waits for the host)"; TgP $B toobj; KeyP $B right 3; KeyP $B enter
@@ -546,7 +565,7 @@ try {
   Remove-Item "$G\steam_appid.txt", "$G\dxgi.dll", "$SG\tfcoop_nopause.txt", "$SG\tfcoop_aighost.txt" -Force -ErrorAction SilentlyContinue
   Remove-Item "$G\res", "$G\local" -Recurse -Force -ErrorAction SilentlyContinue
   Remove-Item "$SG\saves\game0020.sav", "$SG\saves\game0021.sav" -Force -ErrorAction SilentlyContinue   # hidden co-op slots (client's copy, host's relay)
-  Remove-Item "$SG\tfcoop_slowsend.txt", "$SG\tfcoop_kit.txt" -Force -ErrorAction SilentlyContinue
+  Remove-Item "$SG\tfcoop_slowsend.txt", "$SG\tfcoop_kit.txt", "$SG\tfcoop_testlink.txt", "$SG\tfcoop_netsim.txt", "$SG\tfcoop_seqwrap.txt", "$SG\tfcoop_noackfix.txt" -Force -ErrorAction SilentlyContinue
   if (Test-Path $GEAR) { "gear file at the end:"; Get-Content $GEAR | Select-Object -First 4 }
   if ($hadGear) { Copy-Item $GEARB $GEAR -Force } else { Remove-Item $GEAR -Force -ErrorAction SilentlyContinue }
   if ($hadCfg) { Copy-Item $CFGB $CFG -Force } else { Remove-Item $CFG -Force -ErrorAction SilentlyContinue }

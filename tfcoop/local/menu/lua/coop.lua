@@ -176,7 +176,7 @@ function coop.connect()
     end
     local host = split_addr(addr)
     if host == nil then
-        tfcoop.notice = "Type the host's address first (for example 192.168.1.20), or pick a host below."
+        tfcoop.notice = "Type the code from the host's Co-op page (or their address) first, or pick a host below."
         coop.refresh()
         return
     end
@@ -187,6 +187,14 @@ function coop.connect()
     coop.refresh()
 end
 
+-- v18: Enter in the code/address field connects
+function coop.addr_keydown(ev)
+    local key = ev.parameters["key_identifier"]
+    if key == rmlui.key_identifier["RETURN"] or key == rmlui.key_identifier["NUMPADENTER"] then
+        coop.connect()
+    end
+end
+
 function coop.copy()
     kex.execute("tfcoop_copy")
     local st = tfcoop.state
@@ -194,6 +202,49 @@ function coop.copy()
         local first = string.match(st.addrs or "", "^[^,]+") or ""
         toast("Copied " .. first .. ":" .. tostring(st.port) .. " to the clipboard.")
     end
+end
+
+-- v18: the Steam join code
+function coop.copy_code()
+    kex.execute("tfcoop_copy code")
+    local st = tfcoop.state
+    if st ~= nil and st.code ~= nil and st.code ~= "" then
+        toast("Copied the code " .. st.code .. " to the clipboard.")
+    end
+end
+
+-- v18: the Steam overlay's friends list, to invite one of them
+function coop.invite()
+    kex.execute("tfcoop_invite")
+end
+
+-- v18: a Steam invite or "Join Game" (st.invite = "steam:<lobby>"): join it, unless we already play with someone
+function coop.take_invite(st, target)
+    if st.peer then
+        tfcoop.notice = "You were invited to another co-op game. Leave this one first to join it."
+        coop.refresh()
+        return
+    end
+    if st.role ~= 0 then
+        kex.execute("tfcoop_leave")
+        kex.execute("net_leave")
+    end
+    coop.mode = "join"
+    tfcoop.notice = nil
+    coop.joined_net = false
+    coop.join_addr = target
+    local input = coop.doc:GetElementById("coop_addr")
+    if input ~= nil then
+        input:SetAttribute("value", "")
+    end
+    kex.execute("tfcoop_log page joins the Steam invite " .. target)
+    kex.execute("tfcoop_join " .. target)
+end
+
+-- a join code ("K7M2-QX9") or a Steam lobby, not an address
+local function is_code(addr)
+    addr = addr or ""
+    return string.sub(addr, 1, 6) == "steam:" or (string.find(addr, "-", 1, true) ~= nil and string.find(addr, "[%.:]") == nil)
 end
 
 function coop.load_game()
@@ -223,6 +274,7 @@ local CHOICES = {
     watchView = { { "thirdPerson", "from behind them" }, { "firstPerson", "through their eyes" } },
     gold = { { "own", "what they stole themselves" }, { "shared", "everything both players stole" }, { "split", "half of what both players stole" } },
     shop = { { "separate", "each player has their own" }, { "shared", "shared: what one buys is gone for the other" } },
+    upnp = { { "on", "yes, while hosting (UPnP)" }, { "off", "no" } },
     partnerMarker = { { "both", "name over them, arrow when off screen" }, { "tag", "their name over them" }, { "arrow", "an arrow when off screen" }, { "none", "nothing" } },
     -- skins (written by make_skins.py)
     skin = { { "garrett", "Garrett" }, { "thief", "Hooded thief" }, { "guard", "City watch" }, { "bafford", "Bafford's guard" }, { "mage", "Mage tower guard" }, { "hammer", "Hammerite" } },
@@ -340,6 +392,13 @@ function coop.on_load(doc)
 
     -- coming back after a mission: keep showing the session we're in
     local st = tfcoop.read_state()
+    -- v18: the main menu opened the page for a Steam invite
+    if tfcoop.invite_pending ~= nil and st ~= nil then
+        local target = tfcoop.invite_pending
+        tfcoop.invite_pending = nil
+        coop.take_invite(st, target)
+        st = tfcoop.read_state()
+    end
     if st ~= nil and st.role == 1 then
         coop.mode = "host"
     elseif st ~= nil and st.role == 2 then
@@ -455,6 +514,28 @@ local function ping_html(st)
         return '<span class="fair">' .. ms .. ' ms</span><img src="/gfx/medium_latency.png" />'
     end
     return '<span class="poor">' .. ms .. ' ms</span><img src="/gfx/high_latency.png" />'
+end
+
+-- v18: how the two copies are linked
+local function link_text(st)
+    local t = ""
+    if st.via == "steam" then
+        if st.relayed == 1 then
+            t = "Linked through Steam's relay servers."
+        elseif st.relayed == 0 then
+            t = "Linked through Steam, directly."
+        else
+            t = "Linked through Steam."
+        end
+    elseif st.via == "test" then
+        t = "Test link."
+    elseif st.via == "direct" then
+        t = "Direct connection."
+    end
+    if st.simlag ~= nil and (st.simlag > 0 or (st.simloss or 0) > 0) then
+        t = t .. " Simulating " .. tostring(st.simlag) .. " ms lag and " .. tostring(st.simloss) .. "% loss."
+    end
+    return esc(t)
 end
 
 -- Both players: icon, name, role, what they are doing, latency.
@@ -636,6 +717,13 @@ function coop.refresh()
     run_command(st)
     coop.form_open = false
 
+    -- v18: a Steam invite accepted (or "Join Game") while the page is open
+    if st.inviteseq ~= nil and st.inviteseq > (tfcoop.invite_seen or 0) and st.invite ~= nil and st.invite ~= "" then
+        tfcoop.invite_seen = st.inviteseq
+        coop.take_invite(st, st.invite)
+        return
+    end
+
     -- LAN search runs while the join form is open
     local want_scan = coop.mode == "join" and st.role ~= 2 or (coop.mode == "join" and (st.phase == "failed" or st.phase == "mismatch" or st.phase == "left"))
     if want_scan ~= coop.scanning then
@@ -651,7 +739,7 @@ function coop.refresh()
     if coop.mode == "choose" then
         set_html(doc, "coop_status", "Play a mission together with a second player.")
         set_html(doc, "coop_players", "")
-        set_html(doc, "coop_info", "One player hosts and picks the save or mission. The other joins with the host's address. Both need the same game version and the same mods." .. notice_html())
+        set_html(doc, "coop_info", "One player hosts and picks the save or mission. The other joins with a Steam invite, the code on the host's page, or the host's address. Both need the same game version and the same mods." .. notice_html())
         set_html(doc, "coop_lists", "")
         set_html(doc, "coop_extra", "")
         show(doc, "coop_join", false)
@@ -670,10 +758,35 @@ function coop.refresh()
         if addrs == nil or addrs == "" then
             addrs = "(unknown)"
         end
-        local info = "Your address: <coop_addr_text>" .. esc(addrs) .. "</coop_addr_text> (port " .. tostring(st.port) .. ")"
-            .. '<coop_link onclick="coop.copy()">Copy</coop_link><br/>'
+        local info = ""
+        local have_code = st.steam and st.code ~= nil and st.code ~= ""
+        if not st.peer then
+            -- v18: the router forward (UPnP) for address joins from outside
+            local fwd = ""
+            if st.upnpstate == 2 and st.extip ~= nil and st.extip ~= "" then
+                fwd = "Your router forwards port " .. tostring(st.port) .. " to this PC, so from elsewhere they can use " .. esc(st.extip) .. "."
+            elseif st.upnpstate == 1 then
+                fwd = "Asking your router to forward port " .. tostring(st.port) .. "..."
+            end
+            if have_code then
+                info = "Invite a Steam friend with Invite Friend, or give the other player this code: <coop_addr_text>"
+                    .. esc(st.code) .. '</coop_addr_text><coop_link onclick="coop.copy_code()">Copy</coop_link><br/>'
+                    .. "On the same network they can also use your address, " .. esc(addrs) .. ". " .. fwd .. "<br/>"
+            elseif st.steam and st.lobby == 1 then
+                info = "Setting up the game on Steam...<br/>"
+            else
+                info = "Your address: <coop_addr_text>" .. esc(addrs) .. "</coop_addr_text> (port " .. tostring(st.port) .. ")"
+                    .. '<coop_link onclick="coop.copy()">Copy</coop_link><br/>'
+                if fwd ~= "" then
+                    info = info .. "Steam isn't available here, so the other player needs an address. " .. fwd .. "<br/>"
+                else
+                    info = info .. "Steam isn't available here, so the other player needs this address. Over the internet that means port "
+                        .. tostring(st.port) .. " forwarded in your router (see the README).<br/>"
+                end
+            end
+        end
         if st.peer then
-            info = info .. '<coop_ok>Same game version and the same ' .. tostring(st.modcount) .. ' mods.</coop_ok><br/>'
+            info = info .. '<coop_ok>Same game version and the same ' .. tostring(st.modcount) .. ' mods.</coop_ok> ' .. link_text(st) .. '<br/>'
             if st.phase == "ready" and st.players >= 2 then
                 info = info .. "Choose a save with Load Game, or start a mission with New Game. " .. esc(st.peername) .. "'s game loads the same one."
             elseif st.players < 2 then
@@ -695,6 +808,12 @@ function coop.refresh()
             set_buttons(doc, {
                 { "Load Game", "coop.load_game()" },
                 { "New Game", "coop.new_game()" },
+                { "Settings", "coop.settings()" },
+                { "Leave", "coop.ask_leave()" },
+            })
+        elseif not st.peer and have_code then
+            set_buttons(doc, {
+                { "Invite Friend", "coop.invite()" },
                 { "Settings", "coop.settings()" },
                 { "Leave", "coop.ask_leave()" },
             })
@@ -720,9 +839,13 @@ function coop.refresh()
         -- handshake passed: join the game's own session too
         if st.role == 2 and st.peer and not coop.joined_net then
             coop.joined_net = true
-            local host, port = split_addr(coop.join_addr or st.last or "")
-            if host ~= nil then
-                kex.execute("net_client " .. host .. ":" .. tostring(port or st.port))
+            if st.tport ~= nil and st.tport > 0 then   -- v18: linked through Steam: the game talks to the local bridge
+                kex.execute("net_client 127.0.0.1:" .. tostring(st.tport))
+            else
+                local host, port = split_addr(coop.join_addr or st.last or "")
+                if host ~= nil then
+                    kex.execute("net_client " .. host .. ":" .. tostring(port or st.port))
+                end
             end
         end
 
@@ -735,10 +858,10 @@ function coop.refresh()
 
         local info = ""
         if connected then
-            info = '<coop_ok>Same game version and the same ' .. tostring(st.modcount) .. ' mods.</coop_ok><br/>'
+            info = '<coop_ok>Same game version and the same ' .. tostring(st.modcount) .. ' mods.</coop_ok> ' .. link_text(st) .. '<br/>'
                 .. "Stay on this page: the host's choice loads by itself."
         elseif st.role ~= 2 then
-            info = "Type the host's address, or pick a host below, then Connect."
+            info = "Type the code from the host's Co-op page, or their address, then Connect. A Steam friend's invite joins by itself."
         end
         set_html(doc, "coop_info", info .. notice_html())
         now_playing(doc, st)
@@ -746,6 +869,13 @@ function coop.refresh()
         -- recent hosts and hosts on this network (only while not connected)
         local lists = ""
         if not connected and not busy then
+            if st.friends ~= nil and #st.friends > 0 then   -- v18
+                lists = lists .. '<coop_heading>Steam friends hosting</coop_heading>'
+                for _, f in ipairs(st.friends) do
+                    lists = lists .. '<coop_row onclick="coop.join_to(\'' .. esc(f.a) .. '\')">' .. esc(f.n)
+                        .. '<coop_rowval>Steam</coop_rowval></coop_row>'
+                end
+            end
             if st.lan ~= nil and #st.lan > 0 then
                 lists = lists .. '<coop_heading>On this network</coop_heading>'
                 for _, h in ipairs(st.lan) do
@@ -775,10 +905,12 @@ function coop.refresh()
         local extra = ""
         if st.role == 2 and st.phase == "mismatch" and st.peermods ~= "" then
             extra = mod_table_html(st)
+        elseif st.role == 2 and st.phase == "failed" and is_code(coop.join_addr) then
+            extra = "<coop_help>Is the host on the Co-op page, with Host clicked? The code changes every time they click Host, so check it with them.</coop_help>"
         elseif st.role == 2 and st.phase == "failed" then
-            extra = "<coop_help>Is the host on the Co-op page, with Host clicked? A host on another network needs port "
-                .. tostring(st.port) .. " (TCP and UDP) forwarded to their PC in the router, or both of you on a virtual "
-                .. "network such as Tailscale or ZeroTier. The README has the details.</coop_help>"
+            extra = "<coop_help>Is the host on the Co-op page, with Host clicked? Over the internet, ask the host for the code on their page "
+                .. "instead (it goes through Steam). An address only works there with port " .. tostring(st.port)
+                .. " (TCP and UDP) forwarded to the host's PC in the router. The README has the details.</coop_help>"
         elseif connected and st.hostsettings ~= nil and st.hostsettings ~= "" then
             local d, delay, at, gold, shop = string.match(st.hostsettings, "^([^|]*)|([^|]*)|([^|]*)|?([^|]*)|?([^|]*)$")
             if d ~= nil then
@@ -818,6 +950,7 @@ function coop.refresh_settings(doc, st)
         end
         row("gold", "Each player's shop money", st.gold)
         row("shop", "The shop's stock", st.shop)
+        row("upnp", "Ask the router to forward port " .. tostring(st.port), st.upnp or "on")
     end
     row("watchView", "While dead, watch the other player", st.watchView)
     row("partnerMarker", "Show where the other player is", st.partnerMarker or "both")

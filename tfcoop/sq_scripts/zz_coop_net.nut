@@ -20,8 +20,9 @@
 function TfcNetLog(s)
 {
     print("[COOP] " + s);
-    // the client's own darkscript.log is lost (both copies share it): send its lines to the host
-    if (::TfcNet.player && Networking.IsMultiplayer() && Networking.MyPlayerNum() != 1)
+    // the client's own darkscript.log is lost (both copies share it): send its lines to the host - in test runs
+    // only (v18: hundreds of lines at mission start would crowd the internet link in real play)
+    if (::TfcNet.player && ("TFC_TEST" in getroottable()) && Networking.IsMultiplayer() && Networking.MyPlayerNum() != 1)
         try { Networking.Broadcast(::TfcNet.player, "TfcLog", false, "client: " + s); } catch (e) {}
 }
 
@@ -152,6 +153,7 @@ function TfcMarkWorld()
     TfcNetLog("net: test item before marking: " + TfcDescribe(TfcTestItem()));
     for (local i = 1; i < 12000; i++) {
         if (i == ::TfcNet.player || !Object.Exists(i)) continue;
+        if (Object.InheritsFrom(i, "Door") && !Object.HasMetaProperty(i, "TFC_FrobClaim")) { Object.AddMetaProperty(i, "TFC_FrobClaim"); continue; }   // v18: frob claims
         if (Object.InheritsFrom(i, "Creature") || Object.InheritsFrom(i, "Avatar") || Object.InheritsFrom(i, "Door")) continue;
         local wa = 0;
         try { wa = Property.Get(i, "FrobInfo", "World Action"); wa = (wa == null) ? 0 : wa.tointeger(); } catch (e) { wa = 0; }
@@ -159,6 +161,7 @@ function TfcMarkWorld()
         if ((wa & 1) == 0 && (wa & 6) == 6 && !Link.AnyExist("Contains", 0, i) && !Object.HasMetaProperty(i, "TFC_NetHostedLocalFrob")) {
             // scripted consumable (Script|Delete, e.g. crystals): hosted, frob runs on the frobber's machine
             Object.AddMetaProperty(i, "TFC_NetHostedLocalFrob");
+            Object.AddMetaProperty(i, "TFC_FrobClaim");   // v18
             ::TfcNet.watch[i] <- "";
             TfcNetLog("net: marking scripted pickup " + i + " " + Object.GetName(Object.Archetype(i)) + " (hosted, local frob)");
             n++;
@@ -168,6 +171,7 @@ function TfcMarkWorld()
             // footlocker: the frob runs on the opener's machine, so the contents go into that player's own
             // inventory (inventory changes then sync); a host-run frob gave them to the avatar instead (test d5)
             Object.AddMetaProperty(i, "TFC_NetHostedLocalFrob");
+            Object.AddMetaProperty(i, "TFC_FrobClaim");   // v18
             ::TfcNet.watch[i] <- "";
             ::TfcNet.lids[i] <- TfcLidState(i);
             TfcNetLog("net: marking container " + i + " " + Object.GetName(Object.Archetype(i)) + " (hosted, local frob)");
@@ -188,7 +192,8 @@ function TfcMarkWorld()
                 ::TfcNet.watch[i] <- ""; watched++;
                 local sc = "";
                 try { for (local k = 0; k < 4; k++) { local v = Property.Get(i, "Scripts", "Script " + k); if (v != null && v != "") sc += " " + v; } } catch (e) {}
-                TfcNetLog("net: watch " + i + " " + Object.GetName(Object.Archetype(i)) + " name '" + Object.GetName(i) + "' worldAction " + wa + " scripts" + sc + " at " + Object.Position(i));
+                TfcNetLog("net: watch " + i + " " + Object.GetName(Object.Archetype(i)) + " name '" + Object.GetName(i) + "' worldAction " + wa + " scripts" + sc + " at " + Object.Position(i)
+                           + " door " + Object.InheritsFrom(i, "Door") + " claim " + Object.HasMetaProperty(i, "TFC_FrobClaim") + " localfrob " + Object.HasMetaProperty(i, "TFC_NetHostedLocalFrob"));
             }
             continue;
         }   // world action Move = can be picked up
@@ -281,6 +286,15 @@ function TfcSpawnShot(d, av = 0)
     local pos = vector(p[1].tofloat(), p[2].tofloat(), p[3].tofloat());
     local fac = vector(p[4].tofloat(), p[5].tofloat(), p[6].tofloat());
     local vel = vector(p[7].tofloat(), p[8].tofloat(), p[9].tofloat());
+    // v18: the message took about half the round trip to get here: start the twin that much further along its
+    // flight (straight line; not through a wall), so it hits where the shooter's shot hits
+    local lead = 0.0, ping = TfcPingMs();
+    if (ping > 20 && vel.Length() > 5.0) {
+        local dt = ping / 2000.0;
+        if (dt > 0.3) dt = 0.3;
+        local to = pos + vel * dt, hit = vector(), obj = object();
+        if (Engine.ObjRaycast(pos, to, hit, obj, 0, 0, av, 0) == 0) { pos = to; lead = dt; }
+    }
     local o = Object.BeginCreate(arch);
     if (!o) { TfcNetLog("shot: could not create " + arch); return; }
     ::TfcNet.remote[o] <- true;   // our own shot watcher must not send it back
@@ -293,7 +307,8 @@ function TfcSpawnShot(d, av = 0)
     try { Debug.Command("tfcoop_shot", o + ""); } catch (e) {}
     local ok = true;
     try { Physics.SetVelocity(o, vel); } catch (e) { ok = false; }
-    TfcNetLog("shot: remote " + Object.GetName(arch) + " fired as obj " + o + (ok ? "" : " (no velocity: no physics model?)"));
+    TfcNetLog("shot: remote " + Object.GetName(arch) + " fired as obj " + o + (ok ? "" : " (no velocity: no physics model?)")
+              + ((lead > 0) ? format(", started %.0f ms along its flight", lead * 1000) : ""));
 }
 
 // v16: the partner's knockouts are replayed here by the proxy with a stand-in as their source: a marker kept at
@@ -354,13 +369,22 @@ function TfcTrackTick(plr)
         local v = vector();
         try { Physics.GetVelocity(o, v); } catch (e) {}
         local p = Object.Position(o), f = Object.Facing(o), still = v.Length() <= 0.3;
-        if ((still && s.still) || s.n >= 120) {
-            Networking.Broadcast(plr, "TfcShotRest", false, format("%d %.3f %.3f %.3f %.2f %.2f %.2f", o, p.x, p.y, p.z, f.x, f.y, f.z));
-            done.append(o);
+        // v18: every report carries its sequence number (the other copy ignores older ones: unreliable messages can
+        // arrive out of order), and the rest report goes 3 times, 0.3 s apart (it is the one that counts)
+        if ("rest" in s) {
+            s.rest++;
+            if (s.rest == 3 || s.rest == 6) Networking.Broadcast(plr, "TfcShotRest", false, s.restMsg);
+            if (s.rest >= 6) done.append(o);
             continue;
         }
-        if (!still) Networking.Broadcast(plr, "TfcShotRest", false, format("%d %.3f %.3f %.3f %.2f %.2f %.2f %.3f %.3f %.3f",
-                                                                          o, p.x, p.y, p.z, f.x, f.y, f.z, v.x, v.y, v.z));
+        if ((still && s.still) || s.n >= 120) {
+            s.restMsg <- format("%d %.3f %.3f %.3f %.2f %.2f %.2f %d", o, p.x, p.y, p.z, f.x, f.y, f.z, s.n);
+            Networking.Broadcast(plr, "TfcShotRest", false, s.restMsg);
+            s.rest <- 0;
+            continue;
+        }
+        if (!still) Networking.Broadcast(plr, "TfcShotRest", false, format("%d %.3f %.3f %.3f %.2f %.2f %.2f %.3f %.3f %.3f %d",
+                                                                          o, p.x, p.y, p.z, f.x, f.y, f.z, v.x, v.y, v.z, s.n));
         s.still = still; s.n++;
     }
     foreach (o in done) delete T[o];
@@ -380,13 +404,59 @@ function TfcShotRest(d)
     if (!Object.Exists(o) || Object.Archetype(o) != ::TfcNet.twins[id][1] || Link.AnyExist("Contains", 0, o)) { delete ::TfcNet.twins[id]; return; }
     local pos = vector(p[1].tofloat(), p[2].tofloat(), p[3].tofloat()), fac = vector(p[4].tofloat(), p[5].tofloat(), p[6].tofloat());
     local off = (Object.Position(o) - pos).Length(), flying = p.len() >= 10;
-    if (!flying && Object.InheritsFrom(o, "RopeArrow")) return;   // its rope already hangs where it stuck: leave it
+    // v18: reports can arrive late or twice: keep the newest; once at rest, no more flight
+    local n = (p.len() == 8 || p.len() == 11) ? p[p.len() - 1].tointeger() : -1;
+    if (!("shotSeq" in ::TfcNet)) ::TfcNet.shotSeq <- {};
+    if (id in ::TfcNet.shotSeq) {
+        local q = ::TfcNet.shotSeq[id];
+        if (q.rested && flying) return;
+        if (n >= 0 && n < q.n) return;
+        if (q.rested && !flying && n == q.n) return;   // a repeat of the rest report already applied
+    }
+    ::TfcNet.shotSeq[id] <- { n = n, rested = !flying };
+    // its rope already hangs where it stuck: leave it (v18: also a vine arrow whose vine hangs - tp_vinearrows.nut)
+    if (!flying && (Object.InheritsFrom(o, "RopeArrow") || (("TPVine" in getroottable()) && ::TPVine.Hung(o)))) return;
     Object.Teleport(o, pos, fac);
     try { Physics.SetVelocity(o, flying ? vector(p[7].tofloat(), p[8].tofloat(), p[9].tofloat()) : vector()); } catch (e) {}
     if (!("trackOff" in ::TfcNet)) ::TfcNet.trackOff <- {};
     if (flying) { if (!(id in ::TfcNet.trackOff) || off > ::TfcNet.trackOff[id]) ::TfcNet.trackOff[id] <- off; }
     else TfcNetLog(format("shot: %s %d rests where the other player's did (%.1f %.1f %.1f); it was %.2f ft off, at most %.2f ft in flight",
                           Object.GetName(Object.Archetype(o)), o, pos.x, pos.y, pos.z, off, (id in ::TfcNet.trackOff) ? ::TfcNet.trackOff[id] : 0.0));
+}
+
+// ---- v18: frob claims ---------------------------------------------------------------------------------
+// A crystal or footlocker runs its frob on the frobber's own machine, and a door both players click at once
+// toggles twice. When our player starts using one (button down), the other copy is told and locks its copy for a
+// moment (FrobInfo World Action 0 on that machine only). If both start before hearing of each other, the host's
+// use stands: the client locks its own before the button comes up. Messages go through the player objects.
+::TfcClaims <- { pressed = {}, locked = {} };
+
+function TfcClaimLock(o, secs)
+{
+    if (!Object.Exists(o) || (o in ::TfcClaims.locked)) return;
+    local wa = 0;
+    try { wa = Property.Get(o, "FrobInfo", "World Action"); wa = (wa == null) ? 0 : wa.tointeger(); } catch (e) { return; }
+    if (wa == 0) return;
+    try { Property.SetLocal(o, "FrobInfo", "World Action", 0); } catch (e) { TfcNetLog("claim: can't lock " + o + ": " + e); return; }
+    ::TfcClaims.locked[o] <- wa;
+    SetOneShotTimer(::TfcNet.player, "TfcUnclaim", secs, o + "");
+}
+
+function TfcClaimUnlock(o)
+{
+    if (!(o in ::TfcClaims.locked)) return;
+    local wa = ::TfcClaims.locked[o];
+    delete ::TfcClaims.locked[o];
+    if (Object.Exists(o)) try { Property.SetLocal(o, "FrobInfo", "World Action", wa); } catch (e) {}
+}
+
+function TfcClaimFromPartner(o)   // the partner started using o
+{
+    if (!Object.Exists(o)) return;
+    local door = Object.InheritsFrom(o, "Door"), mine = o in ::TfcClaims.pressed;
+    if (mine && Networking.MyPlayerNum() == 1) { TfcNetLog("claim: " + o + " - both at once, the host's use stands"); return; }
+    TfcClaimLock(o, door ? 1.0 : 3.0);
+    TfcNetLog("claim: the partner uses " + o + " " + Object.GetName(Object.Archetype(o)) + (mine ? " - both at once, the host's use stands" : "") + ", locked here");
 }
 
 // ---- player death in co-op ------------------------------------------------------------------------
@@ -414,7 +484,11 @@ function TfcHudSetMarker(v, from)
 
 ::TfcDeath <- { mode = "respawn", delay = 10.0, at = "partner", dead = false, partnerDead = false, ending = false,
                 start = null, startH = 0.0, deathSpot = null, trail = [], cam = 0, camLink = 0, fromHost = false,
-                view = "thirdPerson", dist = 4.0, height = 2.5, lookReq = false, hidAv = 0 };
+                view = "thirdPerson", dist = 4.0, height = 2.5, lookReq = false, hidAv = 0,
+                // v18: life = our deaths + respawns (odd = dead); pLife = the partner's, from their messages and their
+                // avatar heartbeat (TfcAvState, every second). A lost or late TfcDead / TfcAlive is put right by the next
+                // heartbeat, and anything older than what we know is ignored. ended: EndMission already called.
+                life = 0, pLife = 0, ended = false };
 
 function TfcDeathApply(st, from)
 {
@@ -536,6 +610,8 @@ function TfcStopWatching(plr = 0)
 
 function TfcEndMissionNow(why)
 {
+    if (::TfcDeath.ended) return;   // v18: both machines may decide it (both dead at once)
+    ::TfcDeath.ended = true;
     TfcStopWatching(::TfcNet.player);
     Debug.Command("tfcoop_hold_death", "-1");
     TfcNetLog("death: " + why);
@@ -556,7 +632,8 @@ function TfcRespawn(plr)
     Object.Teleport(plr, spot + vector(0, 0, 0.5), vector(0, 0, (how == "start") ? D.startH : Object.Facing(plr).z));
     Debug.Command("tfcoop_hold_death", "0");
     D.dead = false;
-    Networking.Broadcast(plr, "TfcAlive", false, how);
+    D.life++;
+    Networking.Broadcast(plr, "TfcAlive", false, how + " " + D.life);
     if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "die_body") {   // test: die again (tag candidates)
         if (!("bodyDeaths" in ::TfcNet)) ::TfcNet.bodyDeaths <- 1;
         if (++::TfcNet.bodyDeaths <= 4) PostMessage(plr, "TfcKillAgain");
@@ -1385,6 +1462,16 @@ function TfcKitPut(plr)
 // v13: until both players are in, the engine only shows PAUSED. Say who we wait for (the proxy writes the
 // partner's name and state to tfcoop_partner_p<N>.txt; state 3 = still in their briefing or shop). Nothing
 // runs while the game is paused, so the line is shown once at the start and replaced after the synch.
+// v18: the round trip to the partner in ms (the proxy writes it on the third line of the partner file), 0 unknown
+function TfcPingMs()
+{
+    local t = null;
+    try { t = ::TPConfig.ReadText("user:tfcoop_partner_p" + Networking.MyPlayerNum() + ".txt"); } catch (e) { return 0; }
+    local parts = split(t, "\r\n");
+    if (parts.len() < 3) return 0;
+    try { return parts[2].tointeger(); } catch (e) { return 0; }
+}
+
 function TfcPartnerInfo()
 {
     local t = null;
@@ -1981,11 +2068,41 @@ function TfcCarriedBody(plr)   // the creature our player carries, or 0
 function TfcAvSend(plr, force)
 {
     if (!Networking.IsMultiplayer() || Networking.NumPlayers() < 2) return;
-    local A = ::TfcAv, st = TfcLookKey() + " " + TfcWeaponKind() + " " + TfcCarriedBody(plr);
+    local A = ::TfcAv, D = ::TfcDeath, st = TfcLookKey() + " " + TfcWeaponKind() + " " + TfcCarriedBody(plr);
     if (st == A.sent && !force) return;
     if (st != A.sent) TfcSlog("avatar: we look like " + st);
     A.sent = st;
-    Networking.Broadcast(plr, "TfcAvState", false, st);
+    // v18: also our life count and whether we are ending the mission for both - the partner's copy puts right a
+    // death, respawn or mission end whose own message was lost
+    Networking.Broadcast(plr, "TfcAvState", false, st + " " + D.life + " " + (D.ending ? 1 : 0));
+}
+
+// v18: the partner's heartbeat (TfcAvState): what they carry, their life count, ending the mission. Events whose
+// own message was lost are put right here; the events themselves stay the fast path.
+function TfcHeartbeat(av, carried, life, ending)
+{
+    local D = ::TfcDeath;
+    if (ending && !D.ending && !D.ended) {   // they are failing the mission for both and their TfcDead/TfcEndNow got lost
+        TfcNetLog("heartbeat: the partner is ending the mission");
+        D.ending = true;
+        TfcSay("The mission is lost.", 4000);
+        SetOneShotTimer(::TfcNet.player, "TfcEndFallback", 4.0);
+    }
+    if (life > D.pLife) {
+        if (life % 2 == 1) SendMessage(::TfcNet.player, "TfcPartnerDead", D.mode + " " + life);
+        else SendMessage(::TfcNet.player, "TfcPartnerAlive", "heartbeat " + life);
+    }
+    // host: the partner says it carries nothing, but its avatar here still holds a body it held: put it down
+    if (Networking.MyPlayerNum() == 1 && carried == 0 && ("pCarry" in ::TfcNet) && ::TfcNet.pCarry) {
+        local o = ::TfcNet.pCarry;
+        ::TfcNet.pCarry = 0;
+        local held = false;
+        foreach (l in Link.GetAll("Contains", av)) if (sLink(l).dest == o) held = true;
+        if (held) {
+            TfcNetLog("heartbeat: the partner no longer carries " + o + " - putting it down");
+            try { if (!TfcBodyPut(av, o, 0)) SetOneShotTimer(av, "TfcBodyPut", 0.1, o + " 1"); } catch (e) { TfcNetLog("body put (heartbeat): " + e); }
+        }
+    } else if (Networking.MyPlayerNum() == 1 && carried) ::TfcNet.pCarry <- carried;
 }
 
 function TfcAvApply(av, data)   // the partner's "<skin> <weapon>"
@@ -1996,6 +2113,7 @@ function TfcAvApply(av, data)   // the partner's "<skin> <weapon>"
     if (("TFC_TEST" in getroottable()) && (::TFC_TEST == "skins" || ::TFC_TEST.find("probe") == 0)) return;   // these tests set the looks themselves
     A.pSkin = p[0]; A.pWeap = p[1];
     try { TfcAvCarry(av, (p.len() > 2) ? p[2].tointeger() : 0); } catch (e) { TfcNetLog("avatar carry: " + e); }
+    if (p.len() > 4) try { TfcHeartbeat(av, p[2].tointeger(), p[3].tointeger(), p[4].tointeger()); } catch (e) { TfcNetLog("heartbeat: " + e); }
     local key = TfcAvLook(av, TfcSkinRow(p[0]), p[1]);
     if (key != "") TfcSlog("avatar: partner is " + data + ", " + key);
 }
@@ -2467,6 +2585,7 @@ class ZZCoopNet extends SqRootScript
     {
         local n = message().name;
         if (n == "TfcBodyLetGo") { try { TfcBodyLetGo(self); } catch (e) { TfcNetLog("body let go: " + e); } return; }
+        if (n == "TfcUnclaim") { try { TfcClaimUnlock(message().data.tointeger()); } catch (e) {} return; }   // v18
         if (n == "TfcNetStart") {
             if (TfcQ("tp_coop_kit") == 1) {   // the client's shop run: nothing else to do in this mission
                 ::TfcNet.kitRun = true;
@@ -2506,6 +2625,7 @@ class ZZCoopNet extends SqRootScript
             try { TfcPollLids(); } catch (e) { TfcNetLog("lid poll error " + e); }
             try { TfcAvSend(self, false); } catch (e) {}
             try { TfcAvMotionPoll(); } catch (e) {}
+            try { TfcKoSource(); } catch (e) {}   // v18: the knockout stand-in keeps closer to the partner (was once a second)
             if (::TfcAv.carryPending > 0 && --::TfcAv.carryPending == 0) try { TfcAvCarryAttach(TfcPartnerAvatar()); } catch (e) { TfcSlog("avatar carry attach: " + e); }
             SetOneShotTimer("TfcLidPoll", 0.25);
         } else if (n == "TfcNetWatch") {
@@ -2521,7 +2641,7 @@ class ZZCoopNet extends SqRootScript
             try { TfcLootReport(self); } catch (e) { TfcNetLog("loot report error " + e); }
             try { TfcLootMirror(self); } catch (e) { TfcNetLog("loot goals error " + e); }
             if (::TfcNet.tick % 5 == 2) try { TfcGearReport(self); } catch (e) { TfcNetLog("gear report error " + e); }
-            if (::TfcNet.tick % 5 == 4) try { TfcAvSend(self, true); } catch (e) {}   // v17: late joiners, a new avatar
+            try { TfcAvSend(self, true); } catch (e) {}   // v17 late joiners / v18 heartbeat (life, carried body): every second
             local who = (Networking.MyPlayerNum() == 1) ? "host" : "client";
             foreach (o, last in ::TfcNet.watch) {
                 local st = TfcItemState(o);
@@ -2664,6 +2784,7 @@ class ZZCoopNet extends SqRootScript
         local D = ::TfcDeath;
         if (D.dead) return;
         D.dead = true;
+        D.life++;
         D.deathSpot = Object.Position(self);
         if (D.mode == "endMission" || D.partnerDead) {
             // the mission fails for both. We end it ourselves 3 s from now (the fall plays first) and tell the
@@ -2671,13 +2792,13 @@ class ZZCoopNet extends SqRootScript
             // (network pause), so both must leave together.
             TfcNetLog("death: dead (" + D.mode + (D.partnerDead ? ", partner already dead" : "") + "), mission fails");
             Debug.Command("tfcoop_hold_death", "1");
-            Networking.Broadcast(self, "TfcDead", false, D.partnerDead ? "all" : "end");
+            Networking.Broadcast(self, "TfcDead", false, (D.partnerDead ? "all " : "end ") + D.life);
             D.ending = true;
             SetOneShotTimer("TfcEndBoth", 3.0);
             return;
         }
         Debug.Command("tfcoop_hold_death", "1");
-        Networking.Broadcast(self, "TfcDead", false, D.mode);
+        Networking.Broadcast(self, "TfcDead", false, D.mode + " " + D.life);
         TfcNetLog("death: dead (" + D.mode + ")" + ((D.mode == "respawn") ? format(", back in %.0f s at %s", D.delay, D.at) : ""));
         SetOneShotTimer("TfcDeathWatch", 2.5);
         SetOneShotTimer("TfcDeathWatch", 4.5);   // again, in case the death fade started late
@@ -2687,9 +2808,21 @@ class ZZCoopNet extends SqRootScript
     // from the other player's avatar (TfcAvatar): they died / came back
     function OnTfcPartnerDead()
     {
-        local D = ::TfcDeath, how = message().data + "";
+        local D = ::TfcDeath, p = split(message().data + "", " "), how = p.len() ? p[0] : "respawn";
+        local life = (p.len() > 1) ? p[1].tointeger() : D.pLife + 1;
+        if (life <= D.pLife && (how != "end" && how != "all")) return;   // v18: older than what the heartbeat told us
+        if (life > D.pLife) D.pLife = life;
+        if (D.partnerDead && how != "end" && how != "all") return;   // already known (heartbeat first)
         D.partnerDead = true;
         TfcNetLog("death: partner died (" + how + ")");
+        // v18: both died within the message's trip (each saw the other alive when it died): in watch mode nobody
+        // would be left to end the mission. Both machines see this and both end it (TfcEndMissionNow runs once).
+        if (D.dead && !D.ending && D.mode == "watch" && how == "watch") {
+            TfcSay("You have both been killed. The mission is lost.", 4000);
+            D.ending = true;
+            SetOneShotTimer("TfcEndBoth", 3.0);
+            return;
+        }
         if (how == "end" || how == "all") {
             // they end the mission for both in 3 s and send TfcEndNow as they do (OnTfcPartnerEndNow)
             TfcSay((how == "end") ? "Your partner has been killed. The mission is lost." : "You have both been killed. The mission is lost.", 4000);
@@ -2713,7 +2846,12 @@ class ZZCoopNet extends SqRootScript
 
     function OnTfcPartnerAlive()
     {
-        ::TfcDeath.partnerDead = false;
+        local D = ::TfcDeath, p = split(message().data + "", " ");
+        local life = (p.len() > 1) ? p[1].tointeger() : D.pLife + 1;
+        if (life <= D.pLife && !D.partnerDead) return;   // v18: stale, or the heartbeat already said so
+        if (life > D.pLife) D.pLife = life;
+        if (!D.partnerDead) return;
+        D.partnerDead = false;
         TfcNetLog("death: partner is back (" + message().data + ")");
         TfcSay("Your partner is back.", 3000);
     }
@@ -2742,6 +2880,29 @@ class ZZCoopNet extends SqRootScript
         local ok = 0;
         try { ok = Networking.Broadcast(self, "TfcShot", false, message().data); } catch (e) {}
         TfcNetLog("shot: sent " + message().data + " (broadcast " + ok + ")");
+    }
+}
+
+// v18: on crystals, footlockers and doors (metaproperty TFC_FrobClaim): tells the other copy when our player
+// starts using this object (see TfcClaimFromPartner)
+class TfcFrobClaim extends SqRootScript
+{
+    function OurFrob()
+    {
+        if (!Networking.IsMultiplayer() || Networking.NumPlayers() < 2 || !::TfcNet.player) return false;
+        local f = 0;
+        try { f = message().Frobber; } catch (e) { return false; }
+        return f == ::TfcNet.player;
+    }
+    function OnFrobWorldBegin()
+    {
+        if (!OurFrob()) return;
+        ::TfcClaims.pressed[self] <- true;
+        try { Networking.Broadcast(::TfcNet.player, "TfcClaim", false, self + ""); } catch (e) {}
+    }
+    function OnFrobWorldEnd()
+    {
+        if (self in ::TfcClaims.pressed) delete ::TfcClaims.pressed[self];
     }
 }
 
@@ -2827,6 +2988,7 @@ class TfcAvatar extends SqRootScript
     function OnTfcBodyDrop()   // host: the partner let go of a body
     {
         local o = message().data.tointeger();
+        if (("pCarry" in ::TfcNet) && ::TfcNet.pCarry == o) ::TfcNet.pCarry = 0;   // v18: the heartbeat needn't
         try { if (!::TfcBodyPut(self, o, 0)) SetOneShotTimer("TfcBodyPut", 0.1, o + " 1"); } catch (e) { TfcNetLog("body drop: " + e); }
     }
     function OnTfcBodyBack() { try { ::TfcBodyBack(message().data.tointeger()); } catch (e) { TfcNetLog("body back: " + e); } }
@@ -2843,6 +3005,7 @@ class TfcAvatar extends SqRootScript
     }
     // a footlocker lid moved / the other player fired an arrow: copy it here
     function OnTfcLid() { try { ::TfcApplyLid(message().data); } catch (e) { print("[COOP] lid apply error " + e); } }
+    function OnTfcClaim() { try { ::TfcClaimFromPartner(message().data.tointeger()); } catch (e) { print("[COOP] claim error " + e); } }   // v18
     function OnTfcShot() { try { ::TfcSpawnShot(message().data, self); } catch (e) { print("[COOP] shot spawn error " + e); } }
     function OnTfcShotRest() { try { ::TfcShotRest(message().data); } catch (e) { print("[COOP] shot rest error " + e); } }
     // co-op death: the other player died / came back / ended the mission; watch view; the host's settings

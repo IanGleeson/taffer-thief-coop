@@ -43,3 +43,18 @@ CreateArch "MetaProperty" "TFC_NetHostedLocalFrob"
 	+ObjProp "NetworkCategory" = Hosted
 	+ObjProp "FrobHandler" = "Local Only"
 }
+
+// v18: frob claims. When a player starts using a crystal, footlocker or door, the other copy hears of it and
+// lets nobody use it there for a moment; when both start within the network's delay, the host's use stands
+// (TfcFrobClaim in zz_coop_net.nut). Without this both players could empty the same footlocker, or a door
+// both clicked at once opened and closed again. Added per object by TfcMarkWorld (crystals, footlockers, doors),
+// after its checks: on an archetype its Scripts property hides the archetype's own when read (footlockers lost
+// their "Container" in run d1).
+CreateArch "MetaProperty" "TFC_FrobClaim"
+{
+	+ObjProp "Scripts"
+	{
+		"Script 0" "TfcFrobClaim"
+		"Don't Inherit" FALSE
+	}
+}
