@@ -444,6 +444,68 @@ function TfcRespawn(plr)
     TfcNetLog("death: respawned at " + how + " " + spot + ", hp " + Property.Get(plr, "HitPoints"));
 }
 
+// ---- the co-op proxy's link file --------------------------------------------------------------------
+// The proxy (dxgi.dll) writes Saved Games/.../tfcoop_link_p<player number>.txt: "<seq> <state>". Read every
+// second; each new seq is acted on once. A state already there when the mission starts belongs to an
+// earlier mission and is skipped.
+::TfcLink <- { seq = -1, ending = false, endAt = 0 };
+
+function TfcLinkRead()
+{
+    local text = null;
+    try { text = ::TPConfig.ReadText("user:tfcoop_link_p" + Networking.MyPlayerNum() + ".txt"); } catch (e) { return null; }
+    local sp = text.find(" ");
+    if (sp == null) return null;
+    local seq = 0;
+    try { seq = text.slice(0, sp).tointeger(); } catch (e) { return null; }
+    local state = strip(text.slice(sp + 1));
+    return { seq = seq, state = state };
+}
+
+// The other player is gone (game lost, or left the mission). The host owns the guards and the world, so it
+// can carry on alone. On the client the guards only move on the host's computer: the mission ends.
+function TfcPartnerGone(plr, how)
+{
+    local D = ::TfcDeath;
+    if (Networking.MyPlayerNum() == 1) {
+        DarkUI.TextMessage((how == "out") ? "The other player left the mission. You can carry on alone."
+                                          : "The other player's game was lost. You can carry on alone.", 0, 8000);
+        D.mode = "endMission";   // alone again: dying ends the mission, as in the original game
+        if (D.dead) TfcEndMissionNow("partner gone while this player was dead");
+    } else if (!::TfcLink.ending) {
+        ::TfcLink.ending = true;
+        DarkUI.TextMessage("The host has left. The guards only move on the host's computer, so this mission ends here.", 0, 8000);
+        ::TfcLink.endAt = ::TfcNet.tick + 7;   // TfcLinkPoll ends the mission then
+    }
+    TfcNetLog("link: partner " + how);
+}
+
+function TfcLinkPoll(plr)
+{
+    if (::TfcLink.endAt && ::TfcNet.tick >= ::TfcLink.endAt) { ::TfcLink.endAt = 0; TfcEndMissionNow("the host left"); }
+    local L = TfcLinkRead();
+    if (L == null) return;
+    if (::TfcLink.seq < 0) { ::TfcLink.seq = L.seq; return; }   // first read of this mission
+    if (L.seq == ::TfcLink.seq) return;
+    ::TfcLink.seq = L.seq;
+    local st = L.state;
+    if (st == "gone" || st == "out") TfcPartnerGone(plr, st);
+    else if (st == "end success" && Networking.MyPlayerNum() != 1 && !::TfcLink.ending) {
+        ::TfcLink.ending = true;
+        TfcNetLog("link: the host completed the mission");
+        Quest.Set("MISSION_COMPLETE", 1, eQuestDataType.kQuestDataMission);
+        DarkGame.EndMission();
+    }
+    else if (st == "end fail" && Networking.MyPlayerNum() != 1 && !::TfcLink.ending) {
+        ::TfcLink.ending = true;
+        TfcEndMissionNow("the host's mission ended");
+    }
+    else if (st == "hostmenu") DarkUI.TextMessage("The host is in the game menu. The guards wait until the host comes back.", 0, 5000);
+    else if (st == "hostback") DarkUI.TextMessage("The host is back.", 0, 2500);
+    else if (st == "nosave") DarkUI.TextMessage("In co-op only the host can save.", 0, 4000);
+    else if (st == "noload") DarkUI.TextMessage("Loading isn't possible during a co-op mission.", 0, 4000);
+}
+
 class ZZCoopNet extends SqRootScript
 {
     function OnBeginScript()
@@ -472,6 +534,7 @@ class ZZCoopNet extends SqRootScript
             SetOneShotTimer("TfcLidPoll", 0.25);
         } else if (n == "TfcNetWatch") {
             ::TfcNet.tick++;
+            try { TfcLinkPoll(self); } catch (e) { TfcNetLog("link poll error " + e); }
             local who = (Networking.MyPlayerNum() == 1) ? "host" : "client";
             foreach (o, last in ::TfcNet.watch) {
                 local st = TfcItemState(o);

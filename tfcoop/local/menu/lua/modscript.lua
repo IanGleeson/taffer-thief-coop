@@ -41,14 +41,35 @@ end
 function tfcoop.host_start(spec, describe)
     local st = tfcoop.state
     if st.players == nil or st.players < 2 then
-        tfcoop.notice = "The other player hasn't joined the game session yet. Try again in a moment."
-        tfcoop.back_to_page()
+        tfcoop.refuse("The other player hasn't joined the game session yet. Try again in a moment.")
         return
     end
     tfcoop.notice = nil
     tfcoop.starting = describe
     kex.execute("tfcoop_start " .. spec)
     tfcoop.back_to_page()
+    if kex.get_document_path() ~= "menu/coop.rml" then
+        kex.push_menu("coop.rml")   -- e.g. started from the main menu's Continue: the page runs the load
+    end
+end
+
+-- A notice in a small dialog (dialog_coop.rml), e.g. why a load was refused.
+function tfcoop.refuse(msg)
+    tfcoop.notice = msg
+    kex.open_dialog("dialog_coop.rml")
+end
+
+function tfcoop.fill_notice(doc)
+    local el = doc:GetElementById("coop_notice_text")
+    if el ~= nil then
+        el.inner_rml = tostring(tfcoop.notice or "")
+    end
+end
+
+-- In a co-op session (partner connected)? Returns the flag and the state.
+function tfcoop.in_session()
+    local st = tfcoop.read_state()
+    return st ~= nil and st.peer and st.role ~= 0, st
 end
 
 if not tfcoop.wrapped and thief ~= nil then
@@ -57,12 +78,18 @@ if not tfcoop.wrapped and thief ~= nil then
     tfcoop.orig_start = thief.start_game
     tfcoop.orig_save = thief.save_game
 
-    -- During a co-op mission a load would only happen on this copy (the partner's menu isn't
-    -- listening then), so it is refused until loading together mid-mission is supported.
+    -- Host at the menu: loading goes to the partner first (host_start). During a co-op mission nobody
+    -- loads: the partner's copy wouldn't follow. The client plays what the host chooses (the Co-op page
+    -- loads it with tfcoop.orig_load, bypassing this).
     thief.load_game = function(slot)
-        if tfcoop.hosting_with_partner() then
-            if tfcoop.state.ingame ~= true then
+        local on, st = tfcoop.in_session()
+        if on then
+            if st.role == 1 and st.ingame ~= true then
                 tfcoop.host_start("save:" .. tostring(slot), "save")
+            elseif st.ingame == true then
+                tfcoop.refuse("Loading isn't possible during a co-op mission.")
+            else
+                tfcoop.refuse("In a co-op session the host chooses what to play. Leave the session on the Co-op page to load your own saves.")
             end
             return
         end
@@ -70,20 +97,25 @@ if not tfcoop.wrapped and thief ~= nil then
     end
 
     thief.start_game = function(mission, diff, loot)
-        if tfcoop.hosting_with_partner() then
-            if tfcoop.state.ingame ~= true then
+        local on, st = tfcoop.in_session()
+        if on then
+            if st.role == 1 and st.ingame ~= true then
                 tfcoop.host_start("mission:" .. tostring(mission) .. ":" .. tostring(diff) .. ":" .. tostring(tonumber(loot) or 0), "mission")
+            else
+                tfcoop.refuse("In a co-op session the host chooses what to play.")
             end
             return
         end
         return tfcoop.orig_start(mission, diff, loot)
     end
 
-    -- In a co-op session only the host saves. The client's copy of the mission came from the host's
-    -- save and would drift from it.
+    -- In a co-op session only the host saves: the client's mission is a copy of the host's save and would
+    -- drift from it. The save screens close themselves right after this call, so the notice is shown on
+    -- the HUD by the mission script (through the proxy's link file).
     thief.save_game = function(slot, name)
-        local st = tfcoop.read_state()
-        if st ~= nil and st.role == 2 and st.peer then
+        local on, st = tfcoop.in_session()
+        if on and st.role == 2 then
+            kex.execute("tfcoop_note nosave")
             return
         end
         return tfcoop.orig_save(slot, name)

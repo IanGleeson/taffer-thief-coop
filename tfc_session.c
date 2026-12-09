@@ -31,7 +31,7 @@
 #define TFC_COOP_SLOT    20
 #define TFC_MAX_MSG      (64u << 20)   // a save is about 2.5 MB; refuse anything absurd
 
-enum { M_HELLO = 1, M_START_SAVE = 2, M_START_MISSION = 3, M_READY = 4, M_BYE = 5, M_PING = 6 };
+enum { M_HELLO = 1, M_START_SAVE = 2, M_START_MISSION = 3, M_READY = 4, M_BYE = 5, M_PING = 6, M_END = 7, M_STATE = 8 };
 enum { R_NONE = 0, R_HOST = 1, R_CLIENT = 2 };
 
 static CRITICAL_SECTION g_sesCs;
@@ -49,10 +49,11 @@ static struct {
     int slot, mission, diff, loot;
     int players;         // netman player count (the game's own session)
     int ingame;          // a mission is loaded (player object exists)
+    int myState, partnerState;   // 0 no mission, 1 playing, 2 in the game's menu during a mission (M_STATE)
     int stateSeq;
     // requests from the game thread (console commands)
     char key[40];
-    int reqHost, reqJoin, reqLeave, reqStart;
+    int reqHost, reqJoin, reqLeave, reqStart, reqEnd;   // reqEnd: 1 mission failed, 2 mission complete
     char joinAddr[128];
     char startSpec[64];
     int dirty;
@@ -75,6 +76,34 @@ static void SesSet(const char *phase, const char *fmt, ...)   // call with the l
     S.dirty = 1;
     Log("session: %s - %s", S.phase, S.msg);
 }
+
+// --- the mission script's link file ---------------------------------------------------------------------
+// Saved Games\...	fcoop_link_p<N>.txt (N = 1 host, 2 client, as Networking.MyPlayerNum() reports with two
+// players): "<seq> <state>". zz_coop_net.nut reads it every second (scripts can read Saved Games files) and
+// acts once per new seq. States: ok, gone (partner's game lost), out (partner left the mission),
+// end success / end fail (the host's mission ended), nosave (a save or load was refused).
+static volatile LONG g_linkSeq;
+static volatile int g_hostEnd;   // client: the host ended its mission (1 fail, 2 complete) - lets EndMission through
+static void WriteWholeFileA(const char *path, const char *data, DWORD size);
+static void LinkWrite(const char *state)
+{
+    int role; SesLock(); role = S.role; SesUnlock();
+    if (role == R_NONE || !g_savedGames[0]) return;
+    char path[MAX_PATH], body[64];
+    _snprintf_s(path, sizeof path, _TRUNCATE, "%s\\tfcoop_link_p%d.txt", g_savedGames, role == R_HOST ? 1 : 2);
+    _snprintf_s(body, sizeof body, _TRUNCATE, "%ld %s\n", InterlockedIncrement(&g_linkSeq), state);
+    WriteWholeFileA(path, body, (DWORD)strlen(body));
+    Log("link: %s", body);
+}
+static void LinkClear(int role)
+{
+    char path[MAX_PATH];
+    _snprintf_s(path, sizeof path, _TRUNCATE, "%s\\tfcoop_link_p%d.txt", g_savedGames, role == R_HOST ? 1 : 2);
+    DeleteFileA(path);
+}
+static int SesRole(void) { int r; SesLock(); r = S.role; SesUnlock(); return r; }
+static int SesPeer(void) { int r; SesLock(); r = S.peer; SesUnlock(); return r; }
+static void SesRequestEnd(int how) { SesLock(); S.reqEnd = how; SesUnlock(); }
 
 // --- paths -----------------------------------------------------------------------------------------
 static void SesPaths(void)
@@ -120,6 +149,8 @@ static int WriteWholeFile(const char *path, const char *data, DWORD size)   // t
     if (!ok) DeleteFileA(tmp);
     return ok;
 }
+
+static void WriteWholeFileA(const char *path, const char *data, DWORD size) { WriteWholeFile(path, data, size); }
 
 // The enabled mod list: the mod_path line of cam_mod.ini (the game only keeps its first 255 characters).
 static int ModPathLine(const char *ini, char *out, size_t n)
@@ -394,9 +425,10 @@ static void PartnerGone(const char *why)
     S.peer = 0;
     if (S.role == R_HOST) SesSet("left", "%s Waiting for a player to join.", why);
     else if (S.role == R_CLIENT) SesSet("left", "%s", why);
+    int ingame = S.ingame;
     SesUnlock();
     CloseConn();
-    (void)wasPeer;
+    if (wasPeer && ingame) LinkWrite("gone");
 }
 
 static void HandleMsg(int type, const char *p, unsigned len)
@@ -413,6 +445,9 @@ static void HandleMsg(int type, const char *p, unsigned len)
         if (ok) SesSet("ready", S.role == R_HOST ? "A player joined." : "Connected to the host.");
         else SesSet("mismatch", "%s", why);
         SesUnlock();
+        g_hostEnd = 0;
+        SesLock(); S.partnerState = 0; S.myState = -1; SesUnlock();   // -1: send ours on the next loop
+        if (ok) LinkWrite("ok");
         return;
     }
     if (type == M_START_SAVE && len >= 4) {
@@ -449,6 +484,25 @@ static void HandleMsg(int type, const char *p, unsigned len)
         return;
     }
     if (type == M_BYE) { PartnerGone("The other player left."); return; }
+    if (type == M_STATE && len >= 4) {
+        int st; memcpy(&st, p, 4);
+        int prev, role, ingame;
+        SesLock(); prev = S.partnerState; S.partnerState = st; role = S.role; ingame = S.ingame; SesUnlock();
+        Log("session: partner state %d -> %d", prev, st);
+        if (!ingame) return;
+        if (prev != 0 && st == 0) {   // the partner left the mission (End Game, debrief, ...)
+            if (!(role == R_CLIENT && g_hostEnd)) LinkWrite("out");
+        } else if (role == R_CLIENT && prev == 1 && st == 2) LinkWrite("hostmenu");
+        else if (role == R_CLIENT && prev == 2 && st == 1) LinkWrite("hostback");
+        return;
+    }
+    if (type == M_END && len >= 4) {   // client: the host's mission ended
+        int how; memcpy(&how, p, 4);
+        g_hostEnd = how;
+        Log("session: the host's mission ended (%s)", how == 2 ? "complete" : "failed");
+        LinkWrite(how == 2 ? "end success" : "end fail");
+        return;
+    }
 }
 
 static void PumpRx(void)
@@ -530,14 +584,20 @@ static DWORD WINAPI SessionThread(LPVOID unused)
     ULONGLONG lastWrite = 0;
     for (;;) {
         // requests from the console commands
-        int host, join, leave, start; char addr[128], spec[64];
+        int host, join, leave, start, endHow; char addr[128], spec[64];
         SesLock();
-        host = S.reqHost; join = S.reqJoin; leave = S.reqLeave; start = S.reqStart;
+        host = S.reqHost; join = S.reqJoin; leave = S.reqLeave; start = S.reqStart; endHow = S.reqEnd; S.reqEnd = 0;
         strcpy_s(addr, sizeof addr, S.joinAddr); strcpy_s(spec, sizeof spec, S.startSpec);
         S.reqHost = S.reqJoin = S.reqLeave = S.reqStart = 0;
         SesUnlock();
+        if (endHow && g_conn != INVALID_SOCKET) {
+            SendMsg(M_END, &endHow, sizeof endHow);
+            Log("session: told the client the mission ended (%s)", endHow == 2 ? "complete" : "failed");
+        }
         if (leave) {
             if (g_conn != INVALID_SOCKET) SendMsg(M_BYE, NULL, 0);
+            int oldRole = SesRole();
+            if (oldRole != R_NONE) LinkClear(oldRole);
             CloseAll();
             SesLock(); S.role = R_NONE; S.peer = 0; SesSet("idle", ""); SesUnlock();
         }
@@ -599,10 +659,25 @@ static DWORD WINAPI SessionThread(LPVOID unused)
         // the game's own session: player count
         int players = 0, ingame = 0;
         __try {
-            ingame = g_img && *(volatile int *)(g_img + RVA_PLAYER_OBJ) != 0;
+            // in a co-op mission = this mission's synch is done and it hasn't ended (while a save loads the
+            // player object appears before the load's own EndMission: a false "left" in run c13)
+            ingame = g_img && *(volatile int *)(g_img + RVA_PLAYER_OBJ) != 0 && !g_missionEnded && g_nudged;
             unsigned char *net = g_img ? *(unsigned char * volatile *)(g_img + RVA_NETMAN_PTR) : NULL;
             if (net && *(volatile int *)(g_img + RVA_NET_ACTIVE)) players = *(volatile int *)(net + 0x1CC);
         } __except (EXCEPTION_EXECUTE_HANDLER) { players = 0; }
+        int gameMode = 0;
+        __try { gameMode = g_img && *(volatile int *)(g_img + RVA_LOCAL_INGAME) != 0; } __except (EXCEPTION_EXECUTE_HANDLER) { gameMode = 0; }
+        int mine = ingame ? (gameMode ? 1 : 2) : 0, sendState = 0;
+        SesLock();
+        if (S.peer && mine != S.myState) { S.myState = mine; sendState = 1; }
+        SesUnlock();
+        if (sendState && g_conn != INVALID_SOCKET) {
+            // a mission end requested in the same moment goes first: the client must see "end ..." before
+            // the host's "left the mission" (run c14: state arrived 1 ms before the end)
+            int e2; SesLock(); e2 = S.reqEnd; S.reqEnd = 0; SesUnlock();
+            if (e2) { SendMsg(M_END, &e2, sizeof e2); Log("session: told the client the mission ended (%s)", e2 == 2 ? "complete" : "failed"); }
+            SendMsg(M_STATE, &mine, sizeof mine);
+        }
         SesLock();
         if (players != S.players) { S.players = players; S.dirty = 1; }
         if (ingame != S.ingame) { S.ingame = ingame; S.dirty = 1; }

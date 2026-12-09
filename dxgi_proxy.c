@@ -108,6 +108,10 @@ extern unsigned long long g_jmpZero, g_jmpNonZero;
 
 static unsigned char *g_img;
 static volatile int g_armed = 1, g_nudged = 0;
+static ULONGLONG g_nudgedAt;   // v9: when this mission's synch nudge ran (PartnerOutCheck waits for it)
+// v9: set when EndMission goes through (End Game, mission over, death, a load from the menu); cleared by the
+// next mission's synch. The player object id stays set after End Game (run c11), so it can't tell.
+static volatile int g_missionEnded;
 static ULONGLONG g_playerSince;   // when the player object appeared (v7 delays StartSynch by 1.5 s)
 static volatile unsigned long g_hookCalls, g_flushes;
 #define RVA_FN_FLUSHPLAYER 0x4AAB10u  // void Flush(netman, playerQueueNode, guaranteed)
@@ -184,7 +188,7 @@ void TfcHook(void *netFromRdi)
     if (done && !g_nudged && net && playerObj) {
         int players = *(volatile int *)((unsigned char *)net + 0x1CC);
         int remote = *(volatile int *)(img + RVA_REMOTE_INGAME);
-        g_nudged = 1;
+        g_nudged = 1; g_nudgedAt = GetTickCount64(); g_missionEnded = 0;
         if (players > 1 && remote < players - 1) {
             *(volatile int *)(img + RVA_REMOTE_INGAME) = players - 1;
             Log("hook: synch done; remoteInGame %d -> %d, re-running the pause check", remote, players - 1);
@@ -255,9 +259,40 @@ static void RegisterCommands(void);
 static void SnapshotBody(void);
 static int PlayerMode(void);
 static volatile int g_cmdsRegistered;
+// v9: Dark pauses every copy while any player is out of game mode: in the game's menu (Esc, objectives, map)
+// or out of the mission (End Game, debrief). Run c7: the host froze for good once the client left. Once this
+// mission's synch is done, every drop in remoteInGame is answered by counting the partner back in and
+// re-running the pause check (unpauses, as the synch nudge does). Each player's own menu still pauses their
+// own game only; the host's menu stops the guards for everyone (they run on the host).
+static void LinkWrite(const char *state);   // tfc_session.c
+static int SesRole(void);
+static int SesPeer(void);
+static void SesRequestEnd(int how);
+static volatile int g_hostEnd;
+static int g_outDone;
+static void PartnerOutCheck(void)
+{
+    unsigned char *img = g_img;
+    int playerObj = *(volatile int *)(img + RVA_PLAYER_OBJ);
+    if (!playerObj || g_missionEnded) { g_outDone = 0; return; }
+    unsigned char *net = *(unsigned char * volatile *)(img + RVA_NETMAN_PTR);
+    if (!net || !*(volatile int *)(img + RVA_NET_ACTIVE) || !*(volatile int *)(img + RVA_SYNCH_DONE)) return;
+    // right after the synch remoteInGame is still 0 until TfcHook's nudge (run c8: a false "left" at start)
+    if (!g_nudged || GetTickCount64() - g_nudgedAt < 2000) return;
+    int players = *(volatile int *)(net + 0x1CC);
+    int remote = *(volatile int *)(img + RVA_REMOTE_INGAME);
+    if (players < 2 || remote >= players - 1) return;
+    *(volatile int *)(img + RVA_REMOTE_INGAME) = players - 1;
+    ((void (*)(void))(img + RVA_FN_PAUSECHECK))();
+    if (++g_outDone <= 10 || g_outDone % 50 == 0)
+        Log("partner out of game mode (menu, or left the mission; remoteInGame %d of %d) - pause lifted (#%d)", remote, players, g_outDone);
+    // whether they left the mission or only opened the menu comes over the control channel (M_STATE)
+}
+
 static void __cdecl LoopExtra(unsigned char *loop, unsigned char *frameInfo)
 {
     if (!g_cmdsRegistered) RegisterCommands();   // game thread, after start-up registration
+    PartnerOutCheck();
     SnapshotBody();
     if (!*(volatile int *)(g_img + RVA_NET_ACTIVE)) return;   // only in a network session
     ULONGLONG now = GetTickCount64();
@@ -389,6 +424,15 @@ static int __cdecl EndMissionAllowed(void *ret)
         unsigned long long a = (unsigned long long)(ULONG_PTR)bt[i], b = (unsigned long long)(ULONG_PTR)g_img;
         at += (size_t)sprintf_s(trace + at, sizeof trace - at, " %llX", (a >= b && a < b + 0x10000000ULL) ? a - b : a);
     }
+    // v9: the host decides when a co-op mission ends. (EndMission also runs when a save is loaded from the
+    // menu; "synched" = this mission's co-op synch is done, so only real mission ends count.)
+    int synched = *(volatile int *)(g_img + RVA_SYNCH_DONE) && *(volatile int *)(g_img + RVA_PLAYER_OBJ);
+    int role = SesRole(), peer = SesPeer();
+    if (synched && peer && role == 2 && !g_hostEnd && MissionComplete()) {
+        if (++g_endBlocked <= 5 || g_endBlocked % 50 == 0)
+            Log("end: client's mission complete - held until the host's mission ends (caller %p)", ret);
+        return 0;
+    }
     int recent = g_revivedAt && GetTickCount64() - g_revivedAt < 10000;
     if ((g_holdDeath && mode == 7) || recent) {   // a co-op revive always gets the grace window
         int done = MissionComplete();
@@ -399,9 +443,13 @@ static int __cdecl EndMissionAllowed(void *ret)
             return 0;
         }
         Log("death: EndMission allowed under hold: MISSION_COMPLETE is set");
+        if (synched && peer && role == 1) SesRequestEnd(2);   // the client's mission ends too
+        g_missionEnded = 1;
         return 1;
     }
     Log("death: EndMission allowed (player mode %d, hold %d), caller %p; trace%s", mode, g_holdDeath, ret, trace);
+    if (synched && peer && role == 1) SesRequestEnd(MissionComplete() ? 2 : 1);   // the client's mission ends too
+    g_missionEnded = 1;
     return 1;
 }
 
@@ -479,29 +527,68 @@ static void KexHost(void)  { CmdHost(); }
 static void KexJoin(void)  { char a[256]; KexArgs(a, sizeof a); CmdJoin(a); }
 static void KexStart(void) { char a[256]; KexArgs(a, sizeof a); CmdStart(a); }
 static void KexLeave(void) { CmdLeave(); }
-static KexCmd g_kexCmds[5] = {
+// tfcoop_note nosave|noload: the menu refused a save/load; the mission script shows why on the HUD
+static void KexNote(void)
+{
+    char a[64]; KexArgs(a, sizeof a);
+    if (strcmp(a, "nosave") == 0 || strcmp(a, "noload") == 0) LinkWrite(a);
+}
+#define KEX_CMDS 6
+static KexCmd g_kexCmds[KEX_CMDS] = {
     { "tfcoop_ui", NULL, KexUi, NULL }, { "tfcoop_host", NULL, KexHost, NULL }, { "tfcoop_join", NULL, KexJoin, NULL },
-    { "tfcoop_start", NULL, KexStart, NULL }, { "tfcoop_leave", NULL, KexLeave, NULL },
+    { "tfcoop_start", NULL, KexStart, NULL }, { "tfcoop_leave", NULL, KexLeave, NULL }, { "tfcoop_note", NULL, KexNote, NULL },
 };
 static void RegisterKexCommands(void)   // game thread only, once
 {
     __try {
         unsigned char *con = ((unsigned char *(*)(void))(g_img + RVA_KEX_CONSOLE_FN))();
         KexCmd **head = (KexCmd **)(con + 0x10040), **tail = (KexCmd **)(con + 0x10048);
-        for (int i = 0; i < 5; i++) {
+        for (int i = 0; i < KEX_CMDS; i++) {
             KexCmd *c = &g_kexCmds[i];
             c->next = NULL;
             if (!*head) *head = c;
             if (*tail) (*tail)->next = c;
             *tail = c;
         }
-        Log("commands: 5 menu commands added to the Kex console");
+        Log("commands: %d menu commands added to the Kex console", KEX_CMDS);
     } __except (EXCEPTION_EXECUTE_HANDLER) { Log("commands: Kex console not reachable - the co-op menu can't talk to the proxy"); }
+}
+
+// v9: in a co-op session only the host saves (the client's mission is a copy of the host's save), and nobody
+// loads during a co-op mission (the partner's copy wouldn't follow). The menu's save/load go through Lua
+// (modscript.lua); the quick save/load keys run Dark's quick_save / quick_load commands, wrapped here.
+static void *g_origQuickSave, *g_origQuickLoad;
+static int CoopInSession(void) { return SesPeer() && SesRole() != 0; }
+static void __cdecl WrapQuickSave(void *arg)
+{
+    if (CoopInSession() && SesRole() == 2) { Log("quick save refused (co-op client)"); LinkWrite("nosave"); return; }
+    ((void (*)(void *))g_origQuickSave)(arg);
+}
+static void __cdecl WrapQuickLoad(void *arg)
+{
+    if (CoopInSession() && *(volatile int *)(g_img + RVA_PLAYER_OBJ) && !g_missionEnded) { Log("quick load refused (co-op mission)"); LinkWrite("noload"); return; }
+    ((void (*)(void *))g_origQuickLoad)(arg);
+}
+static void WrapSaveCommands(void)   // game thread, once
+{
+    int sets = *(int *)(g_img + RVA_CMD_SETS);
+    void **table = (void **)(g_img + RVA_CMD_TABLE);
+    int *counts = (int *)(g_img + RVA_CMD_COUNTS);
+    for (int i = 0; i < sets && i < 0x100; i++) {
+        DarkCmd *c = (DarkCmd *)table[i];
+        for (int j = 0; c && j < counts[i]; j++) {
+            if (!c[j].name) continue;
+            if (!g_origQuickSave && strcmp(c[j].name, "quick_save") == 0) { g_origQuickSave = c[j].fn; c[j].fn = (void *)WrapQuickSave; Log("commands: quick_save wrapped (type %d)", c[j].type); }
+            else if (!g_origQuickLoad && strcmp(c[j].name, "quick_load") == 0) { g_origQuickLoad = c[j].fn; c[j].fn = (void *)WrapQuickLoad; Log("commands: quick_load wrapped (type %d)", c[j].type); }
+        }
+    }
+    if (!g_origQuickSave || !g_origQuickLoad) Log("commands: quick_save/quick_load not found (save=%p load=%p)", g_origQuickSave, g_origQuickLoad);
 }
 
 static void RegisterCommands(void)   // game thread only
 {
     RegisterKexCommands();
+    __try { WrapSaveCommands(); } __except (EXCEPTION_EXECUTE_HANDLER) { Log("commands: wrapping quick save/load faulted"); }
     int *sets = (int *)(g_img + RVA_CMD_SETS);
     void **table = (void **)(g_img + RVA_CMD_TABLE);
     int *counts = (int *)(g_img + RVA_CMD_COUNTS);

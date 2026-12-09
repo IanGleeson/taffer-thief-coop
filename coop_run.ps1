@@ -13,7 +13,7 @@ $Q = Join-Path $env:TEMP 'tfcoop_runs'          # screenshots
 New-Item -ItemType Directory -Force $Q | Out-Null
 $M = "$G\mods-src\_coop\mp2.ps1"
 $SG = Join-Path $env:USERPROFILE 'Saved Games\Nightdive Studios\Thief Remastered'
-function Shot([int]$id, [string]$name) { if (Get-Process -Id $id -ErrorAction SilentlyContinue) { & powershell -NoProfile -File $M front $id | Out-Null; Start-Sleep -Milliseconds 800; & powershell -NoProfile -File $M shot "$Q\$tag`_$name.png" 1280 | Out-Null; "shot $name" } }
+function Shot([int]$id, [string]$name) { if (Get-Process -Id $id -ErrorAction SilentlyContinue) { & powershell -NoProfile -File $M front $id | Out-Null; Start-Sleep -Milliseconds 800; & powershell -NoProfile -File $M shot "$Q\$tag`_$name.png" 1280 | Out-Null; "shot $name $(Get-Date -Format HH:mm:ss.fff)" } }
 function CoopLog([int]$id) { $f = "$SG\tfcoop_$id.log"; if (Test-Path $f) { $fs = [System.IO.File]::Open($f, 'Open', 'Read', 'ReadWrite'); $sr = New-Object System.IO.StreamReader -ArgumentList $fs; $t = $sr.ReadToEnd(); $sr.Close(); $t } }
 function TgP([int]$id) { $env:TG_PID = "$id"; & powershell -NoProfile -File $T @args; $env:TG_PID = $null }
 function KeyP([int]$id, [string]$sc, [int]$n = 1) { for ($i = 0; $i -lt $n; $i++) { TgP $id hold $sc 60 | Out-Null; Start-Sleep -Milliseconds 180 } }
@@ -26,6 +26,7 @@ if (Test-Path "$G\local") { "local\ already exists - abort (the run installs the
 Copy-Item "$G\mods-src\_coop\dxgi.dll" "$G\dxgi.dll" -Force
 [System.IO.File]::WriteAllText("$G\steam_appid.txt", "4200960")
 Remove-Item "$SG\tfcoop_*.log" -ErrorAction SilentlyContinue
+Remove-Item "$SG\tfcoop_last.txt" -ErrorAction SilentlyContinue   # empty address field: the run types it
 # the tfcoop package (as build.py would put it in the kpf) + the co-op menu
 & python -I "$G\mods-src\build.py" stage _coop/tfcoop "$G\res" | Out-Null
 Copy-Item "$G\mods-src\_coop\tfcoop\local" "$G\local" -Recurse
@@ -98,6 +99,46 @@ try {
   "--- client walks forward 2 s"; & powershell -NoProfile -File $M front $B | Out-Null; TgP $B hold 11 2000 | Out-Null
   Start-Sleep -Milliseconds 500
   Shot $B 'client3'; Shot $A 'host3'
+  # drop=client|host: kill that copy mid-mission, then see whether the other one can still play
+  foreach ($opt in $args) { if ("$opt" -match '^drop=(client|host)$') {
+    $victim = if ($Matches[1] -eq 'client') { $B } else { $A }; $surv = if ($victim -eq $A) { $B } else { $A }
+    "--- killing the $($Matches[1]) ($victim) mid-mission"
+    Stop-Process -Id $victim -Force; Start-Sleep -Seconds 8
+    Shot $surv 'survivor1'
+    & powershell -NoProfile -File $M front $surv | Out-Null; TgP $surv hold 11 2000 | Out-Null
+    Shot $surv 'survivor2'
+    Start-Sleep -Seconds 20
+    Shot $surv 'survivor3'
+  } }
+  # menupause=client|host: that copy opens the game menu for 10 s; the other should keep playing
+  foreach ($opt in $args) { if ("$opt" -match '^menupause=(client|host)$') {
+    $pauser = if ($Matches[1] -eq 'client') { $B } else { $A }; $other = if ($pauser -eq $A) { $B } else { $A }
+    "--- the $($Matches[1]) ($pauser) opens the game menu"
+    KeyP $pauser 01; Start-Sleep -Seconds 2
+    Shot $pauser 'pauser_menu'; Shot $other 'other1'
+    & powershell -NoProfile -File $M front $other | Out-Null; TgP $other hold 1E 1500 | Out-Null
+    Shot $other 'other2'
+    Start-Sleep -Seconds 4
+    "--- the $($Matches[1]) closes the menu"
+    KeyP $pauser 01; Start-Sleep -Seconds 3
+    Shot $pauser 'pauser_back'; Shot $other 'other3'
+  } }
+  # endgame=client|host: that copy leaves the mission through the game's own menu (Esc > End Game)
+  foreach ($opt in $args) { if ("$opt" -match '^endgame=(client|host)$') {
+    $leaver = if ($Matches[1] -eq 'client') { $B } else { $A }; $stay = if ($leaver -eq $A) { $B } else { $A }
+    "--- the $($Matches[1]) ($leaver) ends its game (Esc > End Game)"
+    KeyP $leaver 01; Start-Sleep -Milliseconds 1200      # Esc: in-game menu, Continue focused
+    KeyP $leaver 150 5; Start-Sleep -Milliseconds 300     # Save, Load, Options, Restart, End Game
+    Shot $leaver 'leaver_simmenu'
+    KeyP $leaver 1C; Start-Sleep -Milliseconds 800        # End Game? dialog (End Game preselected)
+    KeyP $leaver 1C
+    Start-Sleep -Seconds 2
+    Shot $stay 'stayer1'; Shot $leaver 'leaver_menu'
+    & powershell -NoProfile -File $M front $stay | Out-Null; TgP $stay hold 1E 1500 | Out-Null
+    Shot $stay 'stayer2'
+    Start-Sleep -Seconds 15
+    Shot $stay 'stayer3'
+  } }
   for ($k = 1; $k -le [math]::Floor($wait / 10); $k++) {
     Start-Sleep -Seconds 10
     $alive = @($A, $B | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue }); "--- watch $k (+$($k*10) s): alive $($alive -join ',')"
@@ -114,5 +155,6 @@ try {
   Start-Sleep -Seconds 1
   Remove-Item "$G\steam_appid.txt", "$G\dxgi.dll", "$SG\tfcoop_nopause.txt", "$SG\tfcoop_aighost.txt" -Force -ErrorAction SilentlyContinue
   Remove-Item "$G\res", "$G\local" -Recurse -Force -ErrorAction SilentlyContinue
+  Remove-Item "$SG\saves\game0020.sav" -Force -ErrorAction SilentlyContinue   # the client's hidden co-op slot
   "cleanup: dxgi.dll=$(Test-Path "$G\dxgi.dll") steam_appid.txt=$(Test-Path "$G\steam_appid.txt") res=$(Test-Path "$G\res") local=$(Test-Path "$G\local")"
 }

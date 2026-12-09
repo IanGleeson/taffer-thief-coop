@@ -1,0 +1,13 @@
+<rml>
+    <!-- Taffer's Co-op: a short notice (tfcoop.notice), e.g. why a save or load was refused. -->
+    <head>
+        <link type="text/template" href="tpl_dialog.rml" />
+    </head>
+    <body template="dialog" class="message orange" onload="tfcoop.fill_notice(document)">
+        <dialog_title>Co-op</dialog_title>
+        <dialog_message><span id="coop_notice_text"></span></dialog_message>
+        <dialog_links>
+            <dialog_link onclick="kex.close_dialog()" autofocus>$back</dialog_link>
+        </dialog_links>
+    </body>
+</rml>
