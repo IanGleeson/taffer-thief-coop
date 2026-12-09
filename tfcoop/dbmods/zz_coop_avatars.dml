@@ -28,8 +28,8 @@ CreateArch "Avatar" "Default Avatar"
 	}
 	// Native player ghost: a Humanoid creature (gets creature physics) is moved, turned and animated by
 	// the engine's ghost code from the other player's heartbeats (stand/locomote/crouch/climb/lean/jump
-	// motions picked from their player mode and speed). Any human model for now: thief with sword.
-	+ObjProp "ModelName" = "thiefsw"
+	// motions picked from their player mode and speed). Garrett until the partner says which skin and weapon (v17).
+	+ObjProp "ModelName" = "expgarsw"
 	// struct sCreatureHandle, one enum field "Type" ("= Humanoid" stored garbage and crashed in creature create)
 	+ObjProp "Creature"
 	{
@@ -56,4 +56,20 @@ CreateArch "Default Avatar" "Default Avatar 3"
 
 CreateArch "Default Avatar" "Default Avatar 4"
 {
+}
+
+// v17: what the partner carries, as seen on this machine: a plain creature (no AI, no sounds) with the carried
+// body's model, posed with the body's own knocked-out motion and attached across the partner avatar's shoulders.
+CreateArch "Object" "TFC_BodyStandIn"
+{
+	+ObjProp "ModelName" = "mguard"
+	+ObjProp "Creature"
+	{
+		"Type" Humanoid
+	}
+	+ObjProp "ExtraLight"
+	{
+		"Amount (-1..1)" 0.5
+		"Additive?" TRUE
+	}
 }

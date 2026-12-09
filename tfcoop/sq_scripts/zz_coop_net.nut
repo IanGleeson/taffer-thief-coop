@@ -408,6 +408,10 @@ function TfcHudSetMarker(v, from)
     else TfcNetLog("settings (" + from + "): partnerMarker \"" + v + "\" is not both, tag, arrow or none - ignored");
 }
 
+// v17 partner avatar: what we report about ourselves, what the partner reported
+::TfcAv <- { skin = "garrett", sent = "", pSkin = "garrett", pWeap = "sword", applied = "", appliedAv = 0, dir = 0, act = "",
+             carryObj = 0, standin = 0, carryLink = 0, carryPending = 0 };
+
 ::TfcDeath <- { mode = "respawn", delay = 10.0, at = "partner", dead = false, partnerDead = false, ending = false,
                 start = null, startH = 0.0, deathSpot = null, trail = [], cam = 0, camLink = 0, fromHost = false,
                 view = "thirdPerson", dist = 4.0, height = 2.5, lookReq = false, hidAv = 0 };
@@ -435,6 +439,10 @@ function TfcDeathApply(st, from)
                 else D.height = (v < -2) ? -2.0 : (v > 10) ? 10.0 : v.tofloat();
             } else TfcNetLog("settings (" + from + "): " + k + " must be a number - ignored");
         } else if (k == "partnerMarker") TfcHudSetMarker(v, from);   // your own choice
+        else if (k == "skin") {   // your own choice (checked against ::TFC_SKINS when used)
+            if (typeof v == "string") ::TfcAv.skin = v;
+            else TfcNetLog("settings (" + from + "): skin must be a name - ignored");
+        }
         else if (k == "gold" || k == "shop") {}                         // the proxy reads these
         else TfcNetLog("settings (" + from + "): unknown setting \"" + k + "\" - ignored");
     }
@@ -1842,8 +1850,24 @@ function TfcCarryTick(plr)   // test=carry: the client picks a knocked-out guard
     if (me == 2 && C.body && (t == 14 || t == 22)) { Debug.Command("tfcoop_frob", C.body + ""); TfcSlog("carry test: client picks up " + C.body + " (t" + t + ")"); }
     if (me == 2 && C.body && (t == 18 || t == 26)) { Debug.Command("tfcoop_drop"); TfcSlog("carry test: client drops (t" + t + ")"); }
     if (C.body && !Link.AnyExist("Contains", 0, C.body) && (t == 19 || (t == 34 && me == 2))) {   // look at the body: 6 ft (client) / 7 ft to the side (host)
-        local bp = Object.Position(C.body), h = (me == 2) ? 35.5 : 125.5, r = h * PI / 180.0, d = (me == 2) ? 6.0 : 7.0;
-        Object.Teleport(plr, vector(bp.x - d * cos(r), bp.y - d * sin(r), Object.Position(plr).z), vector(0, 0, h));
+        // a clear spot only: the fixed one (6 ft back along heading 35.5) was inside the wall behind the client
+        // in runs ca4-cb20 - the client fell out of the world there, which looked like a carry bug
+        local bp = Object.Position(C.body), from = Object.Position(plr), h0 = (me == 2) ? 35.5 : 125.5, done = false;
+        local f0 = vector(), o0 = object(), lift = 3.0;   // our height above the floor here, kept at the new spot (a step there put the feet inside it)
+        if (Engine.ObjRaycast(from, from - vector(0, 0, 8), f0, o0, 1, 0, plr, C.body) == 1) lift = from.z - f0.z;
+        foreach (dh in [0.0, 45.0, -45.0, 90.0, -90.0, 135.0, -135.0, 180.0]) foreach (d in ((me == 2) ? [6.0, 4.5, 3.0] : [7.0, 5.0, 3.5])) {
+            if (done) break;
+            local h = h0 + dh, r = h * PI / 180.0, to = vector(bp.x - d * cos(r), bp.y - d * sin(r), from.z), eye = vector(bp.x, bp.y, from.z);
+            local hit = vector(), obj = object(), fl = vector();
+            if (Engine.ObjRaycast(eye, to, hit, obj, 1, 0, plr, C.body) != 0) continue;                    // a wall between the body and the spot
+            if (Engine.ObjRaycast(to + vector(0, 0, 2), to - vector(0, 0, 6), fl, obj, 1, 0, plr, C.body) != 1) continue;   // no floor below
+            if (fl.z > from.z - lift + 1.5) continue;                                                       // a step up of more than 1.5 ft
+            to.z = fl.z + lift;
+            Object.Teleport(plr, to, vector(0, 0, h));
+            done = true;
+            TfcSlog(format("carry test t%d: body at %s, %s moved from %s to %s (heading %.0f, %.1f ft, floor %.2f -> %.2f)", t, bp + "", (me == 2) ? "client" : "host", from + "", to + "", h, d, from.z - lift, fl.z));
+        }
+        if (!done) TfcSlog(format("carry test t%d: no clear spot to look at the body from - %s stays", t, (me == 2) ? "client" : "host"));
     }
     if (me == 1 && C.body && t == 29) { Debug.Command("tfcoop_frob", C.body + ""); TfcSlog("carry test: host picks up " + C.body); }
     if (me == 1 && C.body && t == 33) { Debug.Command("tfcoop_drop"); TfcSlog("carry test: host drops"); }
@@ -1905,6 +1929,336 @@ function TfcModShotsTick(plr)
     if (t == 26 && me == 1) { TfcSlog("modshots: done"); Quest.Set("MISSION_COMPLETE", 1, eQuestDataType.kQuestDataMission); DarkGame.EndMission(); }
 }
 
+// ---- v17: the partner's avatar looks and moves like them --------------------------------------------
+// Each player reports "<skin> <weapon>" (TfcAvState, on change and every 5 s) and its swings (TfcAvAct, from the
+// game's StartWindup / StartAttack / EndAttack messages on the player). The other machine gives the partner's
+// avatar the skin's model for that weapon (zz_coop_skins.nut: a sword model and a bow model) and plays the
+// motion through the proxy (tfcoop_avtags: once = until the motion ends, hold = again each time it ends).
+// The NPC motions need the model's actor tags ("withsword", "withbow"), or nothing matches.
+function TfcSkinRow(key)
+{
+    if (!("TFC_SKINS" in getroottable())) return ["garrett", "Garrett", "expgarsw", "expgarb", "withsword"];
+    foreach (sk in ::TFC_SKINS) if (sk[0] == key) return sk;
+    return ::TFC_SKINS[0];
+}
+
+function TfcWeaponKind()   // what our player holds: sword, blackjack, bow (any arrow) or none
+{
+    local w = 0;
+    try { w = DarkUI.InvWeapon(); } catch (e) {}
+    if (!w || !Object.Exists(w)) return "none";
+    local a = w;
+    for (local i = 0; i < 8 && a; i++) {
+        local n = Object.GetName(a).tolower();
+        if (n.find("blackjack") != null) return "blackjack";
+        if (n.find("sword") != null) return "sword";
+        local up = Object.Archetype(a);
+        if (!up || up == a) break;
+        a = up;
+    }
+    return "bow";
+}
+
+function TfcCarriedBody(plr)   // the creature our player carries, or 0
+{
+    foreach (l in Link.GetAll("Contains", plr)) {
+        local d = sLink(l).dest;
+        if (Object.Exists(d) && Object.InheritsFrom(d, "Creature")) return d;
+    }
+    return 0;
+}
+
+function TfcAvSend(plr, force)
+{
+    if (!Networking.IsMultiplayer() || Networking.NumPlayers() < 2) return;
+    local A = ::TfcAv, st = TfcSkinRow(A.skin)[0] + " " + TfcWeaponKind() + " " + TfcCarriedBody(plr);
+    if (st == A.sent && !force) return;
+    if (st != A.sent) TfcSlog("avatar: we look like " + st);
+    A.sent = st;
+    Networking.Broadcast(plr, "TfcAvState", false, st);
+}
+
+function TfcAvApply(av, data)   // the partner's "<skin> <weapon>"
+{
+    local p = split(data, " ");
+    if (p.len() < 2) return;
+    local A = ::TfcAv;
+    A.pSkin = p[0]; A.pWeap = p[1];
+    try { TfcAvCarry(av, (p.len() > 2) ? p[2].tointeger() : 0); } catch (e) { TfcNetLog("avatar carry: " + e); }
+    local sk = TfcSkinRow(p[0]), model = (p[1] == "bow") ? sk[3] : sk[2];
+    if (model == A.applied && av == A.appliedAv) return;
+    Property.SetSimple(av, "ModelName", model);
+    A.applied = model; A.appliedAv = av;
+    TfcSlog("avatar: partner is " + data + ", model " + model);
+}
+
+// What the partner carries: a plain creature with the body's model (TFC_BodyStandIn: no AI, so no guard can find it
+// and it makes no sound), posed by the proxy with the knockout fall (tfcoop_pose), then attached across the
+// avatar's shoulders (CreatureAttachment at the abdomen joint, placed by tfcoop_attachxf; run cp4). It waits out of
+// sight while it falls (the avatar script attaches it 0.7 s later: TfcCarryAttach).
+function TfcAvCarryClear()
+{
+    local A = ::TfcAv;
+    if (A.carryLink) try { Link.Destroy(A.carryLink); } catch (e) {}
+    if (A.standin && Object.Exists(A.standin)) Object.Destroy(A.standin);
+    A.standin = 0; A.carryLink = 0; A.carryObj = 0; A.carryPending = 0;
+}
+function TfcAvCarry(av, o)
+{
+    local A = ::TfcAv;
+    if (o == A.carryObj && (!o || (A.standin && Object.Exists(A.standin)))) return;
+    TfcAvCarryClear();
+    if (!o || !Object.Exists(o)) return;
+    // local only from the start: a networked stand-in and its link would be copied to the partner, whose copy of
+    // our avatar is their own player (run ca4: the client's Garrett got the creature attached and fell out of the world)
+    local s = Object.BeginCreate(Object.Named("TFC_BodyStandIn"));
+    Property.SetSimple(s, "NetworkCategory", 0);
+    Object.EndCreate(s);
+    local model = Property.Get(o, "ModelName");
+    if (model) Property.SetSimple(s, "ModelName", model);
+    Object.Teleport(s, Object.Position(av) + vector(0, 0, -60.0), vector(0, 0, 0));
+    try { Physics.DeregisterModel(s); } catch (e) {}
+    Debug.Command("tfcoop_pose", s + " crumple, knockout, withsword");
+    A.carryObj = o; A.standin = s; A.carryPending = 3;   // attached by our player's 0.25 s poll after ~0.75 s (proxies get no timers)
+    TfcSlog("avatar: partner carries " + o + " (" + model + "), stand-in " + s + " (local only " + Networking.LocalOnly(s) + ")");
+}
+function TfcAvCarryAttach(av)
+{
+    local A = ::TfcAv;
+    A.carryPending = 0;
+    if (!av || !A.standin || !Object.Exists(A.standin)) return;
+    local had = Physics.HasPhysics(A.standin);
+    try { Physics.DeregisterModel(A.standin); } catch (e) {}   // the pose gives the creature its physics back; attached, it would push the avatar
+    TfcSlog("avatar: stand-in " + A.standin + " physics " + had + " -> " + Physics.HasPhysics(A.standin));
+    local l = Link.Create("CreatureAttachment", av, A.standin);
+    LinkTools.LinkSetData(l, "Joint", 3);   // abdomen
+    Debug.Command("tfcoop_attachxf", l + " -0.45 0 1.6 90 0 180");   // across the shoulders, face down
+    A.carryLink = l;
+}
+
+function TfcAvAction(data)   // the partner's swing: windup / attack / end
+{
+    local A = ::TfcAv, tags = TfcSkinRow(A.pSkin)[4], bow = A.pWeap == "bow";
+    if (data == "windup") {
+        Debug.Command("tfcoop_avtags", bow ? "hold rangedcombat, withbow" : "hold stand, meleecombat, " + tags);
+    } else if (data == "attack") {
+        if (bow) { Debug.Command("tfcoop_avtags", "off"); A.act = data; return; }
+        local t;
+        if (A.pWeap == "blackjack") t = "meleecombat, attack, specialattack, " + tags;   // overhead
+        else { t = "meleecombat, attack, direction " + [0, 5, 6][A.dir % 3] + ", " + tags; A.dir++; }
+        Debug.Command("tfcoop_avtags", "once " + t);
+    } else if (data == "end") {
+        if (A.act == "windup") Debug.Command("tfcoop_avtags", "off");   // wound up, never swung
+    }
+    A.act = data;
+}
+
+// test=avanim (v17 research): what the partner's avatar can show. The client steps 8 ft ahead, the host stands
+// 7 ft in front of it looking back; then the host tries one thing every 3 s on the client's avatar (motion tags
+// through the proxy's tfcoop_avtags, Puppet.PlayMotion, MeshTex, CreatureAttachment, ModelName). The harness takes
+// the pictures. Phase 1 = the client's real sword swings (what the avatar does today, and which attack messages
+// reach the scripts).
+::TFC_AVANIM <- [
+    ["swing", "the client swings its sword"],
+    ["model", "expgarsw"],
+    ["tags", "once meleecombat, attack, direction 0, withsword"],
+    ["tags", "once meleecombat, attack, direction 5, withsword"],
+    ["tags", "once meleecombat, attack, direction 6, withsword"],
+    ["tags", "once meleecombat, attack, specialattack, withsword"],
+    ["tags", "once receivewound, withsword"],
+    ["tags", "once meleecombat, receivewound, withsword"],
+    ["tags", "once crumple, knockout, withsword"],
+    ["meshtex", "copy"],
+    ["model", "expgar"],
+    ["attach", "blacjack 10"],
+    ["model", "expgarb"],
+    ["tags", "once rangedcombat, withbow"],
+];
+function TfcAvAnimSay(s) { TfcSlog("avanim: " + s); }
+function TfcAvAnimTick(plr)
+{
+    local me = Networking.MyPlayerNum(), t = ::TfcNet.tick;
+    if (!("avanim" in ::TfcNet)) {
+        ::TfcNet.avanim <- { start = null, h = 0.0, ph = 0, made = [] };
+        if (::TFC_TEST == "skins") {
+            ::TfcHud.marker = "none";   // clean pictures (make_skins.py previews)
+            ::TFC_AVANIM = [["swing", "the client swings its sword"]];
+            foreach (k, sk in ::TFC_SKINS) ::TFC_AVANIM.append(["skinsw", k + ""]);
+            foreach (k, sk in ::TFC_SKINS) ::TFC_AVANIM.append(["skinbw", k + ""]);
+        }
+        if (::TFC_TEST == "carryfit")   // which way the attachment offset axes point (abdomen joint)
+        {
+            ::TFC_AVANIM = [["swing", "-"], ["standin", "-"], ["carry", "3"]];
+            foreach (xf in ["-0.45 0 1.6 90 0 180", "-0.45 0 1.6 90 0 0", "0 -0.55 1.5 0 0 180", "0 -0.55 1.5 0 -12 180"])
+                foreach (v in ["front", "side", "back"]) ::TFC_AVANIM.append(["xfview", v + " " + xf]);
+        }
+        if (::TFC_TEST == "carrypose")   // a plain creature stand-in posed with the real body's knockout motion
+            ::TFC_AVANIM = [["swing", "-"], ["kogod", "-"], ["standin2", "-"], ["pose", "crumple, knockout, withsword"], ["carry", "3"],
+                            ["xfview", "front -0.45 0 1.6 90 0 180"], ["xfview", "side -0.45 0 1.6 90 0 180"], ["xfview", "back -0.45 0 1.6 90 0 180"]];
+        if (::TFC_TEST == "carryshow")   // the real thing: the client picks a body up, the host looks from three sides
+            ::TFC_AVANIM = [["swing", "-"], ["bodyprep", "-"], ["clientfrob", "-"], ["view", "front"], ["view", "side"], ["view", "back"],
+                            ["clientdrop", "-"], ["view", "front"]];
+        if (::TFC_TEST == "carrylook")   // how a carried body could look on the partner's avatar
+            ::TFC_AVANIM = [["swing", "-"], ["standin", "-"], ["carry", "6"], ["carry", "2"], ["carry", "3"], ["carry", "5"]];
+        if (::TFC_TEST == "swings") {   // the harness swings the client's weapons; the host's view is photographed
+            ::TFC_AVANIM = [];
+            if (me == 2) ::TfcAv.skin = "garrett_blue";
+        }
+    }
+    local A = ::TfcNet.avanim;
+    if (t == 8) {
+        A.start = Object.Position(plr); A.h = Object.Facing(plr).z;
+        if (me == 2) {
+            Object.Teleport(plr, Object.ObjectToWorld(plr, vector(8.0, 0, 0)), Object.Facing(plr));
+            TfcAvAnimSay("client stepped 8 ft ahead to " + Object.Position(plr) + " heading " + A.h);
+        }
+    }
+    if (me != 1) return;
+    if (t == 9) {
+        if (::TFC_TEST == "carryfit") {   // three-quarter view: ahead and to the side, looking at the client
+            local cp = Object.ObjectToWorld(plr, vector(8.0, 0, 0)), hp = Object.ObjectToWorld(plr, vector(13.0, -5.0, 0));
+            Object.Teleport(plr, hp, vector(0, 0, atan2(cp.y - hp.y, cp.x - hp.x) * 57.29578));
+        } else   // the host: 15 ft ahead, turned round (the client 7 ft in front, facing us)
+            Object.Teleport(plr, Object.ObjectToWorld(plr, vector(15.0, 0, 0)), vector(0, 0, A.h + 180.0));
+        local av = TfcPartnerAvatar();
+        TfcAvAnimSay("host at " + Object.Position(plr) + ", client avatar " + av + (av ? " at " + Object.Position(av) + " model " + Property.Get(av, "ModelName") : ""));
+        TfcAvAnimSay("Puppet service " + ("Puppet" in getroottable()));
+    }
+    if (t < 12 || (t - 12) % 3 != 0) return;
+    local i = (t - 12) / 3;
+    local av = TfcPartnerAvatar();
+    if (i >= ::TFC_AVANIM.len() || !av) {
+        if (i == ::TFC_AVANIM.len()) { Debug.Command("tfcoop_avtags", "off"); TfcAvAnimSay("done"); }
+        return;
+    }
+    local kind = ::TFC_AVANIM[i][0], arg = ::TFC_AVANIM[i][1], res = "";
+    if (kind == "skinsw" || kind == "skinbw") {   // test=skins: the gallery
+        local sk = ::TFC_SKINS[arg.tointeger()], bow = kind == "skinbw";
+        Debug.Command("tfcoop_avtags", "off");
+        Property.SetSimple(av, "ModelName", bow ? sk[3] : sk[2]);
+        if (bow) Debug.Command("tfcoop_avtags", "once rangedcombat, withbow");
+        TfcAvAnimSay(format("phase %d %s %s (%s) model %s", i + 1, kind, sk[0], sk[1], bow ? sk[3] : sk[2]));
+        return;
+    }
+    if (kind != "tags" && kind != "swing") Debug.Command("tfcoop_avtags", "off");
+    if (kind == "kogod") {   // knock out the guard nearest the avatar (the real one), note his motion as he falls
+        local best = 0, bd = 1e9, ap = Object.Position(av);
+        for (local j = 2; j < 6000; j++) {
+            if (!Object.Exists(j) || !Object.InheritsFrom(j, "Human") || Object.InheritsFrom(j, "Avatar")) continue;
+            local d = (Object.Position(j) - ap).Length();
+            if (d < bd) { bd = d; best = j; }
+        }
+        ActReact.Stimulate(best, Object.Named("Knockout"), 10.0, 0);
+        A.koGuard <- best;
+        local gm = "?"; try { gm = Puppet.GetMotion() + ""; } catch (e) { gm = "error " + e; }
+        res = "guard " + best + " knocked out, GetMotion() " + gm;
+    } else if (kind == "standin2") {
+        local g = A.koGuard, m = arg;
+        local o = Object.Create(Object.Named("TFC_BodyStandIn"));
+        Property.SetSimple(o, "ModelName", Property.Get(g, "ModelName"));
+        Object.Teleport(o, Object.ObjectToWorld(av, vector(0, 4.0, 0)), vector(0, 0, 0));
+        local ok = (m != "-") ? Puppet.PlayMotion(o, m) : "-";
+        A.standin <- o;
+        res = "stand-in " + o + " model " + Property.Get(g, "ModelName") + ", guard motion '" + m + "', PlayMotion " + ok + ", local " + Networking.LocalOnly(o) + ", physics " + Physics.HasPhysics(o);
+    } else if (kind == "pose") {
+        Debug.Command("tfcoop_pose", A.standin + " " + arg);
+        res = "stand-in " + A.standin;
+    } else if (kind == "puppet2") {
+        res = "PlayMotion " + arg + " -> " + Puppet.PlayMotion(A.standin, arg);
+    } else if (kind == "standin") {   // a local copy of the nearest guard, knocked out, lying beside the avatar
+        local best = 0, bd = 1e9, ap = Object.Position(av);
+        for (local j = 2; j < 6000; j++) {
+            if (!Object.Exists(j) || !Object.InheritsFrom(j, "Human") || Object.InheritsFrom(j, "Avatar")) continue;
+            local d = (Object.Position(j) - ap).Length();
+            if (d < bd) { bd = d; best = j; }
+        }
+        if (!best) { TfcAvAnimSay("phase " + (i + 1) + " standin: no guard"); return; }
+        local o = Object.BeginCreate(Object.Archetype(best));
+        try { Property.SetSimple(o, "NetworkCategory", 0); } catch (e) { res += "(netcat " + e + ") "; }
+        Object.EndCreate(o);
+        Object.Teleport(o, Object.ObjectToWorld(av, vector(0, 4.0, 0)), vector(0, 0, 0));
+        ActReact.Stimulate(o, Object.Named("Knockout"), 10.0, 0);
+        try { Property.Set(o, "ExtraLight", "Amount (-1..1)", 0.5); Property.Set(o, "ExtraLight", "Additive?", true); } catch (e) {}
+        A.standin <- o;
+        res = "standin " + o + " (" + Object.GetName(Object.Archetype(o)) + ") local " + Networking.LocalOnly(o);
+    } else if (kind == "bodyprep") {   // the nearest guard, knocked out, lying 3 ft in front of the client's avatar
+        local best = 0, bd = 1e9, ap = Object.Position(av);
+        for (local j = 2; j < 6000; j++) {
+            if (!Object.Exists(j) || !Object.InheritsFrom(j, "Human") || Object.InheritsFrom(j, "Avatar")) continue;
+            local d = (Object.Position(j) - ap).Length();
+            if (d < bd) { bd = d; best = j; }
+        }
+        ActReact.Stimulate(best, Object.Named("Knockout"), 10.0, 0);
+        Object.Teleport(best, Object.ObjectToWorld(av, vector(3.0, 0, 0)), vector(0, 0, 0));
+        A.body <- best;
+        res = "guard " + best;
+    } else if (kind == "clientfrob" || kind == "clientdrop") {
+        Networking.Broadcast(plr, "TfcTestCarry", false, (kind == "clientfrob") ? A.body + "" : "drop");
+        res = "asked the client";
+    } else if (kind == "view") {
+        local h = Object.Facing(av).z * 0.01745329, fx = cos(h), fy = sin(h);
+        local c = Object.Position(av), d = (arg == "front") ? vector(fx, fy, 0) : (arg == "side") ? vector(fy, -fx, 0) : vector(-fx, -fy, 0);
+        local hp = c + d * 7.0;
+        Object.Teleport(plr, hp, vector(0, 0, atan2(c.y - hp.y, c.x - hp.x) * 57.29578));
+        res = arg + " view";
+    } else if (kind == "xfview") {   // host moves to look at the client's avatar from the front / its right side / behind
+        local sp = arg.find(" "), view = arg.slice(0, sp), xf = arg.slice(sp + 1);
+        local h = Object.Facing(av).z * 0.01745329, fx = cos(h), fy = sin(h), lx = -fy, ly = fx;
+        local c = Object.Position(av), d = (view == "front") ? vector(fx, fy, 0) : (view == "side") ? vector(-lx, -ly, 0) : vector(-fx, -fy, 0);
+        local hp = c + d * 7.0;
+        Object.Teleport(plr, hp, vector(0, 0, atan2(c.y - hp.y, c.x - hp.x) * 57.29578));
+        Debug.Command("tfcoop_attachxf", A.carryLink + " " + xf);
+        res = view + " view";
+    } else if (kind == "xf") {
+        Debug.Command("tfcoop_attachxf", A.carryLink + " " + arg);
+        res = "link " + A.carryLink;
+    } else if (kind == "carry") {
+        local o = ("standin" in A) ? A.standin : 0;
+        if (!o) { TfcAvAnimSay("phase " + (i + 1) + " carry: no standin"); return; }
+        if ("carryLink" in A && A.carryLink) try { Link.Destroy(A.carryLink); } catch (e) {}
+        try { Physics.DeregisterModel(o); res += "physics off; "; } catch (e) { res += "(physics " + e + ") "; }
+        local l = Link.Create("CreatureAttachment", av, o);
+        LinkTools.LinkSetData(l, "Joint", arg.tointeger());
+        A.carryLink <- l;
+        res += "attached at joint " + LinkTools.LinkGetData(l, "Joint") + ", AI_Mode " + Property.Get(o, "AI_Mode");
+    }
+    try {
+        if (kind == "tags") Debug.Command("tfcoop_avtags", arg);
+        else if (kind == "puppet") res = "PlayMotion -> " + Puppet.PlayMotion(av, arg);
+        else if (kind == "meshtex" && arg == "copy") {
+            Property.CopyFrom(av, "MeshTex", Object.Named("TFC_MeshTexTest"));
+            res = "copied: possessed " + Property.Possessed(av, "MeshTex") + " " + Property.Get(av, "MeshTex", "texture in model") + " -> " + Property.Get(av, "MeshTex", "replace with");
+        } else if (kind == "meshtex") {
+            local w = split(arg, " ");
+            try { Property.Add(av, "MeshTex"); } catch (e) { res += "(add: " + e + ") "; }
+            res += "possessed " + Property.Possessed(av, "MeshTex") + " ";
+            Property.Set(av, "MeshTex", "texture in model", w[0]);
+            Property.Set(av, "MeshTex", "replace with", w[1]);
+            res += "MeshTex now " + Property.Get(av, "MeshTex", "texture in model") + " -> " + Property.Get(av, "MeshTex", "replace with");
+        } else if (kind == "actortags") {
+            try { Property.SetSimple(av, "MotActorTagList", arg); } catch (e) { res += "(set: " + e + ") "; }
+            res += "possessed " + Property.Possessed(av, "MotActorTagList") + " value " + Property.Get(av, "MotActorTagList");
+            Debug.Command("tfcoop_avtags", "once meleecombat, attack, direction 0");
+        } else if (kind == "attach") {
+            local sp = arg.find(" "), model = arg.slice(0, sp), joint = arg.slice(sp + 1);
+            local o = Object.Create(Object.Named("Marker"));
+            A.made.append(o);
+            Property.SetSimple(o, "ModelName", model);
+            try { Property.SetSimple(o, "RenderType", 0); } catch (e) { res += "(RenderType: " + e + ") "; }
+            local l = Link.Create("CreatureAttachment", av, o);
+            try { LinkTools.LinkSetData(l, "Joint", joint.tointeger()); } catch (e) { res += "(joint: " + e + ") "; }
+            res += "link " + l + " joint " + LinkTools.LinkGetData(l, "Joint") + ", obj " + o + " at " + Object.Position(o);
+        } else if (kind == "model") {
+            foreach (o in A.made) if (Object.Exists(o)) Object.Destroy(o);
+            A.made = [];
+            Property.Remove(av, "MeshTex");
+            Property.SetSimple(av, "ModelName", arg);
+            res = "ModelName now " + Property.Get(av, "ModelName");
+        }
+    } catch (e) { res += " ERROR " + e; }
+    TfcAvAnimSay(format("phase %d %s %s %s", i + 1, kind, arg, res));
+}
+
 class ZZCoopNet extends SqRootScript
 {
     // Runs when the mission loads (before the shop) and again when gameplay starts.
@@ -1915,6 +2269,17 @@ class ZZCoopNet extends SqRootScript
 
     // mission ending or a save being loaded: give back the HUD pictures (they outlive the scripts)
     function OnEndScript() { try { TfcHudRelease(); } catch (e) {} }
+    // v17: our swings, for the partner's copy of our avatar
+    function TfcSwing(what)
+    {
+        if (!Networking.IsMultiplayer() || Networking.NumPlayers() < 2) return;
+        TfcAvSend(self, false);   // the weapon first, so the right motion is picked
+        Networking.Broadcast(self, "TfcAvAct", false, what);
+        if (("TFC_TEST" in getroottable()) && (::TFC_TEST == "avanim" || ::TFC_TEST == "swings" || ::TFC_TEST.find("combat") == 0)) TfcSlog("avatar: we swing (" + what + ", " + TfcWeaponKind() + ")");
+    }
+    function OnStartWindup() { TfcSwing("windup"); }
+    function OnStartAttack() { TfcSwing("attack"); }
+    function OnEndAttack() { TfcSwing("end"); }
 
     function OnBeginScript()
     {
@@ -1971,6 +2336,8 @@ class ZZCoopNet extends SqRootScript
             try { TfcKitPut(self); } catch (e) { TfcNetLog("kit: putting the gear back failed " + e); }
         } else if (n == "TfcLidPoll") {
             try { TfcPollLids(); } catch (e) { TfcNetLog("lid poll error " + e); }
+            try { TfcAvSend(self, false); } catch (e) {}
+            if (::TfcAv.carryPending > 0 && --::TfcAv.carryPending == 0) try { TfcAvCarryAttach(TfcPartnerAvatar()); } catch (e) { TfcSlog("avatar carry attach: " + e); }
             SetOneShotTimer("TfcLidPoll", 0.25);
         } else if (n == "TfcNetWatch") {
             ::TfcNet.tick++;
@@ -1985,6 +2352,7 @@ class ZZCoopNet extends SqRootScript
             try { TfcLootReport(self); } catch (e) { TfcNetLog("loot report error " + e); }
             try { TfcLootMirror(self); } catch (e) { TfcNetLog("loot goals error " + e); }
             if (::TfcNet.tick % 5 == 2) try { TfcGearReport(self); } catch (e) { TfcNetLog("gear report error " + e); }
+            if (::TfcNet.tick % 5 == 4) try { TfcAvSend(self, true); } catch (e) {}   // v17: late joiners, a new avatar
             local who = (Networking.MyPlayerNum() == 1) ? "host" : "client";
             foreach (o, last in ::TfcNet.watch) {
                 local st = TfcItemState(o);
@@ -2040,7 +2408,7 @@ class ZZCoopNet extends SqRootScript
                         Object.Teleport(self, Object.ObjectToWorld(self, vector(8.0, 0, 0)), Object.Facing(self));
                         TfcSlog("hud test: client stepped 8 ft ahead");
                     } else { ::TfcNet.hudPhase <- 0; ::TfcNet.hudH <- Object.Facing(self).z; }
-                } else if (::TFC_TEST != "econ" && ::TFC_TEST.find("combat") != 0 && ::TFC_TEST.find("extras") != 0 && ::TFC_TEST != "kit" && ::TFC_TEST != "testbed" && ::TFC_TEST != "modshots" && ::TFC_TEST.find("carry") != 0 && ::TFC_TEST.find("stats") != 0) TfcPlaceTest(self, ::TFC_TEST);
+                } else if (::TFC_TEST != "econ" && ::TFC_TEST.find("combat") != 0 && ::TFC_TEST.find("extras") != 0 && ::TFC_TEST != "kit" && ::TFC_TEST != "testbed" && ::TFC_TEST != "modshots" && ::TFC_TEST.find("carry") != 0 && ::TFC_TEST.find("stats") != 0 && ["avanim", "skins", "swings", "carrylook", "carryfit", "carrypose", "carryshow"].find(::TFC_TEST) == null) TfcPlaceTest(self, ::TFC_TEST);
             }
             if (("hudPhase" in ::TfcNet) && ::TfcNet.hudPhase < 4 && ::TfcNet.tick >= 11 + 3 * ::TfcNet.hudPhase) {
                 local ph = ++::TfcNet.hudPhase;
@@ -2053,6 +2421,7 @@ class ZZCoopNet extends SqRootScript
             if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "modshots") try { TfcModShotsTick(self); } catch (e) { TfcNetLog("modshots error " + e); }
             if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "carry") try { TfcCarryTick(self); } catch (e) { TfcNetLog("carry error " + e); }
             if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "carryk") try { TfcCarryKTick(self); } catch (e) { TfcNetLog("carryk error " + e); }
+            if (("TFC_TEST" in getroottable()) && ["avanim", "skins", "swings", "carrylook", "carryfit", "carrypose", "carryshow"].find(::TFC_TEST) != null) try { TfcAvAnimTick(self); } catch (e) { TfcSlog("avanim error " + e); }
             if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "testbed" && ::TfcNet.tick == 8) try { TfcTestbed(self); } catch (e) { TfcNetLog("testbed error " + e); }
             if (("TFC_TEST" in getroottable()) && (::TFC_TEST == "kit" || ::TFC_TEST == "testbed") && ::TfcNet.tick == 5)   // hands-on sessions: tools for both
                 foreach (a in ["lockpicksm", "lockpicklg", "flashbomb", "mine", "Noise", "ropearrow"]) {
@@ -2260,6 +2629,17 @@ class TfcAvatar extends SqRootScript
 {
     // the client's log lines (its own darkscript.log is lost when two copies share one PC)
     function OnTfcLog() { print("[COOP][remote] " + message().data); }
+    function OnTfcTestCarry()   // test=carryshow (client): the host asks us to pick a body up / put it down
+    {
+        local d = message().data + "";
+        if (d == "drop") Debug.Command("tfcoop_drop"); else Debug.Command("tfcoop_frob", d);
+        TfcSlog("carryshow: client " + d);
+    }
+    function OnTfcAvState()   // v17
+    {
+        try { ::TfcAvApply(self, message().data + ""); } catch (e) { TfcNetLog("avatar state: " + e); }
+    }
+    function OnTfcAvAct() { try { ::TfcAvAction(message().data + ""); } catch (e) { TfcNetLog("avatar action: " + e); } }
     function OnTfcLiftBody() { try { ::TfcLiftBody(message().data); } catch (e) { print("[COOP] lift body " + e); } }
     function OnTfcCarryBody() { ::TfcNet.carry <- { body = message().data.tointeger() }; }
     function OnTimer()   // host: a body the partner put down, waiting for the avatar to let go of it (data "<obj> <tries>")
@@ -2278,6 +2658,7 @@ class TfcAvatar extends SqRootScript
     function OnTfcBodyDrop()   // host: the partner let go of a body
     {
         local o = message().data.tointeger();
+        try { ::TfcAvCarryClear(); } catch (e) {}   // v17: the stand-in off our copy of their avatar before the body is thrown from it
         try { if (!::TfcBodyPut(self, o, 0)) SetOneShotTimer("TfcBodyPut", 0.1, o + " 1"); } catch (e) { TfcNetLog("body drop: " + e); }
     }
     function OnTfcBodyBack() { try { ::TfcBodyBack(message().data.tointeger()); } catch (e) { TfcNetLog("body back: " + e); } }

@@ -222,6 +222,9 @@ local CHOICES = {
     gold = { { "own", "what they stole themselves" }, { "shared", "everything both players stole" }, { "split", "half of what both players stole" } },
     shop = { { "separate", "each player has their own" }, { "shared", "shared: what one buys is gone for the other" } },
     partnerMarker = { { "both", "name over them, arrow when off screen" }, { "tag", "their name over them" }, { "arrow", "an arrow when off screen" }, { "none", "nothing" } },
+    -- skins (written by make_skins.py)
+    skin = { { "garrett", "Garrett" }, { "thief", "Purple-hooded thief" }, { "guard", "City watch" }, { "bafford", "Bafford's guard" }, { "mage", "Mage tower guard" }, { "hammer", "Hammerite" }, { "garrett_red", "Garrett, crimson" }, { "garrett_blue", "Garrett, midnight blue" }, { "garrett_green", "Garrett, forest green" }, { "garrett_grey", "Garrett, ash grey" }, { "thief_red", "Thief, red hood" } },
+    -- end skins
 }
 
 local function choice_label(key, value)
@@ -804,12 +807,17 @@ function coop.refresh_settings(doc, st)
     end
     row("watchView", "While dead, watch the other player", st.watchView)
     row("partnerMarker", "Show where the other player is", st.partnerMarker or "both")
+    row("skin", "How you look to the other player", st.skin or "garrett")
     local help = "Click a line to change it. Changes count from the next mission start."
     if st.role == 2 then
-        help = "The host decides what happens when a player dies, how the shop money is shared and whether the shop's stock is shared. How you watch the other player and how you see where they are is up to you. Changes count from the next mission start."
+        help = "The host decides what happens when a player dies, how the shop money is shared and whether the shop's stock is shared. How you watch the other player, how you see where they are and how you look to them is up to you. Changes count from the next mission start."
     end
     set_html(doc, "coop_info", "")
     set_html(doc, "coop_lists", rows)
-    set_html(doc, "coop_extra", "<coop_help>" .. help .. "</coop_help>")
+    -- v17: a picture of the chosen look (make_skins.py previews: with a sword, and drawing a bow)
+    local skin = "garrett"
+    for _, c in ipairs(CHOICES.skin) do if c[1] == st.skin then skin = c[1] end end
+    set_html(doc, "coop_extra", '<coop_skinprev><img src="/menu/skins/' .. skin .. '.png" /></coop_skinprev>'
+        .. "<coop_help>" .. help .. "</coop_help>")
     set_buttons(doc, { { "Done", "coop.settings_done()" } })
 end

@@ -1,0 +1,107 @@
+# Partner avatar: skins, weapons, attack and carry animations (research, 9 December 2026)
+
+Static research (Ghidra on Thief1Remastered.exe and SystemShock2Remastered.exe, archive listings), then three in-game runs (av1-av3, below).
+
+## Test results (runs av1-av3, test=avanim + coop_run `avanim [phases=N]`)
+
+Harness: the client steps 8 ft ahead, the host stands 7 ft in front of it looking back and tries one thing every 3 s on the client's avatar (TfcAvAnimTick, list ::TFC_AVANIM); proxy test command `tfcoop_avtags once|hold|off <tags>` makes the partner's avatar play tags through GhostTagsHook. Pictures: %TEMP%\tfcoop_runs\av3_av_pNNa/b.png.
+
+Works:
+- Attacks need the actor tag: "meleecombat, attack, direction 0|5|6, withsword" and "meleecombat, attack, specialattack, withsword" all play full sword swings (side slash, high swing, low swing, overhead). Without "withsword" nothing matches (sword NPCs carry MotActorTagList "WithSword 0", archers "WithBow 0", in dark.gam).
+- "meleecombat, block, withsword" (block), "stand, meleecombat, withsword" (guard stance), "receivewound, withsword" and "meleecombat, receivewound, withsword" (hit flinches), "crumple, knockout, withsword" (falls), "rangedcombat, withbow" (full bow draw and aim), "locomote, withtray" (walk, arm forward).
+- A one-shot motion must be protected until it ends: the original picker cuts it off with "stand" on the next frame (av1/av2 showed nothing for "once" tags). The hook now returns "no new motion" until motionDone.
+- ModelName set on the live avatar takes effect at once: thiefsw -> expgarsw (HD Garrett, sword) -> expgarb (HD Garrett, bow + quiver). Property.Get still returns the previous name right after the set. expgar (no weapon) is the old low-poly model.
+- CreatureAttachment link to the avatar works with an integer Joint (0 N/A, 1 Head, 2 Neck, 3 Abdomen, 4 Butt, 5/6 L/R Shoulder, 7/8 Elbow, 9/10 Wrist, 11/12 Fingers, 13/14 Hip, 15/16 Knee, 17/18 Ankle, 19/20 Toe, 21 Tail). A name string sets 0. A Marker with ModelName blacjack at joint 10 shows behind the hand: needs rel pos/rot. An attached mguard mesh renders unposed.
+- StartWindup / StartAttack / EndAttack reach the PLAYER's script (OnStartWindup etc. on Garrett) for every sword swing, from 0. Sender side needs no exe hook.
+- Puppet service exists in Squirrel; Puppet.PlayMotion(avatar, "humdrink") returned true but showed nothing (the ghost's motion coordinator owns the avatar).
+
+Doesn't work (yet):
+- MeshTex: Property.Set on its fields leaves them empty (duplicate field labels?); Property.CopyFrom from a DML archetype fills it (ND-plsword -> TFC_pink) but the sword stays unchanged on screen. Recolours would need mesh copies with renamed material names instead (plain strings in the LGMM .bin), untested.
+- MotActorTagList via Property.SetSimple: not possessed afterwards. Not needed: add "withsword"/"withbow" to the requested tags.
+- "stand, withtray": nothing.
+
+## What the avatar is today
+
+`Default Avatar` (tfcoop/dbmods/zz_coop_avatars.dml) is a Humanoid creature with the NPC thief mesh `thiefsw`. The engine's player-ghost code moves it and picks its motion from the sender's player mode and speed (FUN_140193AF0): stand / idlegesture / locomote (+direction, locourgent) / crouching / climbing / leaning / jumping. Our GhostTagsHook (dxgi_proxy.c) adds "crumple, die" for a dead player and for bodies.
+
+It never plays an attack, a bow draw, or anything for carrying a body, because Thief sends none of that (below). The sword in the screenshots is part of the `thiefsw` mesh and just hangs from the hand.
+
+## The engine already has the plumbing (from SS2), Thief leaves it empty
+
+| Piece | Where | What it does | Thief |
+|---|---|---|---|
+| GhostNotify(obj, bits) | 0x18F2C0 | ORs action bits into the local ghost (+0xCC) | Called only with 1 (an AI's death, 0x3D9160) and 0x10/0x20 (physics). Never 4 or 8. |
+| Action hook `[0xF71EAB8]` (obj, mode, bit) -> motion number | read in heartbeat build 0x194C60 | Sender turns bit 1/2/4/8 into a motion number, sent in the heartbeat; receiver plays that motion (0x193650 with empty tags plays ghost+0x78) | NULL |
+| Weapon hook `[0xF71EAB0]` (obj, weapon) | 0x18EFA0, 0x191000, GhostRecvHeartbeat 0x191FD0 | Receiver is told when the sender's weapon byte (local ghost +4) changes (heartbeat flag 0x200, byte +0x21) | NULL, and nothing sets the weapon byte |
+| Physics hook `[0xF71EAA8]` | GhostProcessRemote 0x193F10 | | NULL |
+
+SS2's versions (installed by 0x4B01F0):
+- Action hook 0x510410: bit 1 -> "crumple", 2 -> "receivewound", 4 -> "attack, meleecombat, direction 0" (or direction 5), 8 -> "rangedcombat" ("rangedcombat, crouching" when crouched). It looks the tags up in the motion database together with "Player" and returns the motion number.
+- Weapon hook 0x5103C0 -> 0x512170 attaches a weapon model to the avatar; 0x512030 maps the weapon archetype name to an index from a table ("Pistol", ...).
+
+## Motions Thief's humanoids have (exe strings + motiondb.bin)
+
+AI melee (the strings the AI combat code builds): `MeleeCombat 0,Attack 0,Direction 0` / `Direction 5` / `Direction 6`, `MeleeCombat 0,Attack 0,SpecialAttack 0`, `MeleeCombat 0,Block 0`, `Stand 0,MeleeCombat 0`, `MeleeCombat 0,ReceiveWound 0`, `Locomote 0,MeleeCombat 0,Direction n`. Also `Crumple 0,KnockOut 0`, `Crumple 0,Die 0`, `ReceiveWound 0, SevereWound 0`.
+
+Tag names in the DB also include RangedCombat, WithBow, ItemBow, WithSword, ItemSword, ReadyItem, BlackJack, Hammer, WithTray, AtChest, AtWaist, Unarmed. Bow motion names: d99bbegn / d99bdown / d99brelx, GABaim, bowFlex.
+
+No third-person body-carry motion exists. PlyrBodyCarry / PlyrCorpseCarry are first-person arm motions (playarm skeleton); `carry5.bin` is the first-person carry arm.
+
+## Script and property facts that help
+
+- Script messages `StartWindup`, `StartAttack`, `EndAttack` (sAttackMsg) exist. If they reach Squirrel on the player or the weapon, the sender needs no exe hook to notice a swing. To verify.
+- `Puppet` service with `PlayMotion(obj, motionName)` / `GetMotion` (cPuppetSrv). Plays a motion by name on a creature. To verify from Squirrel.
+- `CreatureAttachment` link (sCreatureAttachInfo: Joint, relative transform, Rot Mode, "Is Weapon?"): attach an object to a creature joint.
+- `MeshTex` property ("texture in model" -> "replace with"): swaps a mesh texture per object. A skin can be a texture swap without copying meshes.
+- `net_avatar` config: the archetype each player sends at sync (otherwise "Default Avatar <n>"). A per-player skin archetype can ride on this.
+
+## Models
+
+HD remaster meshes (mods/thiefee.kpf, same biped skeleton, all play the humanoid motions):
+
+| Mesh | Look | Weapon in mesh | HD textures |
+|---|---|---|---|
+| expgarsw | Garrett | sword | ND-thief, ND-plsword |
+| expgarb | Garrett | bow + quiver | ND-thiefbow, ND-bow, ND-mshquiver |
+| thiefsw | purple-hood thief (today's avatar) | sword | ND-thiefpsw |
+| thiefbow | thief | bow + quiver | ND-thiefpurp |
+| mguard / bowman2 | city guard | sword / bow | ND-newguard, ND-ghead |
+| opguarsw / opguabow | Bafford/opera guard | sword / bow | ND-opguard |
+| magswgu / magbowgu | mage guard | sword / bow | ND-magswgu |
+| exphamw2 (+ hambow) | Hammerite | hammer / bow | ND-hamold |
+| expserv2, unthglm, actorm ... | servants, commoners | none | |
+
+`expgar` (Garrett, no weapon) exists only low-poly (thief.kpf), not in the HD set. Weapon object models: obj/sword.bin, obj/BLACJACK.BIN, obj/bow.bin.
+
+## Options
+
+1. Attack and bow motions (sender: notice the swing / draw; receiver: play the motion)
+   - a. Our own route, reuses what already works: sender's script or a proxy hook notices the swing, sends a message; receiver's GhostTagsHook returns "meleecombat, attack, direction 0/5/6" (or the bow tags) once for that player's ghost. Same path that already plays "crumple, die".
+   - b. Native route: GhostNotify(player, 4 or 8) on the sender plus our own `[0xF71EAB8]` that turns the bit into a motion number. Sends inside the heartbeat, no extra message, but needs the motion-DB query function found in T1R.
+   - Blackjack: no AI blackjack swing, so use the overhead sword swing ("direction 0") with the blackjack attached.
+2. Weapon in hand: switch between the sword and bow mesh variants of the chosen skin, or keep one mesh, hide its baked sword with MeshTex (ND-plsword -> a transparent texture) and attach sword / blackjack / bow objects with CreatureAttachment. Second way also covers the blackjack and "nothing in hand".
+3. Carrying a body: observer-side stand-in body (local object, the carried guard's model) attached to the avatar's shoulder with CreatureAttachment, posed limp with Puppet.PlayMotion (KO or death fall end frame). Carrier pose: try `WithTray` stand/locomote (servant carrying a tray: both arms forward), else normal walk. Authoring a new carry motion means writing .mi/.mc files and adding them to motiondb.bin: possible, much bigger job.
+4. Skins: archetypes "TFC Skin <name>" under Default Avatar (ModelName + MeshTex), chosen per player in the Co-op settings, sent through net_avatar or our session messages. Recolours = new textures in our kpf (mesh/txt16, with a .mtl like the ND ones) plus MeshTex.
+
+## First test run (cheap, answers most open questions)
+
+Harness command that makes the partner's avatar play a list of tag sets in turn, a screenshot each: the attack directions, block, rangedcombat + bow motions, WithTray stand/locomote, ReadyItem. Same run: Puppet.PlayMotion from Squirrel, a CreatureAttachment sword/blackjack on the hand joint, MeshTex hiding ND-plsword, changing ModelName on the live avatar (expgarsw <-> expgarb), and whether StartAttack / StartWindup reach a Squirrel script.
+
+## Built (v17 work in progress, 9 December 2026, uncommitted)
+
+- Skins: `make_skins.py` writes recoloured HD mesh copies (tfcoop/mesh/tc*.bin/.cal: the cloth texture's 16-byte material name renamed) and textures (mesh/txt16/TC-*.png + the original .mtl), the skin table `sq_scripts/zz_coop_skins.nut` and the Settings page choices in coop.lua (between the skins markers). 11 skins: Garrett (+ crimson, midnight blue, forest green, ash grey), purple-hooded thief (+ red hood), City watch, Bafford's guard, Mage tower guard, Hammerite (exphams4; bow = old low-poly hambow). Gallery: %TEMP%\tfcoop_runs\sk1_gallery.png (test=skins). Dropped: City watch "red" (its texture is lavender in game: came out pink). build.py now packages `mesh/`. 7.2 MB of PNG: DDS would be smaller.
+- Setting `skin` (each player's own): tfc_session.c (S.skin, SkinOk, load/save/Put/CmdSet), coop.lua row "How you look to the other player", config/tp_coop.json default "garrett". The script reads it at load (TfcDeathApply -> ::TfcAv.skin).
+- Avatar state: each player sends TfcAvState "<skin> <none|sword|blackjack|bow>" (weapon from DarkUI.InvWeapon's archetype chain names; polled every 0.25 s, re-sent every 5 s); the receiver's TfcAvatar sets the skin's sword or bow model. Default Avatar model is now expgarsw.
+- Swings: OnStartWindup/OnStartAttack/OnEndAttack on the player -> TfcAvAct; receiver: windup = hold "stand, meleecombat, <tags>" (bow: hold "rangedcombat, withbow"), attack = once "meleecombat, attack, direction 0/5/6 (rotating), <tags>" (blackjack: specialattack = overhead; bow: off), end after a windup without attack = off. Run sw2: all relayed, pictures %TEMP%\tfcoop_runs\sw2_sheet.png.
+- Carry look experiment (test=carrylook, run cl2): a local copy of a guard (BeginCreate + NetworkCategory 0, knocked out with ActReact.Stimulate, Physics.DeregisterModel) attached by CreatureAttachment keeps its knocked-out pose and follows the joint. Joint 5 (left shoulder) and 2 (neck) read as a body over the shoulders; 6 and 3 clip. No offset: the link's relative transform isn't in the sdesc (only Joint, Rot Mode, Is Weapon?); a proxy write into the link data would allow placement. Not built into play yet: waiting for the user's look decision.
+- Open: blackjack shown as the sword model (attachment needs an offset baked or written by the proxy); hold-motions freeze the legs while walking.
+
+## Carried body and skin previews (later 9 December 2026, uncommitted)
+
+- Attachment placement: proxy `tfcoop_attachxf <link> x y z heading pitch bank` writes the CreatureAttachment link data (relation [0x1507D80], IRelation vt+0x68 GetData: int joint, ushort flags at +6, float rot[9] at +8, pos[3] at +0x2C; the per-frame placement 0x3FAE0 reads them every frame). Abdomen-joint axes (run cf1): x forward, y left, z up; heading 90 lays a lying body across the shoulders.
+- Pose for a creature with no AI: proxy `tfcoop_pose <obj> <tags>` does what GhostProcessRemote does: coordinator 0x51E40(3), bind vt+0x18(creature from manager [0x19D4350] +0x168 index / +0x148 table +8), mode 0x40410(obj, 3), then the play function 0x193650 with a zeroed 0xE8 record holding obj at +0 and the coordinator at +0x70. Records are keyed by creature pointer. Puppet.PlayMotion does nothing on such a creature (run cp3); Puppet.GetMotion takes no object.
+- Stand-in: DML archetype TFC_BodyStandIn (Object + Creature Humanoid + ExtraLight), created LOCAL ONLY (BeginCreate, NetworkCategory 0, EndCreate) with the carried body's ModelName, posed "crumple, knockout, withsword", kept 60 ft below while it falls, then physics removed (the pose gives creature physics back; attached, it pushed the avatar) and attached at joint 3 with "-0.45 0 1.6 90 0 180" (across the shoulders, face down). No AI: guards can't "find" it (T1R has Notices Bodies / Found body). Each player's TfcAvState now carries the body it holds ("<skin> <weapon> <body>"); the other copy shows / removes the stand-in; the host also removes it when the partner's drop arrives, before throwing the body from the avatar. Timers don't fire on the avatar (a proxy): the attach is done by our player's 0.25 s poll. Run cs1 (test=carryshow): front, side and back pictures, gone after the drop.
+- The "carry bug" (runs ca4-cb21: after the client's drop its player fell out of the world, mission breach goals fired) was the TEST: test=carry teleports each player to look at the dropped body (t19, fixed spot 6 ft back along heading 35.5), and from the client's current start spot that point is inside solid geometry (a raycast starting inside a solid sees no wall). Fixed in the test: tries 8 headings x 3 distances, needs a clear line from the body and floor below with the downward ray starting 2 ft higher, and keeps the player's height above the floor (run cb22: client stays at z -5). The committed v16 test had the same flaw; cb19 passed only because the client started elsewhere.
+- Real bug found on the way, fixed: a second stand-in could get the id AND the memory of the destroyed first one, and tfcoop_pose reused the old coordinator, so it stayed in its default pose (upside down once attached). tfcoop_pose now makes a fresh coordinator every call (run cb23: all stand-ins posed).
+- "No room" on a partner's drop is the designed fallback (the body back in their hands, as in single-player against an obstacle); the stand-in disappears for ~0.75 s then (removed when the drop arrives, back when the body is).
+- Skin previews: make_skins.py `previews <run>` cuts the sword and bow shots of a test=skins run (partner marker off for it) into tfcoop/local/menu/skins/<key>.png (300x230); the Settings page shows the chosen one under the rows (coop_skinprev, help text beside it). Run st2 (pages skinpage). Keyboard: after Enter changes a row, the redraw drops focus (a second Enter does nothing).

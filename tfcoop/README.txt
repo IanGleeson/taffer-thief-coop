@@ -1,4 +1,4 @@
-TAFFER'S CO-OP  0.1.0  (experimental)
+TAFFER'S CO-OP  0.2.0  (experimental)
 =====================================
 
 WHAT IT DOES
@@ -65,6 +65,13 @@ PLAYING
     on your screen (grey when a wall is between you), and an arrow at the
     edge of the screen pointing their way when they aren't. Each player
     picks name and arrow, only one of them, or neither, in Settings.
+  - Each player picks how they look to the other one in Settings: Garrett,
+    Garrett in crimson, midnight blue, forest green or ash grey, a
+    purple-hooded or red-hooded thief, the City watch, Bafford's guard, a
+    mage tower guard or a Hammerite. The page shows a picture of each.
+  - The other player holds what they really hold: a sword, or a bow while
+    an arrow is ready. You see their sword swings, their blackjack blows and
+    their bow draws. A body they carry hangs across their shoulders.
   - Co-op messages (who you're waiting for, the host being in a menu, the
     other player dying) appear in a small panel at the top left.
   - After a mission, View Stats shows both players side by side with a

@@ -136,7 +136,13 @@ try {
       "--- host: Settings, change the first line, back"
       KeyP $A 150 2; KeyP $A 1C; Start-Sleep -Seconds 1          # Load Game, New Game, Settings
       Shot $A 'host_settings'
+      if ($args -contains 'skinpage') {   # v17: Tab to the skin row (8th), Enter twice: the picture follows the choice
+        KeyP $A 0F 8; Start-Sleep -Milliseconds 400; Shot $A 'host_skin0'
+        KeyP $A 1C; Start-Sleep -Milliseconds 900; Shot $A 'host_skin1'
+        KeyP $A 1C; Start-Sleep -Milliseconds 900; Shot $A 'host_skin2'
+      } else {
       KeyP $A 0F 1; KeyP $A 1C; Start-Sleep -Milliseconds 800     # Tab to the first line, Enter cycles it
+      }
       Shot $A 'host_settings2'
       KeyP $A 01; Start-Sleep -Seconds 1                           # Esc: back to the host view
       Shot $B 'client_settings_seen'
@@ -202,6 +208,41 @@ try {
       Start-Sleep -Milliseconds 700
       Shot $A "hud_host$ph"
     }
+  } elseif ($args -contains 'swings') {
+    # with test=swings (v17): the client (skin garrett_blue) swings its sword three times, the blackjack twice, then
+    # draws and looses an arrow; pictures of the host's view of its avatar during each
+    $markA = tgLogSize "tfcoop_$A.log"
+    WaitLog $A $markA 'avanim: host at' 40 'players placed'
+    Start-Sleep -Seconds 2
+    Shot $A 'sw_0'
+    $acts = @( @('02', 'sword', 600, 3), @('03', 'blackjack', 500, 2) )
+    foreach ($w in $acts) {
+      KeyP $B $w[0]; Start-Sleep -Milliseconds 1800; Shot $A "sw_$($w[1])_held"
+      for ($k = 1; $k -le $w[3]; $k++) {
+        $r = TgP $B lhold $w[2]; Start-Sleep -Milliseconds 250; Shot $A "sw_$($w[1])$($k)a"
+        Start-Sleep -Milliseconds 350; Shot $A "sw_$($w[1])$($k)b"; Start-Sleep -Milliseconds 600
+      }
+    }
+    KeyP $B '04'; Start-Sleep -Milliseconds 1800; Shot $A 'sw_bow_held'
+    $r = TgP $B ldown; Start-Sleep -Milliseconds 900; Shot $A 'sw_bow_draw1'; Start-Sleep -Milliseconds 900; Shot $A 'sw_bow_draw2'
+    $r = TgP $B lup; Start-Sleep -Milliseconds 400; Shot $A 'sw_bow_after'
+    Start-Sleep -Seconds 2
+  } elseif ($args -contains 'avanim') {
+    # with test=avanim (v17 research): the host faces the client's avatar and tries one thing every 3 s on it
+    # (see TfcAvAnimTick); phase 1 = the client's own sword swings. Two pictures of the host's view per phase.
+    $markA = tgLogSize "tfcoop_$A.log"
+    WaitLog $A $markA 'avanim: host at' 40 'players placed'
+    KeyP $B '02'   # the client draws its sword
+    WaitLog $A $markA 'avanim: phase 1 ' 20 'phase 1'
+    $r = TgP $B lhold 600; Start-Sleep -Milliseconds 150; Shot $A 'av_p01a'
+    Start-Sleep -Milliseconds 400; $r = TgP $B lhold 600; Start-Sleep -Milliseconds 350; Shot $A 'av_p01b'; Shot $B 'av_p01_client'
+    $nph = 21; foreach ($opt in $args) { if ("$opt" -match '^phases=(\d+)$') { $nph = [int]$Matches[1] } }
+    for ($ph = 2; $ph -le $nph; $ph++) {
+      WaitLog $A $markA "avanim: phase $ph " 20 "phase $ph"
+      Start-Sleep -Milliseconds 450; Shot $A ('av_p{0:D2}a' -f $ph)
+      Start-Sleep -Milliseconds 800; Shot $A ('av_p{0:D2}b' -f $ph)
+    }
+    WaitLog $A $markA 'avanim: done' 20 'done'
   } elseif ($args -contains 'carryk') {   # test=carryk: the host walks three times (W then S), knockouts between
     $markA = tgLogSize "tfcoop_$A.log"
     foreach ($w in 6, 16, 22) { WaitLog $A $markA "carryk: walk $w" 40 "walk $w"; $r = TgP $A hold 11 700; $r = TgP $A hold 1F 700 }

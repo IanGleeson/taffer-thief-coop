@@ -319,3 +319,18 @@ coop_poll.a {
 coop_poll.b {
     animation: 0.25s coop_tick_b;
 }
+
+/* v17: the chosen look on the Settings page, the help text beside it */
+coop_skinprev {
+    display: block;
+    float: left;
+    width: 300dp;
+    height: 230dp;
+    margin: 10dp 16dp 4dp 0dp;
+    border: 1dp #6b5a33;
+}
+
+coop_skinprev img {
+    width: 300dp;
+    height: 230dp;
+}

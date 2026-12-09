@@ -1,6 +1,6 @@
 {
 	"title": "Taffer's Co-op",
 	"author": "Taffer",
-	"version": "0.1.0",
+	"version": "0.2.0",
 	"description": "Two players in the same mission over a local network or a direct connection. One hosts and picks a save or a new mission, the other joins with the host's address from main menu > Co-op. Needs dxgi.dll from the download in the game folder; without it this package does nothing. Experimental."
 }

@@ -27,6 +27,7 @@
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <math.h>
 #include <intrin.h>
 #include <stdio.h>
 #include <string.h>
@@ -932,7 +933,10 @@ static void __cdecl CmdTakeover(const char *arg);
 static void __cdecl CmdThrow(const char *arg);
 static void __cdecl CmdBodies(const char *arg);
 static void __cdecl CmdBodyFall(const char *arg);
-static DarkCmd g_cmds[25] = {
+static void __cdecl CmdAvTags(const char *arg);
+static void __cdecl CmdAttachXf(const char *arg);
+static void __cdecl CmdPose(const char *arg);
+static DarkCmd g_cmds[28] = {
     { "tfcoop_hold_death", 5, 0, (void *)CmdHoldDeath, "Co-op: 1 keeps the mission going while the local player is dead", 0xFFFFFFFFull },
     { "tfcoop_revive",     0, 0, (void *)CmdRevive,    "Co-op: bring the dead local player back to standing", 0xFFFFFFFFull },
     { "tfcoop_unfade",     0, 0, (void *)CmdUnfade,    "Co-op: lift the death fade-out (dead player watching the other)", 0xFFFFFFFFull },
@@ -958,6 +962,9 @@ static DarkCmd g_cmds[25] = {
     { "tfcoop_throw",      5, 0, (void *)CmdThrow,     "Co-op (mission script, host): <thrower> <obj> - put a carried body down in front of the thrower", 0xFFFFFFFFull },
     { "tfcoop_bodies",     5, 0, (void *)CmdBodies,    "Co-op (mission script, client): the AIs that are knocked out or dead (they lie still)", 0xFFFFFFFFull },
     { "tfcoop_bodyfall",   5, 0, (void *)CmdBodyFall,  "Co-op (mission script): a body left someone's hands - it falls again", 0xFFFFFFFFull },
+    { "tfcoop_pose",       5, 0, (void *)CmdPose,      "Co-op (mission script): a creature without AI plays motion tags: tfcoop_pose <obj> <tags>", 0xFFFFFFFFull },
+    { "tfcoop_attachxf",   5, 0, (void *)CmdAttachXf,  "Co-op (mission script): placement of a CreatureAttachment: <link> <x> <y> <z> <heading> <pitch> <bank>", 0xFFFFFFFFull },
+    { "tfcoop_avtags",     5, 0, (void *)CmdAvTags,    "Co-op (mission script): the partner's avatar plays motion tags: tfcoop_avtags once|hold|off <tags>", 0xFFFFFFFFull },
 };
 
 // The Kex console (kex.execute from the menu's Lua, the ~ console) has its own command list and doesn't
@@ -1212,9 +1219,104 @@ static void __cdecl CmdBodyFall(const char *arg)   // mission script: this body 
     for (int i = 0; i < 16; i++) if (!g_bodyFall[i] || g_bodyFall[i] == o) { g_bodyFall[i] = o; return; }
 }
 
+// Avatar motion tests (v17 research): the partner's avatar (a player ghost) plays the given tags, once (the
+// original picks again when the motion is done) or held (played again each time it ends).
+static char g_avTags[128];
+static volatile int g_avNew, g_avHold, g_avOnce;
+static volatile unsigned long g_avPlayed;
+static void __cdecl CmdAvTags(const char *arg)
+{
+    const char *p = arg ? arg : "";
+    while (*p == ' ') p++;
+    int hold = !strncmp(p, "hold", 4), off = !strncmp(p, "off", 3);
+    while (*p && *p != ' ') p++;
+    while (*p == ' ') p++;
+    if (off || !*p) { g_avHold = 0; g_avNew = 0; g_avOnce = 0; g_avTags[0] = 0; Log("avatar: motion test off"); return; }
+    strncpy(g_avTags, p, sizeof g_avTags - 1); g_avTags[sizeof g_avTags - 1] = 0;
+    g_avHold = hold; g_avNew = 1;
+    Log("avatar: next motion '%s' (%s)", g_avTags, hold ? "held" : "once");
+}
+
+// v17: where an object attached to a creature joint sits. The CreatureAttachment relation ([0x1507D80],
+// set up in 0x40A50) keeps per link {int joint; short; ushort flags; float rot[9] at +8; float pos[3] at +0x2C;
+// int at +0x38}; the per-frame placement (0x3FAE0) composes the joint's transform with rot/pos, but the
+// script sdesc only shows Joint, Rot Mode and Is Weapon?. We write rot/pos into the relation's data
+// (IRelation vt+0x68 GetData(link)) directly.
+#define RVA_CREATURE_ATTACH_REL 0x1507D80u
+static void __cdecl CmdAttachXf(const char *arg)
+{
+    int link = 0; float v[6] = { 0 };
+    if (!arg || sscanf_s(arg, "%d %f %f %f %f %f %f", &link, &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]) < 4) { Log("attach: bad arguments '%s'", arg ? arg : ""); return; }
+    __try {
+        void **rel = *(void ***)(g_img + RVA_CREATURE_ATTACH_REL);
+        if (!rel) { Log("attach: no CreatureAttachment relation"); return; }
+        typedef unsigned char *(*GetDataFn)(void *, int);
+        unsigned char *d = ((GetDataFn)((*(void ***)rel)[0x68 / 8]))(rel, link);
+        if (!d) { Log("attach: link %d has no data", link); return; }
+        const double k = 3.14159265358979 / 180.0;
+        double ch = cos(v[3] * k), sh = sin(v[3] * k), cp = cos(v[4] * k), sp = sin(v[4] * k), cb = cos(v[5] * k), sb = sin(v[5] * k);
+        // R = Rz(heading) * Ry(pitch) * Rx(bank), stored as three column vectors (x, y, z axes)
+        float *m = (float *)(d + 8), *t = (float *)(d + 0x2C);
+        m[0] = (float)(ch * cp);                    m[1] = (float)(sh * cp);                    m[2] = (float)(-sp);
+        m[3] = (float)(ch * sp * sb - sh * cb);     m[4] = (float)(sh * sp * sb + ch * cb);     m[5] = (float)(cp * sb);
+        m[6] = (float)(ch * sp * cb + sh * sb);     m[7] = (float)(sh * sp * cb - ch * sb);     m[8] = (float)(cp * cb);
+        t[0] = v[0]; t[1] = v[1]; t[2] = v[2];
+        Log("attach: link %d joint %d flags %04X at %.2f %.2f %.2f, turned %.0f %.0f %.0f", link, *(int *)d, *(unsigned short *)(d + 6), v[0], v[1], v[2], v[3], v[4], v[5]);
+    } __except (EXCEPTION_EXECUTE_HANDLER) { Log("attach: link %d - exception", link); }
+}
+
+// v17: pose a creature that has no AI and no ghost (the stand-in for a body the partner carries). Puppet.PlayMotion
+// does nothing on such a creature. The ghost code's way instead (GhostProcessRemote 0x193F10): a motion
+// coordinator from 0x51E40(3) bound to the creature (vt+0x18), the creature put in mode 3 (0x40410), then the
+// play function 0x193650(ghost, tags), which only reads the coordinator at ghost+0x70 on the tags path.
+#define RVA_CREATURE_MGR   0x19D4350u
+#define RVA_NEW_COORD      0x51E40u
+#define RVA_CREATURE_MODE  0x40410u
+#define RVA_GHOST_PLAY     0x193650u
+typedef struct { int obj; void *cr; unsigned char *rec; } PoseRec;
+static PoseRec g_pose[16];
+static void __cdecl CmdPose(const char *arg)
+{
+    int obj = 0, n = 0;
+    if (!arg || sscanf_s(arg, "%d %n", &obj, &n) < 1 || obj <= 0 || !arg[n]) { Log("pose: bad arguments '%s'", arg ? arg : ""); return; }
+    const char *tags = arg + n;
+    __try {
+        unsigned char *mgr = *(unsigned char **)(g_img + RVA_CREATURE_MGR);
+        if (!mgr) { Log("pose: no creature manager"); return; }
+        int idx = (*(int **)(mgr + 0x168))[obj];
+        if (idx < 1) { Log("pose: %d is not a creature", obj); return; }
+        unsigned char *entry = (*(unsigned char ***)(mgr + 0x148))[idx];
+        void *cr = entry ? *(void **)(entry + 8) : NULL;
+        if (!cr) { Log("pose: %d has no creature", obj); return; }
+        PoseRec *r = NULL;
+        for (int i = 0; i < 16; i++) if (g_pose[i].obj == obj) r = &g_pose[i];
+        if (!r) for (int i = 0; i < 16; i++) if (!g_pose[i].obj || !g_pose[i].rec) { r = &g_pose[i]; break; }
+        if (!r) r = &g_pose[0];
+        // a fresh coordinator every time: a new stand-in can get both the id and the memory of a destroyed one, and the
+        // old coordinator then posed nothing (run cb22: the second stand-in stayed in its default pose, upside down)
+        {
+            typedef void **(*NewCoordFn)(int);
+            void **coord = ((NewCoordFn)(g_img + RVA_NEW_COORD))(3);
+            if (!coord) { Log("pose: no coordinator"); return; }
+            typedef void (*BindFn)(void *, void *);
+            ((BindFn)((*(void ***)coord)[0x18 / 8]))(coord, cr);
+            typedef unsigned long long (*ModeFn)(int, int);
+            ((ModeFn)(g_img + RVA_CREATURE_MODE))(obj, 3);
+            if (!r->rec) r->rec = (unsigned char *)calloc(1, 0xE8);
+            else memset(r->rec, 0, 0xE8);
+            if (!r->rec) return;
+            *(int *)r->rec = obj; *(short *)(r->rec + 0x78) = -1;
+            *(void ***)(r->rec + 0x70) = coord;
+            r->obj = obj; r->cr = cr;
+        }
+        typedef void (*PlayFn)(void *, const char *);
+        ((PlayFn)(g_img + RVA_GHOST_PLAY))(r->rec, tags);
+        Log("pose: %d plays '%s'", obj, tags);
+    } __except (EXCEPTION_EXECUTE_HANDLER) { Log("pose: %d - exception", obj); }
+}
+
 static ULONG_PTR __cdecl GhostTagsHook(unsigned char *g, int motionDone)
 {
-    (void)motionDone;
     if ((*(unsigned *)(g + 8) & 3) != 3) {   // an AI's ghost
         int o = *(int *)g;
         if (!g_bodyN || !IsBody(o)) return 0;
@@ -1224,7 +1326,21 @@ static ULONG_PTR __cdecl GhostTagsHook(unsigned char *g, int motionDone)
         if (++g_crumples <= 40) Log("body: %d (knocked out or dead) plays '%s'", o, g_deadTags);
         return (ULONG_PTR)g_deadTags;
     }
-    if (g[0x2C] != 7) return 0;   // not a dead player ghost: original
+    if (g[0x2C] != 7) {   // not a dead player ghost: the original, unless a motion test runs
+        if (g_avNew) {
+            g_avNew = 0;
+            if (++g_avPlayed <= 200) Log("avatar: %d plays '%s' (motion done %d)", *(int *)g, g_avTags, motionDone);
+            g_avOnce = !g_avHold;
+            return (ULONG_PTR)g_avTags;
+        }
+        if (g_avOnce) {   // keep it until it ends (the original would cut it off with "stand" right away)
+            if (!motionDone) return 1;
+            g_avOnce = 0;
+            return 0;
+        }
+        if (g_avHold && g_avTags[0]) return motionDone ? (ULONG_PTR)g_avTags : 1;
+        return 0;
+    }
     if (g[0x7C] == 0x77) return 1;                                    // already fallen: nothing new
     g[0x7C] = 0x77;
     if (++g_crumples <= 20) Log("death: avatar %d (dead player) plays '%s'", *(int *)g, g_deadTags);
@@ -2202,7 +2318,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
             InitializeCriticalSection(&g_sesCs);
             OpenLog();
             unsigned char *img = (unsigned char *)GetModuleHandleW(NULL);
-            Log("tfcoop proxy v16 loaded (%s), image base %p", viaMod ? "tfcoop mod enabled" : "-multiplayer", img);
+            Log("tfcoop proxy v17 loaded (%s), image base %p", viaMod ? "tfcoop mod enabled" : "-multiplayer", img);
             int ok = 1;
             // the engine stops at start-up with an error dialog when it mounts a <game>\local that isn't there
             // (seen 2026-12-09 in a one-copy test without the menu files): only mount it when it exists
