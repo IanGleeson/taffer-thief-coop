@@ -14,7 +14,8 @@
 //@include tp_config.nut
 
 ::TfcNet <- { lids = {}, hostScripts = ["StdLever", "StdButton", "gong"], player = 0, marked = false, remote = {}, watch = {}, tick = 0, shots = 0,
-              kitRun = false, kitTries = 0, lootSent = -1, kitTakes = 0, kitPrev = "", waitShown = false, meleeSent = "-" };
+              kitRun = false, kitTries = 0, lootSent = -1, kitTakes = 0, kitPrev = "", waitShown = false, meleeSent = "-",
+              tracking = {}, trackRunning = false };
 
 function TfcNetLog(s)
 {
@@ -295,6 +296,31 @@ function TfcSpawnShot(d, av = 0)
     TfcNetLog("shot: remote " + Object.GetName(arch) + " fired as obj " + o + (ok ? "" : " (no velocity: no physics model?)"));
 }
 
+// v16: our shots' flights, 10 times a second, until each comes to rest. Each copy flies its own twin of a shot from
+// the same start; a bouncing mine or flash bomb drifts apart (20 ft in run x3), an arrow can stick a little
+// elsewhere. The other copy puts its twin back on our shot's track at every report; the last one is where ours
+// came to rest. Run from the player's script: a shot's own scripts can restart (a mine arming lost its timer, x7).
+function TfcTrackTick(plr)
+{
+    local T = ::TfcNet.tracking, done = [];
+    foreach (o, s in T) {
+        if (!Object.Exists(o) || Link.AnyExist("Contains", 0, o)) { done.append(o); continue; }   // gone or picked up
+        local v = vector();
+        try { Physics.GetVelocity(o, v); } catch (e) {}
+        local p = Object.Position(o), f = Object.Facing(o), still = v.Length() <= 0.3;
+        if ((still && s.still) || s.n >= 120) {
+            Networking.Broadcast(plr, "TfcShotRest", false, format("%d %.3f %.3f %.3f %.2f %.2f %.2f", o, p.x, p.y, p.z, f.x, f.y, f.z));
+            done.append(o);
+            continue;
+        }
+        if (!still) Networking.Broadcast(plr, "TfcShotRest", false, format("%d %.3f %.3f %.3f %.2f %.2f %.2f %.3f %.3f %.3f",
+                                                                          o, p.x, p.y, p.z, f.x, f.y, f.z, v.x, v.y, v.z));
+        s.still = still; s.n++;
+    }
+    foreach (o in done) delete T[o];
+    return T.len() > 0;
+}
+
 // v16: the other player's thrown item came to rest: its twin here goes to the same spot (two copies roll a mine
 // their own way: in run x3 they ended up 20 ft apart, and the guards only walk into the owner's world)
 function TfcShotRest(d)
@@ -305,10 +331,15 @@ function TfcShotRest(d)
     if (!(id in ::TfcNet.twins)) return;
     local o = ::TfcNet.twins[id];
     if (!Object.Exists(o) || Link.AnyExist("Contains", 0, o)) return;
-    local pos = vector(p[1].tofloat(), p[2].tofloat(), p[3].tofloat());
-    Object.Teleport(o, pos, vector(p[4].tofloat(), p[5].tofloat(), p[6].tofloat()));
-    try { Physics.SetVelocity(o, vector()); } catch (e) {}
-    TfcNetLog(format("shot: %s %d put where the other player's came to rest (%.1f %.1f %.1f)", Object.GetName(Object.Archetype(o)), o, pos.x, pos.y, pos.z));
+    local pos = vector(p[1].tofloat(), p[2].tofloat(), p[3].tofloat()), fac = vector(p[4].tofloat(), p[5].tofloat(), p[6].tofloat());
+    local off = (Object.Position(o) - pos).Length(), flying = p.len() >= 10;
+    if (!flying && Object.InheritsFrom(o, "RopeArrow")) return;   // its rope already hangs where it stuck: leave it
+    Object.Teleport(o, pos, fac);
+    try { Physics.SetVelocity(o, flying ? vector(p[7].tofloat(), p[8].tofloat(), p[9].tofloat()) : vector()); } catch (e) {}
+    if (!("trackOff" in ::TfcNet)) ::TfcNet.trackOff <- {};
+    if (flying) { if (!(id in ::TfcNet.trackOff) || off > ::TfcNet.trackOff[id]) ::TfcNet.trackOff[id] <- off; }
+    else TfcNetLog(format("shot: %s %d rests where the other player's did (%.1f %.1f %.1f); it was %.2f ft off, at most %.2f ft in flight",
+                          Object.GetName(Object.Archetype(o)), o, pos.x, pos.y, pos.z, off, (id in ::TfcNet.trackOff) ? ::TfcNet.trackOff[id] : 0.0));
 }
 
 // ---- player death in co-op ------------------------------------------------------------------------
@@ -1583,6 +1614,10 @@ class ZZCoopNet extends SqRootScript
             if (!::TfcNet.marked) TfcMarkWorld();
             SetOneShotTimer("TfcNetWatch", 1.0);
             SetOneShotTimer("TfcLidPoll", 0.25);
+        } else if (n == "TfcTrack") {
+            local more = false;
+            try { more = TfcTrackTick(self); } catch (e) { TfcNetLog("track error " + e); }
+            if (more) SetOneShotTimer("TfcTrack", 0.1); else ::TfcNet.trackRunning = false;
         } else if (n == "TfcKitTake") {
             local done = true;
             try { done = TfcKitTake(self); } catch (e) { TfcSlog("kit: listing failed " + e); Debug.Command("tfcoop_kit", ""); }
@@ -1663,7 +1698,7 @@ class ZZCoopNet extends SqRootScript
                         Object.Teleport(self, Object.ObjectToWorld(self, vector(8.0, 0, 0)), Object.Facing(self));
                         TfcSlog("hud test: client stepped 8 ft ahead");
                     } else { ::TfcNet.hudPhase <- 0; ::TfcNet.hudH <- Object.Facing(self).z; }
-                } else if (::TFC_TEST != "econ" && ::TFC_TEST.find("combat") != 0 && ::TFC_TEST.find("extras") != 0 && ::TFC_TEST.find("stats") != 0) TfcPlaceTest(self, ::TFC_TEST);
+                } else if (::TFC_TEST != "econ" && ::TFC_TEST.find("combat") != 0 && ::TFC_TEST.find("extras") != 0 && ::TFC_TEST != "kit" && ::TFC_TEST.find("stats") != 0) TfcPlaceTest(self, ::TFC_TEST);
             }
             if (("hudPhase" in ::TfcNet) && ::TfcNet.hudPhase < 4 && ::TfcNet.tick >= 11 + 3 * ::TfcNet.hudPhase) {
                 local ph = ++::TfcNet.hudPhase;
@@ -1673,6 +1708,11 @@ class ZZCoopNet extends SqRootScript
                 TfcSlog("hud test: phase " + ph + " (host turned " + (90 * ph) + " degrees left)");
             }
             try { TfcDetectWatch(); } catch (e) {}   // v16 polish
+            if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "kit" && ::TfcNet.tick == 5)   // hands-on sessions: tools for both
+                foreach (a in ["lockpicksm", "lockpicklg", "flashbomb", "mine", "Noise", "ropearrow"]) {
+                    local arch = Object.Named(a);
+                    if (arch) for (local i = 0; i < 3; i++) Container.Add(Object.Create(arch), self, 0, 1);
+                }
             if (("TFC_TEST" in getroottable()) && ::TFC_TEST.find("extras") == 0)
                 try { TfcExtrasTick(self); } catch (e) { TfcNetLog("extras test error " + e); }
             if (("TFC_TEST" in getroottable()) && ::TFC_TEST.find("combat") == 0)
@@ -1804,7 +1844,12 @@ class ZZCoopNet extends SqRootScript
     }
 
     // from ZZShotWatch on one of our own arrows
-    function OnTfcShotRestOut() { try { Networking.Broadcast(self, "TfcShotRest", false, message().data); } catch (e) {} }
+    function OnTfcTrackStart()
+    {
+        if (::TfcNet.trackRunning) return;
+        ::TfcNet.trackRunning = true;
+        SetOneShotTimer("TfcTrack", 0.1);
+    }
     function OnTfcShotOut()
     {
         ::TfcNet.shots++;
@@ -1827,15 +1872,6 @@ class ZZShotWatch extends SqRootScript
 
     function OnTimer()
     {
-        if (message().name == "TfcShotRest") {   // v16: our thrown item (a mine, ...) has come to rest: put its twin here too
-            local v = vector(), n = message().data;
-            try { Physics.GetVelocity(self, v); } catch (e) {}
-            if (v.Length() > 0.3 && n < 40) { SetOneShotTimer("TfcShotRest", 0.25, n + 1); return; }
-            if (Link.AnyExist("Contains", 0, self) || !::TfcNet.player) return;   // picked up again
-            local p = Object.Position(self), f = Object.Facing(self);
-            SendMessage(::TfcNet.player, "TfcShotRestOut", format("%d %.3f %.3f %.3f %.2f %.2f %.2f", self, p.x, p.y, p.z, f.x, f.y, f.z));
-            return;
-        }
         if (message().name != "TfcShotPoll") return;
         if ((self in ::TfcNet.remote) || IsDataSet("tfcShotDone")) return;
         local n = message().data;
@@ -1847,7 +1883,9 @@ class ZZShotWatch extends SqRootScript
             if (v.Length() > 8.0) {
                 SetData("tfcShotDone", true);
                 local plr = ::TfcNet.player;
-                if (!plr || (Object.Position(self) - Object.Position(plr)).Length() > 12.0) return;   // not our shot
+                // ours only if it leaves from our hand: shots start within ~0.6 ft of the eye, a thrown mine ~3.3 ft; an
+                // impact's smoke puff further off is not a shot (run b9)
+                if (!plr || (Object.Position(self) - Camera.GetPosition()).Length() > 5.0) return;
                 local p = Object.Position(self), f = Object.Facing(self);
                 // v16: something a shot or a twin makes (a mine's charge, run x4) isn't a new shot: the other copy's
                 // twin makes its own. Relaying it would set it off twice.
@@ -1858,7 +1896,8 @@ class ZZShotWatch extends SqRootScript
                 try { Debug.Command("tfcoop_shot", self + ""); } catch (e) {}   // v16: its twin on the other copy does the damage
                 SendMessage(plr, "TfcShotOut", format("%d %.3f %.3f %.3f %.2f %.2f %.2f %.3f %.3f %.3f %d",
                     Object.Archetype(self), p.x, p.y, p.z, f.x, f.y, f.z, v.x, v.y, v.z, self));
-                if (Object.InheritsFrom(self, "Grenadz")) SetOneShotTimer("TfcShotRest", 0.5, 0);   // thrown: rolls on its own way
+                ::TfcNet.tracking[self] <- { n = 0, still = false };   // its flight goes to the other copy as it happens
+                SendMessage(plr, "TfcTrackStart");
                 return;
             }
         }
