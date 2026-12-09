@@ -14,7 +14,7 @@
 //@include tp_config.nut
 
 ::TfcNet <- { lids = {}, hostScripts = ["StdLever", "StdButton", "gong"], player = 0, marked = false, remote = {}, watch = {}, tick = 0, shots = 0,
-              kitRun = false, kitTries = 0, lootSent = -1, kitTakes = 0, kitPrev = "", waitShown = false };
+              kitRun = false, kitTries = 0, lootSent = -1, kitTakes = 0, kitPrev = "", waitShown = false, meleeSent = "-" };
 
 function TfcNetLog(s)
 {
@@ -315,7 +315,7 @@ function TfcHudSetMarker(v, from)
 
 ::TfcDeath <- { mode = "respawn", delay = 10.0, at = "partner", dead = false, partnerDead = false, ending = false,
                 start = null, startH = 0.0, deathSpot = null, trail = [], cam = 0, camLink = 0, fromHost = false,
-                view = "thirdPerson", dist = 6.0, height = 2.5, lookReq = false, hidAv = 0 };
+                view = "thirdPerson", dist = 4.0, height = 2.5, lookReq = false, hidAv = 0 };
 
 function TfcDeathApply(st, from)
 {
@@ -672,6 +672,153 @@ function TfcStatsGuard(plr)
     ::TfcNet.statsGuard <- best;
     TfcStatsLog("guard placed");
     TfcSlog(format("stats test: guard placed (%d %s, was %.0f ft away)", best, Object.GetName(Object.Archetype(best)), bd));
+}
+
+// test=combat (v16 checks, one run): the client steps away from the shared start spot and reports its view;
+// the host then sets up one phase every 10 s with a fresh guard along the shooter's view, the harness attacks,
+// the host logs what happened to the guard and puts him back where he came from:
+//   1 client sword (blind guard, 2.5 ft)    2 client fire arrow (blind, 4 ft)   3 client gas arrow (blind, 4 ft)
+//   4 client broadhead at a guard who can see and hear (4 ft): does he turn on the client's avatar?
+//   5 host broadhead (blind guard in front of the host, 4 ft: between the host and the client)
+// then the host ends the mission (both stats pages).
+::TFC_COMBAT <- [ { who = 1, dist = 4.0, blind = true,  what = "host broadhead" },
+                  { who = 2, dist = 4.0, blind = false, what = "client broadhead, guard can see and hear" },
+                  { who = 2, dist = 2.5, blind = true,  what = "client sword" },
+                  { who = 2, dist = 4.0, blind = true,  what = "client fire arrow" },
+                  { who = 2, dist = 4.0, blind = true,  what = "client gas arrow" },
+                  { who = 2, dist = 4.0, torch = true,  what = "client water arrow at a torch" } ];
+
+// the torch nearest to here (an object whose archetype name has "orch" and that has a light), and its state
+function TfcCombatTorch(near)
+{
+    local best = 0, bd = 1e9;
+    for (local i = 2; i < 6000; i++) {
+        if (!Object.Exists(i) || Object.GetName(Object.Archetype(i)).tolower().find("orch") == null) continue;
+        if (!Property.Possessed(i, "AnimLight")) continue;
+        local d = (Object.Position(i) - near).Length();
+        if (d < bd) { bd = d; best = i; }
+    }
+    return best;
+}
+function TfcTorchState(o)
+{
+    local s = format("torch %d %s", o, Object.GetName(Object.Archetype(o)));
+    try { s += " light mode " + Property.Get(o, "AnimLight", "Mode"); } catch (e) {}
+    try { s += " brightness " + Property.Get(o, "AnimLight", "max brightness"); } catch (e) {}
+    return s;
+}
+
+function TfcCombatGuardState(g)
+{
+    local hp = Property.Get(g, "HitPoints"), ko = Object.HasMetaProperty(g, "M-KnockedOut");
+    local s = format("guard %d hp %s%s", g, hp + "", ko ? " KNOCKED OUT" : "");
+    local av = TfcPartnerAvatar();
+    foreach (l in Link.GetAll("AIAwareness", g)) {
+        local d = sLink(l).dest;
+        if (d == av || d == ::TfcNet.player) {
+            local lv = "?";
+            try { lv = LinkTools.LinkGetData(l, "Level") + ""; } catch (e) {}
+            s += format(" | aware of %s (level %s)", (d == av) ? "the client's avatar" : "the host", lv);
+        }
+    }
+    try { s += " | alertness " + Property.Get(g, "AI_Alertness", "Level"); } catch (e) {}
+    return s;
+}
+
+// phase 6 (water arrow): each copy moves its own nearest torch to 4 ft along the client's view (at eye height),
+// a second before the phase; both log the torch before and after
+function TfcCombatTorchTick(plr, t)
+{
+    if (::TFC_TEST == "combatw" && ::TFC_COMBAT.len() > 1) ::TFC_COMBAT = [ ::TFC_COMBAT.top() ];   // the water phase alone
+    local start = 10 + 10 * (::TFC_COMBAT.len() - 1);
+    if (!("aim" in ::TfcNet) || (t != start - 1 && t != start + 7)) return;
+    local a = ::TfcNet.aim, r = a[3] * PI / 180.0, at = vector(a[0] + 3.0 * cos(r), a[1] + 3.0 * sin(r), a[2] - 1.0);
+    if (t == start - 1) {
+        local o = TfcCombatTorch(at);
+        if (!o) { TfcNetLog("combat test: no torch"); return; }
+        ::TfcNet.torch <- o;
+        Object.Teleport(o, at, vector());
+        TfcNetLog("combat test: water phase, before: " + TfcTorchState(o));
+    } else if ("torch" in ::TfcNet) TfcNetLog("combat test: water phase, after: " + TfcTorchState(::TfcNet.torch));
+}
+
+function TfcCombatTick(plr)
+{
+    local t = ::TfcNet.tick, me = Networking.MyPlayerNum();
+    if (me == 2) {
+        if (t == 5) foreach (a in ["Firearr", "GasArrow"]) {   // arrows the test save's Garrett may not carry
+            local arch = Object.Named(a);
+            if (!arch) continue;
+            for (local i = 0; i < 3; i++) Container.Add(Object.Create(arch), plr, 0, 1);
+        }
+        if (t == 7) Object.Teleport(plr, Object.ObjectToWorld(plr, vector(8.0, 0, 0)), Object.Facing(plr));
+        if (t == 8) {
+            local cp = Camera.GetPosition(), cf = Camera.GetFacing();
+            Networking.Broadcast(plr, "TfcAim", false, format("%f %f %f %f", cp.x, cp.y, cp.z, cf.z));
+            ::TfcNet.aim <- [cp.x, cp.y, cp.z, cf.z];
+        }
+        TfcCombatTorchTick(plr, t);
+        return;
+    }
+    TfcCombatTorchTick(plr, t);
+    if (!("combat" in ::TfcNet)) ::TfcNet.combat <- { used = {}, g = 0, home = null, n = -1 };
+    local C = ::TfcNet.combat;
+    if (t >= 10 && (t - 10) % 10 == 7 && C.g) {   // results, then the guard goes back out of the line
+        TfcSlog(format("combat test: phase %d result: %s", C.n + 1, TfcCombatGuardState(C.g)));
+        Object.Teleport(C.g, C.home, vector());
+        C.g = 0;
+    }
+    if (t >= 10 && (t - 10) % 10 == 0) {
+        local n = (t - 10) / 10;
+        if (n >= ::TFC_COMBAT.len()) {
+            if (n == ::TFC_COMBAT.len()) {
+                TfcStatsLog("before the end");
+                TfcSlog("combat test: the host ends the mission");
+                Quest.Set("MISSION_COMPLETE", 1, eQuestDataType.kQuestDataMission);
+                DarkGame.EndMission();
+            }
+            return;
+        }
+        local P = ::TFC_COMBAT[n], av = TfcPartnerAvatar();
+        if ("torch" in P) { C.n = n; TfcSlog(format("combat test: phase %d ready (%s)", n + 1, P.what)); return; }
+        local best = 0, bd = 1e9, ref = Object.Position(plr);
+        for (local i = 2; i < 6000; i++) {
+            if (!Object.Exists(i) || !Object.InheritsFrom(i, "Human") || Object.InheritsFrom(i, "Avatar") || (i in C.used)) continue;
+            if (Object.HasMetaProperty(i, "M-KnockedOut") || Property.Get(i, "HitPoints") < 20) continue;   // fresh guards only
+            local d = (Object.Position(i) - ref).Length();
+            if (d < bd) { bd = d; best = i; }
+        }
+        if (!best) { TfcSlog("combat test: phase " + (n + 1) + ": no guard left"); return; }
+        C.used[best] <- true; C.g = best; C.home = Object.Position(best); C.n = n;
+        if (P.blind) try { Property.SetSimple(best, "AI_Vision", 0); Property.SetSimple(best, "AI_Hearing", 0); } catch (e) {}
+        local at, h;
+        if (P.who == 1) {   // the client stands ahead of the host: turn the host 60 degrees right, into the open street
+            h = Object.Facing(plr).z - 60.0;
+            Object.Teleport(plr, Object.Position(plr), vector(0, 0, h));
+            local r = h * PI / 180.0, pp = Object.Position(plr);
+            at = vector(pp.x + P.dist * cos(r), pp.y + P.dist * sin(r), pp.z);
+        }
+        else if ("aim" in ::TfcNet) {
+            local a = ::TfcNet.aim, r = a[3] * PI / 180.0;
+            at = vector(a[0] + P.dist * cos(r), a[1] + P.dist * sin(r), Object.Position(av).z); h = a[3];
+        } else { at = Object.ObjectToWorld(av, vector(P.dist, 0, 0)); h = Object.Facing(av).z; }
+        Object.Teleport(best, at, vector(0, 0, h));
+        TfcSlog(format("combat test: phase %d ready (%s): %s, %s", n + 1, P.what, Object.GetName(Object.Archetype(best)), TfcCombatGuardState(best)));
+    }
+}
+
+// v16: the weapons in our hand are the only damage the other copy can't see (shots are relayed): tell the
+// proxy which inventory objects they are (sword, blackjack and anything descended from them)
+function TfcMeleeReport(plr)
+{
+    local s = "";
+    foreach (l in Link.GetAll("Contains", plr)) {
+        local o = sLink(l).dest;
+        foreach (w in ["sword", "blackjack"]) if (Object.InheritsFrom(o, w)) { s += " " + o; break; }
+    }
+    if (s == ::TfcNet.meleeSent) return;
+    ::TfcNet.meleeSent = s;
+    try { Debug.Command("tfcoop_melee", strip(s)); } catch (e) {}
 }
 
 // --- each player's own gold and gear (proxy v11) ---------------------------------------------------------
@@ -1205,6 +1352,7 @@ class ZZCoopNet extends SqRootScript
             ::TfcNet.tick++;
             try { TfcLinkPoll(self); } catch (e) { TfcNetLog("link poll error " + e); }
             try { TfcWaitOver(); } catch (e) {}
+            if (::TfcNet.tick % 3 == 1) try { TfcMeleeReport(self); } catch (e) {}   // v16
             ::TfcHud.live = Networking.NumPlayers() >= 2 && TfcQ("tp_coop_sync") == 1;
             if (::TfcHud.live && (::TfcHud.name == "" || ::TfcNet.tick % 10 == 0)) { local pi = TfcPartnerInfo(); if (pi != null) ::TfcHud.name = pi.name; }
             try { TfcLootReport(self); } catch (e) { TfcNetLog("loot report error " + e); }
@@ -1265,7 +1413,7 @@ class ZZCoopNet extends SqRootScript
                         Object.Teleport(self, Object.ObjectToWorld(self, vector(8.0, 0, 0)), Object.Facing(self));
                         TfcSlog("hud test: client stepped 8 ft ahead");
                     } else { ::TfcNet.hudPhase <- 0; ::TfcNet.hudH <- Object.Facing(self).z; }
-                } else if (::TFC_TEST != "econ" && ::TFC_TEST.find("stats") != 0) TfcPlaceTest(self, ::TFC_TEST);
+                } else if (::TFC_TEST != "econ" && ::TFC_TEST.find("combat") != 0 && ::TFC_TEST.find("stats") != 0) TfcPlaceTest(self, ::TFC_TEST);
             }
             if (("hudPhase" in ::TfcNet) && ::TfcNet.hudPhase < 4 && ::TfcNet.tick >= 11 + 3 * ::TfcNet.hudPhase) {
                 local ph = ++::TfcNet.hudPhase;
@@ -1274,6 +1422,8 @@ class ZZCoopNet extends SqRootScript
                 if ("tag" in ::TfcHud.logged) delete ::TfcHud.logged.tag;
                 TfcSlog("hud test: phase " + ph + " (host turned " + (90 * ph) + " degrees left)");
             }
+            if (("TFC_TEST" in getroottable()) && ::TFC_TEST.find("combat") == 0)
+                try { TfcCombatTick(self); } catch (e) { TfcNetLog("combat test error " + e); }
             if (("TFC_TEST" in getroottable()) && (::TFC_TEST == "econ" || ::TFC_TEST.find("stats") == 0))
                 try { TfcEconTick(self); } catch (e) { TfcNetLog("econ error " + e); }
             if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "guard" && Networking.MyPlayerNum() == 1 && ::TfcNet.tick >= 8) {

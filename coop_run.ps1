@@ -202,6 +202,28 @@ try {
       Start-Sleep -Milliseconds 700
       Shot $A "hud_host$ph"
     }
+  } elseif ($args -contains 'combat') {
+    # with test=combat (v16 checks): five phases, one every 10 s (see TfcCombatTick); the attacker's input here
+    $markA = tgLogSize "tfcoop_$A.log"
+    $phases = @( @{ id = $A; key = '04'; hold = 1400; n = 1 },   # host broadhead
+                 @{ id = $B; key = '04'; hold = 1400; n = 1 },   # client broadhead (guard sees and hears)
+                 @{ id = $B; key = '02'; hold = 600; n = 4 },    # client sword, four swings
+                 @{ id = $B; key = '06'; hold = 1400; n = 1 },   # client fire arrow
+                 @{ id = $B; key = '08'; hold = 1400; n = 1 },   # client gas arrow
+                 @{ id = $B; key = '05'; hold = 1400; n = 1 } )  # client water arrow at a torch
+    if ($args -contains 'test=combatw') { $phases = @( @{ id = $B; key = '05'; hold = 1400; n = 2 } ) }   # the water phase alone
+    for ($i = 0; $i -lt $phases.Count; $i++) {
+      $ph = $phases[$i]
+      WaitLog $A $markA "combat test: phase $($i + 1) ready" 60 "phase $($i + 1) ready"
+      KeyP $ph.id $ph.key; Start-Sleep -Milliseconds 1700
+      for ($k = 0; $k -lt $ph.n; $k++) { $r = TgP $ph.id lhold $ph.hold; Start-Sleep -Milliseconds 700 }
+      "  phase $($i + 1): $($ph.n) x lhold $($ph.hold) on $($ph.id)"
+      Start-Sleep -Milliseconds 600; Shot $ph.id "combat_p$($i + 1)"
+    }
+    WaitLog $A $markA 'combat test: the host ends the mission' 60 'mission end'
+    Start-Sleep -Seconds 5
+    DebriefStats $A; Start-Sleep -Milliseconds 2500; Shot $A 'combat_host_page'
+    DebriefStats $B; Start-Sleep -Milliseconds 1500; Shot $B 'combat_client_page'
   } elseif ($args -contains 'stats') {
     # with test=stats (v15): the econ loot (the client picks up the test loot, its script adds 400 gold), then the host
     # puts a guard in front of the client and the client knocks it out with its blackjack; the host ends the mission

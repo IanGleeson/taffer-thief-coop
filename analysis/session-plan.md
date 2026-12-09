@@ -156,3 +156,12 @@ User: "fix the client's melee (and checking the arrows) next"; during the arrow 
 - Client arrows hit once (before: twice, once from the client's arrow, once from the host's copy of it). The same holds for the host's arrows on the client's copy.
 - The guard turns on whoever hit him, and the stats credit the player who did it (knockouts, damage, kills, innocents).
 - Not tested yet: the sword (same damage path as the blackjack's bash), kills, gas/water/fire arrows by the client (their effects come from the host's copy of the shot, as before). The host's copy of a client arrow did less damage than the client's own arrow would have in one shot (2 vs 5; same stimulus strength, probably a different hit spot).
+
+### Combat checks (v16, same day)
+
+User: "Untested - check this. try batch them and any other cheap tests together".
+
+- One batched run (test=combat): host broadhead, client broadhead at a guard who can see and hear, client sword, fire arrow, gas arrow, water arrow at a torch.
+- All work: sword hits and a sword kill (credited), fire arrow (one hit), gas arrow (knockout, credited), water arrow (torch out on both copies), guards turn on whoever hit them.
+- Two fixes from it: a fire arrow's explosion was still applied twice (only the hand-held weapon's damage is sent now), and the host's copy of a client arrow was missing the sneak-attack bonus (now applied, so a client arrow hits as hard as a host arrow).
+- Still untested: mines and flash bombs thrown by the client, and objects the client throws or knocks onto a guard (damage from those now stays on the client's copy).

@@ -923,7 +923,8 @@ typedef struct { const char *name; int type; int pad; void *fn; const char *help
 
 static void __cdecl CmdOwnShot(const char *arg);   // v16 (combat section)
 static void __cdecl CmdIds(const char *arg);
-static DarkCmd g_cmds[16] = {
+static void __cdecl CmdMelee(const char *arg);
+static DarkCmd g_cmds[17] = {
     { "tfcoop_hold_death", 5, 0, (void *)CmdHoldDeath, "Co-op: 1 keeps the mission going while the local player is dead", 0xFFFFFFFFull },
     { "tfcoop_revive",     0, 0, (void *)CmdRevive,    "Co-op: bring the dead local player back to standing", 0xFFFFFFFFull },
     { "tfcoop_unfade",     0, 0, (void *)CmdUnfade,    "Co-op: lift the death fade-out (dead player watching the other)", 0xFFFFFFFFull },
@@ -940,6 +941,7 @@ static DarkCmd g_cmds[16] = {
     { "tfcoop_gear",       5, 0, (void *)CmdGear,      "Co-op (mission script, client): shop goods and loot, kept with the host's saves", 0xFFFFFFFFull },
     { "tfcoop_shot",       5, 0, (void *)CmdOwnShot,   "Co-op (mission script): a shot that has a twin on the other copy", 0xFFFFFFFFull },
     { "tfcoop_ids",        5, 0, (void *)CmdIds,       "Co-op (mission script): the Knockout stimulus id", 0xFFFFFFFFull },
+    { "tfcoop_melee",      5, 0, (void *)CmdMelee,     "Co-op (mission script): our melee weapons' object ids", 0xFFFFFFFFull },
 };
 
 // The Kex console (kex.execute from the menu's Lua, the ~ console) has its own command list and doesn't
@@ -1812,6 +1814,7 @@ static const unsigned char DMGR_BYTES[5] = { 0x48, 0x89, 0x5C, 0x24, 0x08 };
 static const unsigned char KOR_BYTES[5] = { 0x48, 0x89, 0x5C, 0x24, 0x08 };
 static const unsigned char DEV_BYTES[5] = { 0x48, 0x89, 0x5C, 0x24, 0x10 };
 static volatile int g_koStim;                // the Knockout stimulus (script: tfcoop_ids)
+static int IsMelee(int obj);
 static int g_ownShots[64]; static volatile long g_ownShotN;
 static int g_lastKoObj; static ULONGLONG g_lastKoAt;
 static volatile long g_combatLogs;
@@ -1842,6 +1845,17 @@ static int IsOwnShot(int obj)
     for (int i = 0; i < 64; i++) if (g_ownShots[i] == obj) return 1;
     return 0;
 }
+// a twin shot or something it made (a fire arrow's explosion, a gas arrow's cloud): follow the blame a few steps
+static int FromTwinShot(int obj)
+{
+    for (int i = 0; i < 4 && obj; i++) {
+        if (IsOwnShot(obj)) return 1;
+        int up = CulpritRoot(obj);
+        if (up == obj) break;
+        obj = up;
+    }
+    return 0;
+}
 static void __cdecl CmdOwnShot(const char *arg)   // mission script: a shot with a twin on the other copy (ours, or a relayed one)
 {
     int o = arg ? atoi(arg) : 0;
@@ -1869,7 +1883,7 @@ static void __cdecl FxDispatchHook(unsigned char *table, unsigned idx, unsigned 
         unsigned char *se = *(unsigned char **)ev;
         int stim = *(int *)(se + 0x10); float inten = *(float *)(se + 0x14);
         if (stim != g_koStim || !IsProxyObj(target)) return;
-        if (CulpritRoot(src) != *(volatile int *)(g_img + RVA_PLAYER_OBJ) || IsOwnShot(src)) return;
+        if (!IsMelee(src) && src != *(volatile int *)(g_img + RVA_PLAYER_OBJ)) return;   // our blackjack only
         ULONGLONG now = GetTickCount64();
         if (target == g_lastKoObj && now - g_lastKoAt < 500) return;
         g_lastKoObj = target; g_lastKoAt = now;
@@ -1879,14 +1893,27 @@ static void __cdecl FxDispatchHook(unsigned char *table, unsigned idx, unsigned 
 }
 
 // (2) our shots' damage on a proxy is not forwarded: the relayed copy does it over there
+// Only what the other copy can't simulate is sent: a hit by the weapon in our own hand (or by us). Shots are
+// relayed both ways, and what they make (a fire arrow's explosion, a gas cloud) happens over there too - the
+// game blames those on the shooter directly (run b4: FireArrowExplosion -> player), so they can't be told from
+// the arrow by blame; guards falling or burning run on their owner's copy anyway.
+static int g_melee[8];
+static int IsMelee(int obj) { for (int i = 0; obj && i < 8; i++) if (g_melee[i] == obj) return 1; return 0; }
+static void __cdecl CmdMelee(const char *arg)   // mission script: our melee weapons' object ids
+{
+    int v[8] = { 0 }, n = 0; const char *p = arg ? arg : "";
+    while (*p && n < 8) { while (*p == ' ') p++; if (!*p) break; v[n++] = atoi(p); while (*p && *p != ' ') p++; }
+    if (memcmp(v, g_melee, sizeof v) != 0) { memcpy(g_melee, v, sizeof v); Log("combat: melee weapons %d %d %d", v[0], v[1], v[2]); }
+}
 static int __cdecl DmgFilterGate(int victim, int culprit, int *dmg)
 {
     if (!NetActive() || *(volatile int *)(g_img + RVA_DMG_FROMNET) || !dmg) return 0;
     __try {
-        if (!IsOwnShot(culprit) || !IsProxyObj(victim)) return 0;
-        CombatLog("combat: shot %d hit proxy %d for %d - its twin on the other copy does the damage", culprit, victim, *dmg);
+        if (!IsProxyObj(victim)) return 0;
+        if (culprit && (culprit == *(volatile int *)(g_img + RVA_PLAYER_OBJ) || IsMelee(culprit))) return 0;   // forwarded as before
+        CombatLog("combat: damage %d on proxy %d by %d stays here - the owner's copy simulates its cause", *dmg, victim, culprit);
         *dmg = 0;
-        return 2;   // the trampoline returns 1 (handled)
+        return 2;   // the trampoline returns 1 (handled, nothing sent)
     } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
 }
 
@@ -1938,8 +1965,36 @@ static void __cdecl DmgEventHook(unsigned char *ev)
     } __except (EXCEPTION_EXECUTE_HANDLER) {}
 }
 
+// (5) the sneak-attack bonus for the partner's shots: the damage filter 0x44A880 multiplies damage on an AI that
+// isn't aware yet (level below 2) by (100 + [0x19D0AD0])% and counts a backstab - but only for a culprit that is
+// or traces to the local player. The relayed copy of the partner's arrow traces to their avatar, so it hit for
+// 1-2 where the same arrow from the host's own bow did 5 (run b6). Same rule here, for the partner's avatar;
+// damage that arrived over the network is skipped (the sender's copy applied its bonus before sending).
+#define RVA_SNEAK_FILTER   0x44A880u
+#define RVA_AWARE_PROP     0x1578D98u  // property*: vtable +0xB8 Get(obj, &data, 0); *(int *)data = awareness level
+#define RVA_SNEAK_BONUS    0x19D0AD0u  // percent
+static const unsigned char SNEAK_BYTES[5] = { 0x48, 0x89, 0x5C, 0x24, 0x08 };
+static void __cdecl SneakHook(int victim, int culprit, int *dmg)
+{
+    if (!NetActive() || !dmg || *dmg <= 0 || !culprit || *(volatile int *)(g_img + RVA_DMG_FROMNET)) return;
+    __try {
+        int av = PartnerAvatar();
+        if (!av || (culprit != av && CulpritRoot(culprit) != av) || IsProxyObj(victim)) return;   // our own objects only (damage on a proxy stays local)
+        void **prop = *(void ***)(g_img + RVA_AWARE_PROP);
+        int *data = NULL;
+        typedef int (*G)(void *, int, int **, int);
+        if (!prop) return;
+        ((G)(*(void ***)prop)[0xB8 / 8])(prop, victim, &data, 0);
+        if (!data || *data >= 2) return;
+        int before = *dmg;
+        *dmg = ((*(volatile int *)(g_img + RVA_SNEAK_BONUS) + 100) * *dmg) / 100;
+        SesCreditSend("DrSBackStabs", 1);
+        CombatLog("combat: the partner's sneak attack on %d: %d -> %d", victim, before, *dmg);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+}
+
 // game thread, every frame: run what the partner sent (knockouts to replay, stats to add)
-static const char *const CREDIT_NAMES[] = { "DrSKnockout", "DrSDmgDealt", "DrSObjDmg", "DrSKills", "DrSInnocent", "DrSRobotsKilled", "DrSObjKilled" };
+static const char *const CREDIT_NAMES[] = { "DrSKnockout", "DrSDmgDealt", "DrSObjDmg", "DrSKills", "DrSInnocent", "DrSRobotsKilled", "DrSObjKilled", "DrSBackStabs" };
 static void CombatTick(void)
 {
     int obj, stim; float inten;
@@ -1970,7 +2025,9 @@ static void InstallCombat(unsigned char *img)   // DllMain, co-op on
     int c = EntryDetour(img + RVA_DMG_NETRECV, DMGR_BYTES, (void *)DmgNetRecv, 0, 2, "combat (forwarded damage)");
     int d = EntryDetour(img + RVA_KO_REACTION, KOR_BYTES, (void *)KoReactionHook, 0, 0, "combat (knockout)");
     int e = EntryDetour(img + RVA_DMG_EVENT, DEV_BYTES, (void *)DmgEventHook, 0, 0, "combat (damage events)");
+    int f = EntryDetour(img + RVA_SNEAK_FILTER, SNEAK_BYTES, (void *)SneakHook, 0, 0, "combat (sneak attack)");
     Log("combat: hooks effects %d, damage filter %d, forwarded damage %d, knockout %d, damage events %d", a, b, c, d, e);
+    Log("combat: sneak attack hook %d", f);
 }
 
 static void InstallModPictures(unsigned char *img)   // DllMain: no game threads yet
