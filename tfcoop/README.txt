@@ -49,8 +49,10 @@ PLAYING
   order. If anything differs, the Co-op page says which mod.
 
 CONNECTING OVER THE INTERNET
-  On the same home network the host appears under "On this network" (or
-  use the address the host's page shows; Copy puts it on the clipboard). Over the internet the host needs one of these:
+  On the same home network the host appears under "On this network" (the
+  search uses UDP port 5070), or use the address the host's page shows;
+  Copy puts it on the clipboard. Over the internet the host needs one of
+  these:
   - port 5069 forwarded to their PC in the router, both TCP and UDP. The
     other player then joins with the host's public address.
   - a virtual network such as Tailscale or ZeroTier on both PCs. The other
