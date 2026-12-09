@@ -296,6 +296,30 @@ function TfcSpawnShot(d, av = 0)
     TfcNetLog("shot: remote " + Object.GetName(arch) + " fired as obj " + o + (ok ? "" : " (no velocity: no physics model?)"));
 }
 
+// v16 (user, hands-on session u2: "host is stuck"): both players start on the same spot of the same save, so the
+// client's solid avatar stands inside the host. Once the partner is in, the client steps 3 ft aside, to the first
+// side with clear floor and no wall in between.
+function TfcSpread(plr)
+{
+    if (Networking.MyPlayerNum() != 2) { ::TfcNet.spread <- true; return; }
+    local av = TfcPartnerAvatar();
+    if (!av || TfcQ("tp_coop_sync") != 1) return;   // not in yet: try again next second
+    ::TfcNet.spread <- true;
+    local me = Object.Position(plr), d = me - Object.Position(av);
+    d.z = 0;
+    if (d.Length() > 2.0) return;   // not on top of each other
+    foreach (off in [vector(0, -3, 0), vector(0, 3, 0), vector(-3, 0, 0), vector(3, 0, 0)]) {   // right, left, back, ahead
+        local to = Object.ObjectToWorld(plr, off), hit = vector(), obj = object();
+        if (Engine.ObjRaycast(me, to, hit, obj, 1, 0, plr, av) != 0) continue;                      // something in the way
+        local fl = vector();
+        if (Engine.ObjRaycast(to, to - vector(0, 0, 6), fl, obj, 1, 0, plr, av) != 1) continue;     // no floor below
+        Object.Teleport(plr, to, Object.Facing(plr));
+        TfcNetLog(format("spread: the client started inside the host - stepped %s", (off.y < 0) ? "right" : (off.y > 0) ? "left" : (off.x < 0) ? "back" : "ahead"));
+        return;
+    }
+    TfcNetLog("spread: no clear spot beside the host");
+}
+
 // v16: our shots' flights, 10 times a second, until each comes to rest. Each copy flies its own twin of a shot from
 // the same start; a bouncing mine or flash bomb drifts apart (20 ft in run x3), an arrow can stick a little
 // elsewhere. The other copy puts its twin back on our shot's track at every report; the last one is where ours
@@ -700,7 +724,7 @@ function TfcStatsLog(tag)
 
 function TfcStatsGuard(plr)
 {
-    local av = (::TFC_TEST == "statsh") ? plr : TfcPartnerAvatar();   // statsh: in front of the host itself
+    local av = (::TFC_TEST == "statsh" || ::TFC_TEST == "statssh") ? plr : TfcPartnerAvatar();   // statsh: in front of the host itself
     if (!av) { TfcSlog("stats test: no client avatar"); return; }
     local best = 0, bd = 1e9, ap = Object.Position(av);
     for (local i = 2; i < 6000; i++) {
@@ -710,9 +734,10 @@ function TfcStatsGuard(plr)
     }
     if (!best) { TfcSlog("stats test: no guard"); return; }
     try { Property.SetSimple(best, "AI_Vision", 0); Property.SetSimple(best, "AI_Hearing", 0); } catch (e) { TfcSlog("stats test: blinding failed " + e); }
+    if (::TFC_TEST.find("statss") == 0) try { Property.SetSimple(best, "AI_Mode", 0); TfcSlog("stats test: guard asleep (AI_Mode " + Property.Get(best, "AI_Mode") + ")"); } catch (e) { TfcSlog("stats test: sleep failed " + e); }
     local dist = (::TFC_TEST == "statsa") ? 4.0 : 2.5;   // statsa: room for an arrow to fly
     local at = Object.ObjectToWorld(av, vector(dist, 0, 0)), h = Object.Facing(av).z;
-    if (::TFC_TEST != "statsh" && ("aim" in ::TfcNet)) {   // along the client's own view, on the floor below it
+    if (::TFC_TEST != "statsh" && ::TFC_TEST != "statssh" && ("aim" in ::TfcNet)) {   // along the client's own view, on the floor below it
         local a = ::TfcNet.aim, r = a[3] * PI / 180.0;
         at = vector(a[0] + dist * cos(r), a[1] + dist * sin(r), Object.Position(av).z);
         h = a[3];
@@ -1568,6 +1593,65 @@ if ("g_TfcHudOverlay" in getroottable()) { try { DarkOverlay.RemoveHandler(::g_T
 ::g_TfcHudOverlay <- TfcHudOverlay();
 DarkOverlay.AddHandler(::g_TfcHudOverlay);
 
+// test=testbed (hands-on sessions): at the start spot, 8 s in, every AI within 150 ft is put to sleep (blind and
+// deaf too) and three guards are brought next to the players. (No lockpicking here: Bafford's locked doors and
+// chests all need keys - none has a pick setup, run t2.) Positions are from the host's
+// view at the start (the client starts on the same spot): x ahead, y to the left.
+//   belt guard (something to pickpocket) 6 ahead, 3 right, back turned
+//   standing guard (blackjack him, then carry him) 9 ahead, 6 right
+//   a guard knocked out already, on the floor 5 ahead, 6 right (carry him straight away)
+// The tools come from test=kit's list (lockpicks, flash bombs, mines, noise and rope arrows) for both players.
+function TfcBedSpot(plr, x, y)
+{
+    local p = Object.ObjectToWorld(plr, vector(x, -y, 0)), down = vector(), hit = object();
+    local r = Engine.ObjRaycast(p + vector(0, 0, 2), p - vector(0, 0, 10), down, hit, 1, 0, plr, 0);
+    return (r == 1) ? down : p - vector(0, 0, 3);   // the floor under the spot
+}
+function TfcBedSleep(g)   // "asleep" for the test: blind, deaf and off its patrol, but awake
+{
+    // (AI_Mode Asleep from a script made a guard unhittable for both players' blackjacks - runs z1/z2)
+    try { Property.SetSimple(g, "AI_Vision", 0); Property.SetSimple(g, "AI_Hearing", 0); } catch (e) {}
+    try { foreach (l in Link.GetAll("AICurrentPatrol", g)) Link.Destroy(l); } catch (e) {}
+    try { Property.SetSimple(g, "AI_Patrol", false); } catch (e) {}
+}
+function TfcBedBelt(g)
+{
+    foreach (l in Link.GetAll("Contains", g)) {
+        local o = sLink(l).dest;
+        if (Object.InheritsFrom(o, "IsLoot") || Object.InheritsFrom(o, "Key")) return o;
+    }
+    return 0;
+}
+function TfcTestbed(plr)
+{
+    local me = Networking.MyPlayerNum(), here = Object.Position(plr), h = Object.Facing(plr).z;
+    if (me == 2) return;   // the host sets it up
+    // every AI within 80 ft asleep
+    local ais = [], belt = 0, beltItem = 0, bd = 1e9;
+    for (local i = 2; i < 6000; i++) {
+        if (!Object.Exists(i) || !Object.InheritsFrom(i, "Human") || Object.InheritsFrom(i, "Avatar")) continue;
+        local d = (Object.Position(i) - here).Length();
+        if (TfcBedBelt(i) && Property.Get(i, "HitPoints") >= 20 && d < bd) { bd = d; belt = i; beltItem = TfcBedBelt(i); }   // anywhere
+        if (d > 150.0) continue;
+        TfcBedSleep(i);
+        ais.append(i);
+    }
+    if (belt) TfcBedSleep(belt);
+    local others = [];
+    foreach (g in ais) if (g != belt && Property.Get(g, "HitPoints") >= 20) others.append(g);
+    if (belt) Object.Teleport(belt, TfcBedSpot(plr, 6, -3) + vector(0, 0, 3), vector(0, 0, h));
+    if (others.len() > 0) Object.Teleport(others[0], TfcBedSpot(plr, 9, -6) + vector(0, 0, 3), vector(0, 0, h));
+    if (others.len() > 1) {
+        Object.Teleport(others[1], TfcBedSpot(plr, 5, -6) + vector(0, 0, 3), vector(0, 0, h));
+        try { ActReact.Stimulate(others[1], Object.Named("Knockout"), 0.0, plr); } catch (e) {}
+    }
+    TfcSlog(format("testbed: %d AIs asleep; belt guard %d (%s on his belt), standing guard %d, knocked out %d", ais.len(), belt,
+                   beltItem ? Object.GetName(Object.Archetype(beltItem)) : "-", (others.len() > 0) ? others[0] : 0, (others.len() > 1) ? others[1] : 0));
+    local msg = "Test bed: the guards near you can't see or hear you and stay put. One has something on his belt, one stands further on, one is knocked out already.";
+    TfcSay(msg, 15000);
+    Networking.Broadcast(plr, "TfcBedSay", false, msg);
+}
+
 // test=modshots: the client throws a Smoke Bomb (t 10) and fires a Flare Arrow (t 16) - the harness presses the
 // buttons; both copies log what of those lies in the world (t 15 and t 22)
 function TfcModShotsTick(plr)
@@ -1664,6 +1748,7 @@ class ZZCoopNet extends SqRootScript
             ::TfcNet.tick++;
             try { TfcLinkPoll(self); } catch (e) { TfcNetLog("link poll error " + e); }
             try { TfcWaitOver(); } catch (e) {}
+            if (::TfcNet.tick >= 2 && !("spread" in ::TfcNet)) try { TfcSpread(self); } catch (e) { TfcNetLog("spread error " + e); }
             if (::TfcNet.tick % 3 == 1) try { TfcMeleeReport(self); } catch (e) {}   // v16
             ::TfcHud.live = Networking.NumPlayers() >= 2 && TfcQ("tp_coop_sync") == 1;
             if (::TfcHud.live && (::TfcHud.name == "" || ::TfcNet.tick % 10 == 0)) { local pi = TfcPartnerInfo(); if (pi != null) ::TfcHud.name = pi.name; }
@@ -1725,7 +1810,7 @@ class ZZCoopNet extends SqRootScript
                         Object.Teleport(self, Object.ObjectToWorld(self, vector(8.0, 0, 0)), Object.Facing(self));
                         TfcSlog("hud test: client stepped 8 ft ahead");
                     } else { ::TfcNet.hudPhase <- 0; ::TfcNet.hudH <- Object.Facing(self).z; }
-                } else if (::TFC_TEST != "econ" && ::TFC_TEST.find("combat") != 0 && ::TFC_TEST.find("extras") != 0 && ::TFC_TEST != "kit" && ::TFC_TEST != "modshots" && ::TFC_TEST.find("stats") != 0) TfcPlaceTest(self, ::TFC_TEST);
+                } else if (::TFC_TEST != "econ" && ::TFC_TEST.find("combat") != 0 && ::TFC_TEST.find("extras") != 0 && ::TFC_TEST != "kit" && ::TFC_TEST != "testbed" && ::TFC_TEST != "modshots" && ::TFC_TEST.find("stats") != 0) TfcPlaceTest(self, ::TFC_TEST);
             }
             if (("hudPhase" in ::TfcNet) && ::TfcNet.hudPhase < 4 && ::TfcNet.tick >= 11 + 3 * ::TfcNet.hudPhase) {
                 local ph = ++::TfcNet.hudPhase;
@@ -1736,7 +1821,8 @@ class ZZCoopNet extends SqRootScript
             }
             try { TfcDetectWatch(); } catch (e) {}   // v16 polish
             if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "modshots") try { TfcModShotsTick(self); } catch (e) { TfcNetLog("modshots error " + e); }
-            if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "kit" && ::TfcNet.tick == 5)   // hands-on sessions: tools for both
+            if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "testbed" && ::TfcNet.tick == 8) try { TfcTestbed(self); } catch (e) { TfcNetLog("testbed error " + e); }
+            if (("TFC_TEST" in getroottable()) && (::TFC_TEST == "kit" || ::TFC_TEST == "testbed") && ::TfcNet.tick == 5)   // hands-on sessions: tools for both
                 foreach (a in ["lockpicksm", "lockpicklg", "flashbomb", "mine", "Noise", "ropearrow"]) {
                     local arch = Object.Named(a);
                     if (arch) for (local i = 0; i < 3; i++) Container.Add(Object.Create(arch), self, 0, 1);
@@ -1940,6 +2026,7 @@ class TfcAvatar extends SqRootScript
 {
     // the client's log lines (its own darkscript.log is lost when two copies share one PC)
     function OnTfcLog() { print("[COOP][remote] " + message().data); }
+    function OnTfcBedSay() { try { ::TfcSay(message().data.tostring(), 15000); } catch (e) {} }
     function OnTfcMinePos()   // test=extras: where the client's mine lies
     {
         local p = split(message().data.tostring(), " ");

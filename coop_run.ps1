@@ -202,6 +202,10 @@ try {
       Start-Sleep -Milliseconds 700
       Shot $A "hud_host$ph"
     }
+  } elseif ($args -contains 'bedcheck') {   # test=testbed, automated look: the setup, a picture from each copy
+    $markA = tgLogSize "tfcoop_$A.log"
+    WaitLog $A $markA 'testbed: ' 40 'testbed set up'
+    Start-Sleep -Seconds 4; Shot $A 'bed_host'; Shot $B 'bed_client'
   } elseif ($args -contains 'modshots') {
     # with test=modshots: the client throws a Smoke Bomb (right button) and fires a Flare Arrow (left, held)
     $markB = tgLogSize "tfcoop_$B.log"; $markA = tgLogSize "tfcoop_$A.log"
@@ -277,7 +281,7 @@ try {
     Start-Sleep -Milliseconds 700
     Shot $B 'stats_client_guard'; Shot $A 'stats_host_guard'
     "--- stats: the client takes its blackjack (2) and swings"
-    $S1 = if ($args -contains 'test=statsh') { $A } else { $B }   # test=statsh: the host swings instead
+    $S1 = if (($args -contains 'test=statsh') -or ($args -contains 'test=statssh')) { $A } else { $B }   # test=statsh: the host swings instead
     $wkey = '03'; $hold = 500   # blackjack (2), a short swing
     if ($args -contains 'test=statsa') { $wkey = '04'; $hold = 1400 }   # broadhead (3): held to draw, released to loose
     KeyP $S1 $wkey; Start-Sleep -Milliseconds 1800
