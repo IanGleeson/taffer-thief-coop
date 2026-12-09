@@ -44,8 +44,9 @@ $QS = "$SG\saves\quick.sav"; $QSB = "$Q\quick.sav.$tag.bak"; Copy-Item $QS $QSB 
 # the tfcoop package (as build.py would put it in the kpf) + the co-op menu
 & python -I "$G\mods-src\build.py" stage _coop/tfcoop "$G\res" | Out-Null
 Copy-Item "$G\mods-src\_coop\tfcoop\local" "$G\local" -Recurse
-# econ: the client's debrief Continue goes on to its own briefing and shop (menu test flag local\tfcoop\test.lua)
-if ($args -contains 'econ') { New-Item -ItemType Directory -Force "$G\local\tfcoop" | Out-Null; [System.IO.File]::WriteAllText("$G\local\tfcoop\test.lua", "tfcoop_test = `"shoprun`"`r`n") }
+# gold=own|shared|split: the host's shop money setting (both copies read this file; the host's applies)
+Remove-Item "$SG\tfcoop_kit.txt" -ErrorAction SilentlyContinue
+foreach ($opt in $args) { if ("$opt" -match '^gold=(own|shared|split)$') { [System.IO.File]::WriteAllText($CFG, "{ `"settings`": { `"gold`": `"$($Matches[1])`" } }`r`n"); "gold: $($Matches[1])" } }
 if ($probe) {
   Copy-Item "$G\mods-src\_coop\probe\dbmods\*" "$G\res\dbmods\" -Force
   Copy-Item "$G\mods-src\_coop\probe\sq_scripts\*" "$G\res\sq_scripts\" -Force
@@ -156,21 +157,27 @@ try {
     "--- econ: waiting for the mission end"
     Start-Sleep -Seconds 16
     Shot $A 'econ_host_debrief'; Shot $B 'econ_client_debrief'
-    "--- Continue on both debriefs (the client's goes on to its own briefing and shop)"
-    foreach ($id in @($B, $A)) { KeyP $id right 2; KeyP $id enter; Start-Sleep -Milliseconds 800 }
-    "--- client: objectives screen, then the shop"; TgP $B toobj
+    "--- client: Continue -> its own briefing, objectives, shop; buys two of the 7th item"
+    KeyP $B right 2; KeyP $B enter; Start-Sleep -Milliseconds 800
+    TgP $B toobj
     Shot $B 'econ_client_obj'
     KeyP $B enter; Start-Sleep -Milliseconds 1500; Shot $B 'econ_client_shop'
+    KeyP $B down 6; KeyP $B enter 2; Start-Sleep -Milliseconds 600; Shot $B 'econ_client_bought'
     KeyP $B esc; Start-Sleep -Milliseconds 800
-    "--- host: objectives screen, the shop, then play"; TgP $A toobj
+    "--- client: Play before the host is ready (waiting dialog)"
+    KeyP $B right 3; KeyP $B enter; Start-Sleep -Milliseconds 1200; Shot $B 'econ_client_waiting'
+    "--- host: Continue, objectives, shop, then play"
+    $markB = tgLogSize "tfcoop_$B.log"
+    KeyP $A right 2; KeyP $A enter; Start-Sleep -Milliseconds 800
+    TgP $A toobj
     Shot $A 'econ_host_obj'
     KeyP $A enter; Start-Sleep -Milliseconds 1500; Shot $A 'econ_host_shop'
     KeyP $A esc; Start-Sleep -Milliseconds 800
     TgP $A toplay
-    Start-Sleep -Seconds 3
-    Shot $B 'econ_client_obj2'; Shot $A 'econ_host_waiting'
-    "--- client: End Game on its objectives screen; the Co-op page loads the host's mission"; TgP $B menu
-    TgP $B waitplay 60
+    "--- client: starts by itself (shop run, then the host's mission)"
+    WaitLog $B $markB 'kit: shop run in game mode' 30 'shop run'
+    WaitLog $B $markB 'kit: .* own values restored' 30 'host''s mission loaded, own values back'
+    WaitLog $B $markB 'hook: synch done' 30 'synched'
     Start-Sleep -Seconds 3
     Shot $A 'econ_host_play'; Shot $B 'econ_client_play'
   } elseif ($args -contains 'manual') {
@@ -244,8 +251,10 @@ try {
     "--- next mission: Continue on both debriefs"
     foreach ($id in @($B, $A)) { KeyP $id right 2; KeyP $id enter; Start-Sleep -Milliseconds 800 }
     Shot $B 'next_client0'; Shot $A 'next_host0'
-    "--- host to play (its fresh start is relayed to the client)"; TgP $A toplay
-    "--- client: waits on the Co-op page, loads the relayed save"; TgP $B waitplay 60
+    "--- client: its own briefing, Play (waits for the host)"; TgP $B toobj; KeyP $B right 3; KeyP $B enter
+    "--- host to play (its fresh start is relayed to the client)"
+    $markB = tgLogSize "tfcoop_$B.log"; TgP $A toplay
+    WaitLog $B $markB 'hook: synch done' 60 'client synched'
     Start-Sleep -Seconds 3
     Shot $A 'next_host1'; Shot $B 'next_client1'
     "--- host walks"; TgP $A hold 11 2000 | Out-Null
@@ -263,7 +272,7 @@ try {
   Remove-Item "$G\steam_appid.txt", "$G\dxgi.dll", "$SG\tfcoop_nopause.txt", "$SG\tfcoop_aighost.txt" -Force -ErrorAction SilentlyContinue
   Remove-Item "$G\res", "$G\local" -Recurse -Force -ErrorAction SilentlyContinue
   Remove-Item "$SG\saves\game0020.sav", "$SG\saves\game0021.sav" -Force -ErrorAction SilentlyContinue   # hidden co-op slots (client's copy, host's relay)
-  Remove-Item "$SG\tfcoop_slowsend.txt" -Force -ErrorAction SilentlyContinue
+  Remove-Item "$SG\tfcoop_slowsend.txt", "$SG\tfcoop_kit.txt" -Force -ErrorAction SilentlyContinue
   if ($hadCfg) { Copy-Item $CFGB $CFG -Force } else { Remove-Item $CFG -Force -ErrorAction SilentlyContinue }
   Remove-Item "$SG\tfcoop_recent.txt" -Force -ErrorAction SilentlyContinue   # test hosts only
   if ((Get-FileHash $QS).Hash -ne $qsHash) { Copy-Item $QSB $QS -Force; "WARNING: quick.sav CHANGED during the run - restored from $QSB" } else { "quick.sav unchanged" }

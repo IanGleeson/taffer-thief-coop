@@ -225,6 +225,16 @@ static void GhostAllAIs(unsigned char *img)
     Log("aighost: %u AIs: %u ghosted local, %u remote, %u neither; objs:%s", n, loc, rem, skip, ids);
 }
 
+// v11: each player's own shop (defined further down)
+static volatile int g_kit;
+static ULONGLONG g_kitSince, g_kitArmedAt;
+static int g_kitLeft;
+static void __cdecl CmdKit(const char *arg);
+static void KitRestore(void);
+static void EconSync(void);
+static volatile int g_hostEnd;
+static void KitFilePath(char *out, size_t n);
+
 void TfcHook(void *netFromRdi)
 {
     unsigned char *img = g_img;
@@ -238,6 +248,32 @@ void TfcHook(void *netFromRdi)
         g_rearm = 0;
         if (!g_armed) Log("hook: mission ended -> re-armed for the next mission (synchDone %d)", done);
         g_armed = 1; g_nudged = 0; g_aiGhosted = 0; g_playerSince = 0;
+    }
+    if (g_kit) {   // v11: the client's shop run and the load of the host's mission after it: no synch
+        int gm = *(volatile int *)(img + RVA_LOCAL_INGAME);
+        ULONGLONG now = GetTickCount64();
+        if (g_kit == 1 && playerObj && gm) {
+            if (!g_kitSince) {
+                g_kitSince = now; Log("kit: shop run in game mode - waiting for the script's gear list");
+                // not synched, so Dark holds this copy paused for the other player and script timers never run
+                // (runs e2-e4): count the partner in, as after a synch
+                int players = net ? *(volatile int *)((unsigned char *)net + 0x1CC) : 0;
+                if (players > 1) {
+                    *(volatile int *)(img + RVA_REMOTE_INGAME) = players - 1;
+                    ((void (*)(void))(img + RVA_FN_PAUSECHECK))();
+                    Log("kit: pause lifted for the shop run (players %d)", players);
+                }
+            }
+            else if (now - g_kitSince > 4000) { Log("kit: no gear list from the script after 4 s - loading without it"); CmdKit(""); }
+        } else if (g_kit == 1 && !g_kitSince && now - g_kitArmedAt > 60000) {
+            Log("kit: the shop run never started - disarmed"); g_kit = 0;
+        }
+        if (g_kit == 1 || g_kit == 2) return;
+        if (g_kit == 3) {
+            if (!gm) g_kitLeft = 1;
+            else if (g_kitLeft && playerObj) { g_kit = 4; KitRestore(); }   // then the usual synch below
+            if (g_kit == 3) return;
+        }
     }
     if (!playerObj) {
         if (!g_armed) Log("hook: no player object -> re-armed for the next mission");
@@ -262,6 +298,8 @@ void TfcHook(void *netFromRdi)
         int players = *(volatile int *)((unsigned char *)net + 0x1CC);
         int remote = *(volatile int *)(img + RVA_REMOTE_INGAME);
         g_nudged = 1; g_nudgedAt = GetTickCount64(); g_missionEnded = 0;
+        g_hostEnd = 0;   // v11: the last mission's end no longer counts (was only reset at the handshake)
+        if (g_kit == 4) g_kit = 0;   // the script reads tfcoop_kit.txt once the game runs (after this synch)
         if (players > 1 && remote < players - 1) {
             *(volatile int *)(img + RVA_REMOTE_INGAME) = players - 1;
             Log("hook: synch done; remoteInGame %d -> %d, re-running the pause check", remote, players - 1);
@@ -367,6 +405,11 @@ static void __cdecl LoopExtra(unsigned char *loop, unsigned char *frameInfo)
     if (!g_cmdsRegistered) RegisterCommands();   // game thread, after start-up registration
     PartnerOutCheck();
     SnapshotBody();
+    if (g_kit == 2) {   // v11: the shop run's gear is taken: load the host's mission (hidden slot 20)
+        g_kit = 3; g_kitLeft = 0;
+        if (LoadSlot(20) < 0) { Log("kit: the host's mission didn't load - back to the menu flow"); g_kit = 0; }
+    }
+    EconSync();
     if (!*(volatile int *)(g_img + RVA_NET_ACTIVE)) return;   // only in a network session
     ULONGLONG now = GetTickCount64();
     unsigned elapsed = (unsigned)(now - g_loop400Last);
@@ -482,6 +525,186 @@ static int MissionComplete(void)   // the quest var the metagame reads to choose
     return v;
 }
 
+// --- quest data from the proxy (v11) ---------------------------------------------------------------------
+// IQuestData (service manager QueryInterface): +0x10 Release, +0x18 Create(name, value, type 0 mission /
+// 1 campaign), +0x20 Set(name, value), +0x28 Get(name), +0x30 Exists(name), +0x40 Iter(type) -> iterator with
+// +0x18 Done() (0 = more), +0x20 Next(), +0x28 Name(), +0x30 Value() (quest_data_list 0x46C2E0, shop setup 0x2B0070).
+static void **QuestIface(void)
+{
+    void **mgr = *(void ** volatile *)(g_img + RVA_SERVICE_MGR), **q = NULL;
+    if (!mgr) return NULL;
+    typedef int (*QIFn)(void *, const void *, void ***);
+    if ((*(QIFn **)mgr)[0](mgr, g_img + RVA_IID_QUESTDATA, &q) != 0) return NULL;
+    return q;
+}
+static void QuestRelease(void **q) { if (q) (*(unsigned long (***)(void *))q)[0x10 / 8](q); }
+static int QuestGet(void **q, const char *n) { return (*(int (***)(void *, const char *))q)[0x28 / 8](q, n); }
+static int QuestExists(void **q, const char *n) { return (*(int (***)(void *, const char *))q)[0x30 / 8](q, n); }
+static void QuestPut(void **q, const char *n, int v, int type)   // set, or create with that type
+{
+    if (QuestExists(q, n)) (*(int (***)(void *, const char *, int))q)[0x20 / 8](q, n, v);
+    else (*(int (***)(void *, const char *, int, int))q)[0x18 / 8](q, n, v, type);
+}
+
+// --- per-player quest data stays on each machine (v11) -------------------------------------------------
+// Dark sends every quest variable change to the other machine ("Set Quest Data" / "Create Quest Data" net
+// messages; run e1: campaign and mission values both ways). That makes the money and the mods' own state a
+// tug of war: each copy adds its own Garrett's loot to TOTAL_LOOT at mission end (0x436700) and the later
+// write wins; Persistent Purse/Equipment record on both copies. So incoming changes to per-player names are
+// dropped: tp_* (the mods' state), TOTAL_LOOT (next shop's money), DrS* (money spent, mission stats).
+// Objectives and plot values still sync. The handlers sit in the message descriptors (data section, +0x10);
+// they only forward to the local quest data: QuesSet(name, value, qd) -> qd vt+0xA8, QuesCreate(name, value,
+// type, qd) -> qd vt+0xA0. We swap the two pointers in DllMain, before the game registers its messages.
+#define RVA_NETMSG_QUESSET    0xF697F0u
+#define RVA_NETMSG_QUESCREATE 0xF698E0u
+#define RVA_FN_QUESSET        0x46AB10u
+#define RVA_FN_QUESCREATE     0x46AAF0u
+static void *g_origQuesSet, *g_origQuesCreate;
+static volatile long g_questKept, g_questPassed;
+static int PerPlayerQuest(const char *n)
+{
+    __try { return n && (strncmp(n, "tp_", 3) == 0 || strncmp(n, "DrS", 3) == 0 || strcmp(n, "TOTAL_LOOT") == 0); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+static void QuestNetLog(const char *what, const char *n, int v, int kept)
+{
+    long c = kept ? InterlockedIncrement(&g_questKept) : InterlockedIncrement(&g_questPassed);
+    if (c > 12 && c % 200) return;
+    char name[48] = "?";
+    __try { strncpy_s(name, sizeof name, n, _TRUNCATE); } __except (EXCEPTION_EXECUTE_HANDLER) { strcpy_s(name, sizeof name, "(unreadable)"); }
+    Log("quest net: %s %s = %d from the other player: %s (#%ld)", what, name, v, kept ? "kept local, ignored" : "applied", c);
+}
+static void __cdecl QuesSetFilter(const char *name, int value, void *qd)
+{
+    if (PerPlayerQuest(name)) { QuestNetLog("set", name, value, 1); return; }
+    QuestNetLog("set", name, value, 0);
+    ((void (*)(const char *, int, void *))g_origQuesSet)(name, value, qd);
+}
+static void __cdecl QuesCreateFilter(const char *name, int value, int type, void *qd)
+{
+    if (PerPlayerQuest(name)) { QuestNetLog("create", name, value, 1); return; }
+    QuestNetLog("create", name, value, 0);
+    ((void (*)(const char *, int, int, void *))g_origQuesCreate)(name, value, type, qd);
+}
+static int SwapHandler(unsigned char *img, unsigned rvaDesc, unsigned rvaFn, void *mine, void **orig, const char *what)
+{
+    void **slot = (void **)(img + rvaDesc + 0x10);
+    if (*slot != (void *)(img + rvaFn)) { Log("start-up: %s handler not where expected - quest values sync as before", what); return 0; }
+    DWORD old;
+    if (!VirtualProtect(slot, sizeof(void *), PAGE_READWRITE, &old)) return 0;
+    *orig = *slot; *slot = mine;
+    VirtualProtect(slot, sizeof(void *), old, &old);
+    Log("start-up: %s handler swapped (per-player values stay local)", what);
+    return 1;
+}
+
+// --- each player's own shop (v11) ------------------------------------------------------------------------
+// Between missions the client goes to its own briefing and shop. Its Play starts that mission for a moment
+// (the "shop run"): the mission script lists Garrett's inventory (tfcoop_kit), we keep it plus the client's
+// own per-player quest values, and load the host's relayed mission (slot 20). After that load the values go
+// back in and the script swaps the copied host gear for the client's own (Saved Games\tfcoop_kit.txt).
+// Quest values the script reads (campaign, never synced: tp_ prefix): tp_coop_kit 1 = this is a shop run,
+// 2 = put the kit back; tp_coop_gold 0 own / 1 shared / 2 split; tp_coop_ploot = the partner's loot from the
+// last mission (tfcoop_loot from their script, sent at mission end).
+static volatile int g_kit;   // 0 none, 1 shop run armed, 2 kit taken - load pending, 3 loading, 4 restored
+static ULONGLONG g_kitSince;
+static int g_kitLeft;        // 3: the shop run's game mode ended (the load is under way)
+#define KIT_MAXQ 300
+static struct { char name[48]; int value, type; } g_kitQ[KIT_MAXQ];
+static int g_kitQn;
+static volatile int g_myLoot;   // our Garrett's loot this mission (the script reports it)
+static void SesKitArmed(void);
+static void SesLootFinal(int loot);
+static int SesGoldMode(void);
+static int SesPartnerLoot(void);
+static void KitFilePath(char *out, size_t n);
+
+static void KitSnapshot(void **q)   // the client's own per-player values, before the host's mission loads
+{
+    g_kitQn = 0;
+    typedef void **(*IterFn)(void *, int);
+    for (int type = 1; type >= 0; type--) {
+        void **it = (*(IterFn **)q)[0x40 / 8](q, type);
+        if (!it) continue;
+        while ((*(int (***)(void *))it)[0x18 / 8](it) == 0 && g_kitQn < KIT_MAXQ) {
+            const char *n = (*(const char *(***)(void *))it)[0x28 / 8](it);
+            int v = (*(int (***)(void *))it)[0x30 / 8](it);
+            int want = n && strncmp(n, "tp_coop_", 8) != 0 &&
+                (type == 1 ? (strncmp(n, "tp_", 3) == 0 || strncmp(n, "DrS", 3) == 0)
+                           : (strcmp(n, "DrSMoneyStart") == 0 || strcmp(n, "DrSMoneySpent") == 0 || strcmp(n, "DrSShopItems") == 0));
+            if (want) {
+                strncpy_s(g_kitQ[g_kitQn].name, sizeof g_kitQ[0].name, n, _TRUNCATE);
+                g_kitQ[g_kitQn].value = v; g_kitQ[g_kitQn].type = type; g_kitQn++;
+            }
+            (*(void (***)(void *))it)[0x20 / 8](it);
+        }
+    }
+}
+
+// tfcoop_kit <archetype:count,...> (mission script, shop run): the client's own gear
+static void __cdecl CmdKit(const char *arg)
+{
+    if (g_kit != 1) { Log("kit: inventory arrived outside a shop run - ignored"); return; }
+    char path[MAX_PATH]; KitFilePath(path, sizeof path);
+    const char *inv = arg ? arg : "";
+    FILE *f = NULL;
+    if (fopen_s(&f, path, "wb") == 0 && f) { fputs(inv, f); fputc('\n', f); fclose(f); }
+    void **q = NULL;
+    __try { q = QuestIface(); if (q) KitSnapshot(q); } __except (EXCEPTION_EXECUTE_HANDLER) { Log("kit: reading quest values faulted"); }
+    QuestRelease(q);
+    int money = 0, spent = 0;
+    for (int i = 0; i < g_kitQn; i++) {
+        if (!strcmp(g_kitQ[i].name, "DrSMoneyStart")) money = g_kitQ[i].value;
+        if (!strcmp(g_kitQ[i].name, "DrSMoneySpent")) spent = g_kitQ[i].value;
+    }
+    Log("kit: own gear %s; %d own values (shop money %d, spent %d) - loading the host's mission", inv[0] ? inv : "(none)", g_kitQn, money, spent);
+    g_kit = 2;
+}
+
+static void KitRestore(void)   // game thread: the host's mission has loaded on the client
+{
+    void **q = NULL;
+    __try {
+        q = QuestIface();
+        if (q) {
+            for (int i = 0; i < g_kitQn; i++) QuestPut(q, g_kitQ[i].name, g_kitQ[i].value, g_kitQ[i].type);
+            QuestPut(q, "tp_coop_kit", 2, 1);
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) { Log("kit: restoring quest values faulted"); }
+    QuestRelease(q);
+    Log("kit: %d own values restored; the script puts the own gear back", g_kitQn);
+}
+
+// game thread, a few times a second: keep the values the mission script reads up to date
+static ULONGLONG g_econLast;
+static void EconSync(void)
+{
+    ULONGLONG now = GetTickCount64();
+    if (now - g_econLast < 250) return;
+    g_econLast = now;
+    int inSession = SesPeer() && SesRole() != 0;
+    int gold = inSession ? SesGoldMode() : 0, ploot = inSession ? SesPartnerLoot() : 0;
+    void **q = NULL;
+    __try {
+        q = QuestIface();
+        if (q) {
+            if (inSession || QuestExists(q, "tp_coop_gold")) {
+                if (!QuestExists(q, "tp_coop_gold") || QuestGet(q, "tp_coop_gold") != gold) QuestPut(q, "tp_coop_gold", gold, 1);
+                if (!QuestExists(q, "tp_coop_ploot") || QuestGet(q, "tp_coop_ploot") != ploot) QuestPut(q, "tp_coop_ploot", ploot, 1);
+            }
+            int kitWant = (g_kit == 1) ? 1 : (g_kit == 4) ? 2 : 0;
+            if (kitWant == 1 || (QuestExists(q, "tp_coop_kit") && QuestGet(q, "tp_coop_kit") == 1 && kitWant == 0))
+                if (QuestGet(q, "tp_coop_kit") != kitWant) QuestPut(q, "tp_coop_kit", kitWant, 1);
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) { }
+    QuestRelease(q);
+}
+
+// tfcoop_loot <n> (mission script): our Garrett's loot so far this mission
+static void __cdecl CmdLoot(const char *arg) { if (arg) g_myLoot = atoi(arg); }
+// tfcoop_slog <text> (mission script): a line in this copy's proxy log (a second copy's darkscript.log is lost)
+static void __cdecl CmdScriptLog(const char *arg) { Log("script: %s", arg ? arg : ""); }
+
 static int PlayerMode(void)
 {
     unsigned char *pm = *(unsigned char * volatile *)(g_img + RVA_PLAYER_MODE_PTR);
@@ -517,11 +740,13 @@ static int __cdecl EndMissionAllowed(void *ret)
         }
         Log("death: EndMission allowed under hold: MISSION_COMPLETE is set");
         if (synched && peer && role == 1) SesRequestEnd(2);   // the client's mission ends too
+        if (synched && peer) SesLootFinal(g_myLoot);   // v11: our loot this mission, for the partner's next shop
         g_missionEnded = 1; g_rearm = 1;
         return 1;
     }
     Log("death: EndMission allowed (player mode %d, hold %d), caller %p; trace%s", mode, g_holdDeath, ret, trace);
     if (synched && peer && role == 1) SesRequestEnd(MissionComplete() ? 2 : 1);   // the client's mission ends too
+    if (synched && peer) SesLootFinal(g_myLoot);   // v11: our loot this mission, for the partner's next shop
     g_missionEnded = 1; g_rearm = 1;
     return 1;
 }
@@ -566,7 +791,7 @@ typedef struct { const char *name; int type; int pad; void *fn; const char *help
 
 #include "tfc_session.c"   // v9/v10: session control channel + the menu's commands
 
-static DarkCmd g_cmds[10] = {
+static DarkCmd g_cmds[13] = {
     { "tfcoop_hold_death", 5, 0, (void *)CmdHoldDeath, "Co-op: 1 keeps the mission going while the local player is dead", 0xFFFFFFFFull },
     { "tfcoop_revive",     0, 0, (void *)CmdRevive,    "Co-op: bring the dead local player back to standing", 0xFFFFFFFFull },
     { "tfcoop_unfade",     0, 0, (void *)CmdUnfade,    "Co-op: lift the death fade-out (dead player watching the other)", 0xFFFFFFFFull },
@@ -577,6 +802,9 @@ static DarkCmd g_cmds[10] = {
     { "tfcoop_leave",      0, 0, (void *)CmdLeave,     "Co-op menu: end the session", 0xFFFFFFFFull },
     { "tfcoop_mission",    5, 0, (void *)CmdInfo,      "Co-op (mission script): the mission being played, shown on the Co-op pages", 0xFFFFFFFFull },
     { "tfcoop_loadslot",   5, 0, (void *)CmdLoadSlot,  "Co-op: load hidden co-op slot 20-29 (also from inside a mission)", 0xFFFFFFFFull },
+    { "tfcoop_kit",        5, 0, (void *)CmdKit,       "Co-op (mission script, shop run): the client's own gear, archetype:count,...", 0xFFFFFFFFull },
+    { "tfcoop_loot",       5, 0, (void *)CmdLoot,      "Co-op (mission script): the loot this player carries", 0xFFFFFFFFull },
+    { "tfcoop_slog",       5, 0, (void *)CmdScriptLog, "Co-op (mission script): a line in the proxy log", 0xFFFFFFFFull },
 };
 
 // The Kex console (kex.execute from the menu's Lua, the ~ console) has its own command list and doesn't
@@ -616,13 +844,24 @@ static void KexSet(void)   { char a[64]; KexArgs(a, sizeof a); CmdSet(a); }
 static void KexCopy(void)  { CmdCopy(); }
 static void KexScan(void)  { char a[8]; KexArgs(a, sizeof a); CmdScan(a); }
 static void KexLoadSlot(void) { char a[8]; KexArgs(a, sizeof a); CmdLoadSlot(a); }
-#define KEX_CMDS 13
+// tfcoop_kitarm (menu, client's Play on its own shop screen): this mission start is a shop run
+static void KexKitArm(void)
+{
+    g_kit = 1; g_kitSince = 0; g_kitArmedAt = GetTickCount64(); SesKitArmed();
+    // the mission script asks right when gameplay starts, which can be 50 ms after Play (run e2): mark it now
+    void **q = NULL;
+    __try { q = QuestIface(); if (q) QuestPut(q, "tp_coop_kit", 1, 1); } __except (EXCEPTION_EXECUTE_HANDLER) { }
+    QuestRelease(q);
+    Log("kit: shop run armed (the client pressed Play)");
+}
+#define KEX_CMDS 14
 static KexCmd g_kexCmds[KEX_CMDS] = {
     { "tfcoop_ui", NULL, KexUi, NULL }, { "tfcoop_host", NULL, KexHost, NULL }, { "tfcoop_join", NULL, KexJoin, NULL },
     { "tfcoop_start", NULL, KexStart, NULL }, { "tfcoop_leave", NULL, KexLeave, NULL }, { "tfcoop_note", NULL, KexNote, NULL },
     { "tfcoop_log", NULL, KexLog, NULL }, { "tfcoop_page", NULL, KexPage, NULL }, { "tfcoop_info", NULL, KexInfo, NULL },
     { "tfcoop_set", NULL, KexSet, NULL }, { "tfcoop_copy", NULL, KexCopy, NULL }, { "tfcoop_scan", NULL, KexScan, NULL },
     { "tfcoop_loadslot", NULL, KexLoadSlot, NULL },
+    { "tfcoop_kitarm", NULL, KexKitArm, NULL },
 };
 static void RegisterKexCommands(void)   // game thread only, once
 {
@@ -1282,6 +1521,8 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
                 ok &= EarlyPatch(img + RVA_NONET_CTOR, NONET_OLD, NONET_NEW, sizeof NONET_OLD, "no_network (constructor)");
                 ok &= EarlyPatch(img + RVA_NONET_INIT, NONET_OLD, NONET_NEW, sizeof NONET_OLD, "no_network (Init)");
                 ok &= EarlyPatch(img + RVA_MEDIA_DEFAULT, MEDIA_OLD, MEDIA_NEW, sizeof MEDIA_OLD, "net_media default lan");
+                SwapHandler(img, RVA_NETMSG_QUESSET, RVA_FN_QUESSET, (void *)QuesSetFilter, &g_origQuesSet, "quest net \"Set Quest Data\"");
+                SwapHandler(img, RVA_NETMSG_QUESCREATE, RVA_FN_QUESCREATE, (void *)QuesCreateFilter, &g_origQuesCreate, "quest net \"Create Quest Data\"");
             } __except (EXCEPTION_EXECUTE_HANDLER) { ok = 0; Log("start-up: code not readable yet - patches skipped"); }
             if (!ok) Log("start-up: not every patch applied (different exe build?) - launch options may still be needed");
             HANDLE h = CreateThread(NULL, 0, Worker, NULL, 0, NULL);

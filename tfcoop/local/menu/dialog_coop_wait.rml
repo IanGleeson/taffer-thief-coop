@@ -1,0 +1,16 @@
+<rml>
+    <!-- Taffer's Co-op: the client pressed Play on its own shop screen before the host's mission began.
+         Polls the proxy's state and starts by itself when the host's mission arrives (modscript.lua). -->
+    <head>
+        <link type="text/template" href="tpl_dialog.rml" />
+        <link type="text/rcss" href="rcss/coop.rcss" />
+    </head>
+    <body template="dialog" class="message orange" onload="tfcoop.fill_wait(document)">
+        <dialog_title>Co-op</dialog_title>
+        <dialog_message><span id="coop_wait_text"></span></dialog_message>
+        <dialog_links>
+            <dialog_link onclick="kex.close_dialog()" autofocus>$back</dialog_link>
+        </dialog_links>
+        <coop_poll class="a" onanimationend="tfcoop.wait_tick(element)" />
+    </body>
+</rml>

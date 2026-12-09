@@ -27,12 +27,19 @@ PLAYING
   on the Co-op page until the mission loads. The page shows both players,
   what each is doing, the connection's delay, and the save being played.
 
-  - The other player plays a copy of the host's Garrett: same equipment,
-    same gold.
+  - Each player has their own gold and their own equipment. In the first
+    mission of a session the other player starts with a copy of the host's
+    Garrett; after that each player keeps what they carry and buy.
   - When the host finishes a mission, the other player's mission ends too.
-    The host goes through the briefing and the shop; the other player
-    clicks Continue on the debrief and waits on the Co-op page, and the
-    next mission loads when the host starts it.
+    Both click Continue on the debrief and get their own briefing and
+    shop. The other player's Play Mission starts once the host's mission
+    has begun; a small window waits until then.
+  - The host decides in Settings what each player has to spend in the
+    next shop: the loot they stole themselves, everything both players
+    stole, or half of that. Gold saved with Persistent Purse stays with
+    the player who saved it.
+  - After a failed mission the other player clicks Continue and waits on
+    the Co-op page for the host's choice.
   - Only the host can save. Saves are the host's normal saves; to carry on
     another day, the host loads the last one from the Co-op page.
   - Opening the game menu (Esc, objectives, map) pauses only your own game.

@@ -74,6 +74,34 @@ function tfcoop.fill_notice(doc)
     end
 end
 
+-- The waiting dialog (dialog_coop_wait.rml) on the client's own shop screen.
+function tfcoop.fill_wait(doc)
+    local st = tfcoop.read_state()
+    local host = (st ~= nil and st.peername ~= nil and st.peername ~= "") and st.peername or "The host"
+    local el = doc:GetElementById("coop_wait_text")
+    if el ~= nil then
+        el.inner_rml = host .. " is still getting ready. Your mission starts as soon as theirs does."
+    end
+end
+
+function tfcoop.wait_tick(ele)
+    if ele:IsClassSet("a") then
+        ele:SetClass("a", false)
+        ele:SetClass("b", true)
+    else
+        ele:SetClass("b", false)
+        ele:SetClass("a", true)
+    end
+    local on, st = tfcoop.in_session()
+    if not on then   -- the host left: stay on the shop screen (Play now starts a mission alone)
+        kex.close_dialog()
+        tfcoop.refuse("The host left the co-op session.")
+    elseif st.kitready or st.savewaiting then
+        kex.close_dialog()
+        thief.loadout_play()
+    end
+end
+
 -- In a co-op session (partner connected)? Returns the flag and the state.
 function tfcoop.in_session()
     local st = tfcoop.read_state()
@@ -127,26 +155,47 @@ if not tfcoop.wrapped and thief ~= nil then
         return tfcoop.orig_start(mission, diff, loot)
     end
 
-    -- Client, on the debrief: the next mission comes from the host (as a save). The game ignores loads
-    -- from a completed mission's debrief (run c18), so Continue ends the campaign like End Game does; the
-    -- main menu then opens the Co-op page, which loads the host's mission when it arrives.
+    -- Client, on the debrief. After a completed mission Continue goes on as usual, to the client's own
+    -- briefing and shop (its own gold and gear); Play there loads the host's mission (loadout_play below).
+    -- After a failed mission the host decides what comes next: the game ignores loads from a debrief (run
+    -- c18), so Continue ends the campaign like End Game does and the Co-op page loads the host's choice.
+    -- End Game on the client's own shop screen also lands on the Co-op page (reopen_page).
     tfcoop.orig_continue = thief.continue
     thief.continue = function(...)
         local on, st = tfcoop.in_session()
         if on and st.role == 2 and st.ingame ~= true then
             tfcoop.reopen_page = true
-            -- test only (coop_run econ writes local/tfcoop/test.lua): go on to our own briefing and shop;
-            -- End Game there returns to the Co-op page, which loads the host's mission
-            tfcoop_test = nil
-            pcall(dofile, "local/tfcoop/test.lua")
-            if tfcoop_test == "shoprun" then
-                kex.execute("tfcoop_log test: the client continues to its own briefing and shop")
+            if st.hostend == 2 then
+                kex.execute("tfcoop_log menu: the client goes on to its own briefing and shop")
                 return tfcoop.orig_continue(...)
             end
             thief.end_game()
             return
         end
         return tfcoop.orig_continue(...)
+    end
+
+    -- Client, Play on its own shop screen: this mission start is only for the shop (the "shop run"). The
+    -- proxy takes the gear the client ended up with and loads the host's mission instead. Until the host's
+    -- mission has arrived, a small dialog waits and then starts by itself.
+    tfcoop.orig_play = thief.loadout_play
+    thief.loadout_play = function(...)
+        local on, st = tfcoop.in_session()
+        if on and st.role == 2 and st.ingame ~= true then
+            if st.kitready then
+                tfcoop.reopen_page = nil
+                kex.execute("tfcoop_kitarm")
+                return tfcoop.orig_play(...)
+            end
+            if st.savewaiting then   -- the host picked a saved game instead: the Co-op page loads it
+                tfcoop.reopen_page = true
+                thief.end_game()
+                return
+            end
+            kex.open_dialog("dialog_coop_wait.rml")
+            return
+        end
+        return tfcoop.orig_play(...)
     end
 
     -- In a co-op session only the host saves: the client's mission is a copy of the host's save and would

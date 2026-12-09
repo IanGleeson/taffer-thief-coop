@@ -111,3 +111,12 @@ Steps 0 to 4 are built and tested with two copies on one PC (runs c1-c27, k1-k3;
 - Not tested: rope arrows by the other player, gongs; client's Restart on the failure screen (would start the mission alone); the host loading a save from the debrief between missions (client wouldn't follow).
 - Polish list unchanged: LAN discovery, ping, death settings on the Host page, partner marker, UPnP, a co-op autosave, a real avatar model.
 - The menu text is English only.
+
+### Each player's gold and shop (v11, 9 December 2026)
+
+User: "can we give the other player his own gold/shop/briefing page/bought equipment?", then "do all 3 as config options" (own / shared / split).
+
+- Checks first (run e1, q1/q2): a client's loot pickup lands in its own Garrett (on the host it goes into the client's avatar); quest values sync both ways; `shock_quicksave_slot` doesn't exist; quick_load is `0x43FC00(path)`; the client can go through its own briefing and shop while connected.
+- Built: quest-value filter (per-player names stay local), gold setting, loot exchange, the client's shop run and gear swap, `tfcoop_loadslot`, `tfcoop_slog` (script lines in the proxy log), local mount only when the folder exists. Runs e2-e6, k4.
+- Fixed on the way: `g_hostEnd` was never reset after the first mission end (the client's "complete" hold and partner-left notes from the second mission on).
+- Open: a session started from a save or New Game: the client's first mission is still a copy of the host's Garrett. Loot objectives ("steal 1000") are judged on the host's copy, which doesn't count the client's loot; not checked yet. The black market offers differ per copy (its seed is per-player now).
