@@ -386,11 +386,21 @@ local function partner_state_text(st)
     return "in the menus"
 end
 
+-- The latency shown changes only when it moves noticeably, at most every 5 s: every change rebuilds the
+-- players panel, and rebuilt text blinks for a frame.
+coop.ping_shown = -1
+coop.ping_at = -100
 local function ping_html(st)
     if not st.peer then
         return ""
     end
-    local ms = st.ping or -1
+    local now = st.ping or -1
+    local shown = coop.ping_shown
+    if shown < 0 or now < 0 or (coop.ticks - coop.ping_at >= 20 and math.abs(now - shown) >= 15) then
+        coop.ping_shown = now
+        coop.ping_at = coop.ticks
+    end
+    local ms = coop.ping_shown
     if ms < 0 then
         return '<span class="fair">...</span>'
     elseif ms < 100 then
@@ -500,10 +510,12 @@ local function now_playing(doc, st)
     end
     local title = st.info or ""
     local sub = ""
+    -- the text stays the same for the whole transfer: replacing text blanks it for a frame (RmlUi
+    -- "No font face defined"), so only the bar's width moves
     if st.xfer == 1 then
-        sub = string.format("Sending the save: %.1f of %.1f MB", st.xdone / 1048576, st.xtotal / 1048576)
+        sub = string.format("Sending the save (%.1f MB)", st.xtotal / 1048576)
     elseif st.xfer == 2 then
-        sub = string.format("Receiving the save: %.1f of %.1f MB", st.xdone / 1048576, st.xtotal / 1048576)
+        sub = string.format("Receiving the save (%.1f MB)", st.xtotal / 1048576)
     elseif st.phase == "loading" then
         sub = "Loading..."
     elseif st.phase == "playing" then

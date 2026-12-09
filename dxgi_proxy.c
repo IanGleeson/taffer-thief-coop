@@ -957,6 +957,66 @@ static int InstallPhysGuard(unsigned char *img)
     return 1;
 }
 
+// --- network id assertions after leaving (v10) ------------------------------------------------------------
+// After net_leave (Leave on the Co-op page, or the partner leaving) the game's per-frame network step (loop
+// 0x40/0x10 -> netman vtable+0x190 -> 0x166700) still runs its debug checks IsValidDPID(m_CachedLocalDPID)
+// (darkNetwork.cpp line 2153) and IsValidDPID(idRemotePlayer) (line 1523), and the Kex assertion routine
+// 0x13D6F0(?, condition, file, line) shows a "Kex Assertion Failure" dialog (runs c30, c31; assert_0000.txt in
+// the game folder). After the dialog's Continue (return value 2) the code goes on as if the check had passed.
+// The detour answers 2 at once for IsValidDPID checks in darkNetwork.cpp; every other assertion is untouched.
+#define RVA_KEX_ASSERT 0x13D6F0u
+static const unsigned char KASSERT_BYTES[5] = { 0x40, 0x55, 0x53, 0x56, 0x57 };   // push rbp/rbx/rsi/rdi
+static volatile long g_dpidAsserts;
+static int __cdecl AssertFilter(const char *cond, const char *file)
+{
+    int ours = 0;
+    __try { ours = cond && file && strncmp(cond, "IsValidDPID", 11) == 0 && strstr(file, "darkNetwork.cpp") != NULL; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { ours = 0; }
+    if (ours) {
+        long n = InterlockedIncrement(&g_dpidAsserts);
+        if (n <= 3 || n % 500 == 0) Log("assert: %s (%s) skipped after leaving, #%ld", cond, file, n);
+    }
+    return ours;
+}
+static int InstallAssertFilter(unsigned char *img)
+{
+    unsigned char *at = img + RVA_KEX_ASSERT;
+    if (memcmp(at, KASSERT_BYTES, sizeof KASSERT_BYTES) != 0) { Log("assert: original bytes differ - filter not installed"); return 0; }
+    unsigned char *t = (unsigned char *)AllocNear(at);
+    if (!t) { Log("assert: no memory near the exe - filter not installed"); return 0; }
+    unsigned char *p = t;
+    *p++ = 0x51; *p++ = 0x52; *p++ = 0x41; *p++ = 0x50; *p++ = 0x41; *p++ = 0x51;   // push rcx, rdx, r8, r9
+    *p++ = 0x48; *p++ = 0x83; *p++ = 0xEC; *p++ = 0x28;                             // sub rsp,28h (aligned)
+    *p++ = 0x48; *p++ = 0x89; *p++ = 0xD1;                                          // mov rcx,rdx (condition)
+    *p++ = 0x4C; *p++ = 0x89; *p++ = 0xC2;                                          // mov rdx,r8 (file)
+    *p++ = 0x48; *p++ = 0xB8; *(unsigned long long *)p = (unsigned long long)(ULONG_PTR)AssertFilter; p += 8;
+    *p++ = 0xFF; *p++ = 0xD0;                                                       // call rax
+    *p++ = 0x48; *p++ = 0x83; *p++ = 0xC4; *p++ = 0x28;                             // add rsp,28h
+    *p++ = 0x41; *p++ = 0x59; *p++ = 0x41; *p++ = 0x58; *p++ = 0x5A; *p++ = 0x59;   // pop r9, r8, rdx, rcx
+    *p++ = 0x85; *p++ = 0xC0;                                                       // test eax,eax
+    *p++ = 0x74; *p++ = 0x06;                                                       // jz original
+    *p++ = 0xB8; *(int *)p = 2; p += 4;                                             // mov eax,2 (Continue)
+    *p++ = 0xC3;                                                                    // ret
+    memcpy(p, KASSERT_BYTES, sizeof KASSERT_BYTES); p += sizeof KASSERT_BYTES;      // original: the 4 pushes
+    *p++ = 0xE9; *(int *)p = (int)((at + sizeof KASSERT_BYTES) - (p + 4)); p += 4;  // jmp back
+    FlushInstructionCache(GetCurrentProcess(), t, (SIZE_T)(p - t));
+    long long rel = (long long)(t - (at + 5));
+    if (rel > 0x7FFFFFFFLL || rel < -0x80000000LL) { Log("assert: trampoline out of range"); return 0; }
+    unsigned char patch[5];
+    patch[0] = 0xE9; *(int *)(patch + 1) = (int)rel;
+    HANDLE hs[1024];
+    int n = SuspendOthers(hs, 1024, at, at + sizeof patch);
+    if (n < 0) { Log("assert: could not pause the game threads - not installing"); return 0; }
+    DWORD old;
+    VirtualProtect(at, sizeof patch, PAGE_EXECUTE_READWRITE, &old);
+    memcpy(at, patch, sizeof patch);
+    VirtualProtect(at, sizeof patch, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), at, sizeof patch);
+    for (int i = 0; i < n; i++) { ResumeThread(hs[i]); CloseHandle(hs[i]); }
+    Log("assert: network id assertions after leaving are skipped (filter at %p, trampoline %p)", at, t);
+    return 1;
+}
+
 static int InstallConvHook(unsigned char *img)
 {
     unsigned char *at = img + RVA_CONV_START;
@@ -1026,6 +1086,7 @@ static DWORD WINAPI Worker(LPVOID unused)
     InstallHook(img);
     InstallConvHook(img);
     InstallPhysGuard(img);
+    InstallAssertFilter(img);
     if (FlagFile("tfcoop_noloop400.txt")) Log("loop: 0x400 sender disabled by flag file (old hand-copied path)");
     else g_loop400 = InstallLoopHook(img);
     if (FlagFile("tfcoop_nodeathgate.txt")) Log("death: EndMission gate disabled by flag file");
@@ -1140,12 +1201,6 @@ static DWORD WINAPI Worker(LPVOID unused)
 #define RVA_MEDIA_DEFAULT 0x4A98D5u   // netman Init: movsd xmm0,[rip+X] loads the default "internet"
 static const unsigned char LOCAL_OLD[6] = { 0x0F, 0x84, 0x7D, 0x01, 0x00, 0x00 }, LOCAL_NEW[6] = { 0x66, 0x0F, 0x1F, 0x44, 0x00, 0x00 };
 static const unsigned char NONET_OLD[2] = { 0x74, 0x1A }, NONET_NEW[2] = { 0xEB, 0x1A };
-// v10: after net_leave (Leave on the Co-op page, or the partner leaving) the game's per-frame network step
-// (loop 0x40/0x10 -> netman vtable+0x190 -> 0x166700) still checks IsValidDPID(m_CachedLocalDPID)
-// (darkNetwork.cpp line 2153) and shows a "Kex Assertion Failure" dialog (run c30, assert_0000.txt). After
-// the dialog's Continue the code goes on at 0x166799, as it does when the check passes. Jump there directly.
-#define RVA_DPID_ASSERT   0x166746u   // mov r9d,869h (line 2153) ... call 0x13D6F0 (the assertion dialog)
-static const unsigned char DPID_OLD[6] = { 0x41, 0xB9, 0x69, 0x08, 0x00, 0x00 }, DPID_NEW[6] = { 0xEB, 0x51, 0x90, 0x90, 0x90, 0x90 };
 // same instruction, displacement moved to the exe's own "lan" string at RVA 0xC2A1BC (a set net_media still wins)
 static const unsigned char MEDIA_OLD[8] = { 0xF2, 0x0F, 0x10, 0x05, 0x5B, 0x64, 0x82, 0x00 }, MEDIA_NEW[8] = { 0xF2, 0x0F, 0x10, 0x05, 0xDF, 0x08, 0x78, 0x00 };
 
@@ -1198,7 +1253,6 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
                 ok &= EarlyPatch(img + RVA_NONET_CTOR, NONET_OLD, NONET_NEW, sizeof NONET_OLD, "no_network (constructor)");
                 ok &= EarlyPatch(img + RVA_NONET_INIT, NONET_OLD, NONET_NEW, sizeof NONET_OLD, "no_network (Init)");
                 ok &= EarlyPatch(img + RVA_MEDIA_DEFAULT, MEDIA_OLD, MEDIA_NEW, sizeof MEDIA_OLD, "net_media default lan");
-                ok &= EarlyPatch(img + RVA_DPID_ASSERT, DPID_OLD, DPID_NEW, sizeof DPID_OLD, "DPID assertion after leaving (skip the dialog)");
             } __except (EXCEPTION_EXECUTE_HANDLER) { ok = 0; Log("start-up: code not readable yet - patches skipped"); }
             if (!ok) Log("start-up: not every patch applied (different exe build?) - launch options may still be needed");
             HANDLE h = CreateThread(NULL, 0, Worker, NULL, 0, NULL);

@@ -22,8 +22,10 @@ PLAYING
   with Load Game or start one with New Game, as usual. The other player's
   game loads the same thing by itself.
 
-  The other player clicks Join, types the host's address and clicks
-  Connect, then stays on the Co-op page until the mission loads.
+  The other player clicks Join, types the host's address (or picks the
+  host from "On this network" or "Recent") and clicks Connect, then stays
+  on the Co-op page until the mission loads. The page shows both players,
+  what each is doing, the connection's delay, and the save being played.
 
   - The other player plays a copy of the host's Garrett: same equipment,
     same gold.
@@ -39,16 +41,16 @@ PLAYING
   - If the other player leaves or their game is lost, the host can carry on
     alone. If the host leaves, the other player's mission ends.
   - When one player dies, they watch the other and come back after 10
-    seconds. This can be changed in config/tp_coop.json inside the mod
-    (copy it to the Saved Games folder below and edit the copy): "onDeath"
-    can be "respawn", "watch" or "endMission".
+    seconds. The host can change this on the Co-op page (Settings): come
+    back after a while, watch until the mission ends, or end the mission.
+    Each player chooses there how they watch the other one.
 
   Both players need the same game version and the same mods, in the same
   order. If anything differs, the Co-op page says which mod.
 
 CONNECTING OVER THE INTERNET
-  On the same home network, the host's address from the Co-op page works
-  as it is. Over the internet the host needs one of these:
+  On the same home network the host appears under "On this network" (or
+  use the address the host's page shows; Copy puts it on the clipboard). Over the internet the host needs one of these:
   - port 5069 forwarded to their PC in the router, both TCP and UDP. The
     other player then joins with the host's public address.
   - a virtual network such as Tailscale or ZeroTier on both PCs. The other

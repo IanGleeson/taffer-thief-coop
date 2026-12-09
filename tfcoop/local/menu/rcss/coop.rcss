@@ -25,6 +25,7 @@ coop_title {
 
 coop_status {
     display: block;
+    min-height: 38dp;
     font-size: 30dp;
     color: #e8dcc0;
     margin-bottom: 16dp;
@@ -206,12 +207,14 @@ coop_now_text {
 
 coop_now_title {
     display: block;
+    height: 40dp;
     font-size: 30dp;
     color: #ffffff;
 }
 
 coop_now_sub {
     display: block;
+    height: 30dp;   /* fixed: text that blinks while it is replaced mustn't move the bar */
     font-size: 23dp;
     color: #b8ab8c;
     margin-top: 6dp;
