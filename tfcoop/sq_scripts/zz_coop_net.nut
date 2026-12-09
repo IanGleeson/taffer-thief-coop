@@ -17,6 +17,21 @@
               kitRun = false, kitTries = 0, lootSent = -1, kitTakes = 0, kitPrev = "", waitShown = false, meleeSent = "-",
               tracking = {}, trackRunning = false };
 
+// v18 test runs: the client's own script log is lost (both copies share darkscript.log), so the other mods' lines
+// (print) go to the host too, as "[COOP][remote] client: ...". Only with ::TFC_TEST set (test runs; its file loads
+// after this one, so this runs at mission start).
+function TfcTestPrintRelay()
+{
+    if (!("TFC_TEST" in getroottable()) || ("TfcOrigPrint" in getroottable())) return;
+    ::TfcOrigPrint <- ::print;
+    ::print <- function(s) {
+        ::TfcOrigPrint(s);
+        local t = s + "";
+        if (t.find("[COOP]") == 0 || !("TfcNet" in getroottable()) || !::TfcNet.player) return;
+        try { if (Networking.IsMultiplayer() && Networking.MyPlayerNum() != 1) Networking.Broadcast(::TfcNet.player, "TfcLog", false, "client: " + t); } catch (e) {}
+    };
+}
+
 function TfcNetLog(s)
 {
     print("[COOP] " + s);
@@ -2016,6 +2031,71 @@ function TfcModShotsTick(plr)
     if (t == 26 && me == 1) { TfcSlog("modshots: done"); Quest.Set("MISSION_COMPLETE", 1, eQuestDataType.kQuestDataMission); DarkGame.EndMission(); }
 }
 
+// v18 test=modshots2 (+ coop_run `modshots2`): the client uses the co-op-aware mod items, one phase every 10 s from
+// tick 10: 0 Sleep Dart at a guard, 1 Marking Dart at a guard, 2 Vine Arrow, 3 Glass Eye (thrown), 4 Decoy Bell
+// (thrown; last, it alerts the guards). The host puts a fresh, blind and deaf guard 14 ft along the client's view, back turned, for the darts.
+// Both copies log what each item left behind 7 s into its phase; the host ends the mission after phase 4.
+// the vine first: a knocked-out guard's copy on the client doesn't follow the host's teleport home, so it would
+// lie in the line of fire; the bell last: it alerts the guards
+::TFC_MS2 <- [ { item = "TP_VineArrow" }, { item = "TP_GlassEye", thrown = true }, { item = "TP_SleepDart", guard = true },
+               { item = "TP_MarkDart", guard = true }, { item = "TP_DecoyBell", thrown = true } ];
+function TfcMs2Find(arch)
+{
+    local a = Object.Named(arch), s = "";
+    if (!a) return " (no " + arch + ")";
+    for (local i = 2; i < 12000; i++) if (Object.Exists(i) && Object.InheritsFrom(i, a) && !Link.AnyExist("Contains", 0, i)) s += format(" %d at %s", i, Object.Position(i) + "");
+    return s == "" ? " none" : s;
+}
+function TfcModShots2Tick(plr)
+{
+    local t = ::TfcNet.tick, me = Networking.MyPlayerNum();
+    if (me == 2) {
+        if (t == 5) foreach (a in ["TP_DecoyBell", "TP_SleepDart", "TP_MarkDart", "TP_VineArrow", "TP_GlassEye"]) {
+            local arch = Object.Named(a);
+            if (arch) for (local i = 0; i < 2; i++) Container.Add(Object.Create(arch), plr, 0, 1);
+            else TfcSlog("modshots2: no archetype " + a);
+        }
+        if (t == 7) Object.Teleport(plr, Object.ObjectToWorld(plr, vector(8.0, 0, 0)), Object.Facing(plr));
+        if (t == 8) {
+            local cp = Camera.GetPosition(), cf = Camera.GetFacing();
+            Networking.Broadcast(plr, "TfcAim", false, format("%f %f %f %f", cp.x, cp.y, cp.z, cf.z));
+            ::TfcNet.aim <- [cp.x, cp.y, cp.z, cf.z];
+        }
+    }
+    if (t < 10) return;
+    local n = (t - 10) / 10, k = (t - 10) % 10;
+    if (n >= ::TFC_MS2.len()) {
+        if (me == 1 && n == ::TFC_MS2.len() && k == 0) { TfcSlog("modshots2: done"); Quest.Set("MISSION_COMPLETE", 1, eQuestDataType.kQuestDataMission); DarkGame.EndMission(); }
+        return;
+    }
+    local P = ::TFC_MS2[n];
+    if (!("ms2" in ::TfcNet)) ::TfcNet.ms2 <- { used = {}, g = 0 };
+    local M = ::TfcNet.ms2;
+    if (me == 1 && k == 0 && ("guard" in P) && ("aim" in ::TfcNet)) {
+        local g = TfcXGuard(M.used);
+        if (g) {
+            M.used[g] <- true; M.g = g; M.home <- Object.Position(g);
+            TfcXBlind(g, true);
+            local a = ::TfcNet.aim, r = a[3] * PI / 180.0, av = TfcPartnerAvatar();
+            Object.Teleport(g, vector(a[0] + 7.0 * cos(r), a[1] + 7.0 * sin(r), Object.Position(av).z), vector(0, 0, a[3]));   // a wall stands ~11 ft out
+            TfcSlog("modshots2: phase " + n + " guard " + g + " placed: " + TfcXGuardLine(g));
+        }
+    }
+    if (me == 2 && k == 1) {
+        foreach (l in Link.GetAll("Contains", plr)) { local o = sLink(l).dest; if (Object.InheritsFrom(o, P.item)) { DarkUI.InvSelect(o); break; } }
+        TfcSlog("modshots2: phase " + n + " " + P.item + " ready (" + (("thrown" in P) ? "throw" : "fire") + ")");
+    }
+    if (k == 7) {
+        local line = "modshots2: phase " + n + " " + P.item + " in the world:" + TfcMs2Find(P.item);
+        if (P.item == "TP_GlassEye") line += " | stand-ins:" + TfcMs2Find("TP_GlassEye");
+        if (P.item == "TP_VineArrow") line += " | ropes:" + TfcMs2Find("RopeArrowRope");
+        if (("guard" in P) && M.g && Object.Exists(M.g)) line += " | " + TfcXGuardLine(M.g);
+        TfcSlog(line);
+        TfcNetLog(line);
+        if (me == 1 && ("guard" in P) && M.g && Object.Exists(M.g) && ("home" in M)) { Object.Teleport(M.g, M.home, vector()); M.g = 0; }   // out of the line of fire
+    }
+}
+
 // ---- v17: the partner's avatar looks and moves like them --------------------------------------------
 // Each player reports "<skin> <weapon>" (TfcAvState, on change and every 5 s) and its swings (TfcAvAct, from the
 // game's StartWindup / StartAttack / EndAttack messages on the player). The other machine gives the partner's
@@ -2587,6 +2667,7 @@ class ZZCoopNet extends SqRootScript
         if (n == "TfcBodyLetGo") { try { TfcBodyLetGo(self); } catch (e) { TfcNetLog("body let go: " + e); } return; }
         if (n == "TfcUnclaim") { try { TfcClaimUnlock(message().data.tointeger()); } catch (e) {} return; }   // v18
         if (n == "TfcNetStart") {
+            try { TfcTestPrintRelay(); } catch (e) {}   // v18 tests
             if (TfcQ("tp_coop_kit") == 1) {   // the client's shop run: nothing else to do in this mission
                 ::TfcNet.kitRun = true;
                 TfcSlog("kit: shop run - listing the gear once it settles");
@@ -2697,7 +2778,7 @@ class ZZCoopNet extends SqRootScript
                         Object.Teleport(self, Object.ObjectToWorld(self, vector(8.0, 0, 0)), Object.Facing(self));
                         TfcSlog("hud test: client stepped 8 ft ahead");
                     } else { ::TfcNet.hudPhase <- 0; ::TfcNet.hudH <- Object.Facing(self).z; }
-                } else if (::TFC_TEST != "econ" && ::TFC_TEST.find("combat") != 0 && ::TFC_TEST.find("extras") != 0 && ::TFC_TEST != "kit" && ::TFC_TEST != "testbed" && ::TFC_TEST != "modshots" && ::TFC_TEST.find("carry") != 0 && ::TFC_TEST.find("stats") != 0 && ["avanim", "skins", "swings", "carrylook", "carryfit", "carrypose", "carryshow", "probe17", "probe17b", "probe17c", "probe18", "probe18b"].find(::TFC_TEST) == null) TfcPlaceTest(self, ::TFC_TEST);
+                } else if (::TFC_TEST != "econ" && ::TFC_TEST.find("combat") != 0 && ::TFC_TEST.find("extras") != 0 && ::TFC_TEST != "kit" && ::TFC_TEST != "testbed" && ::TFC_TEST.find("modshots") != 0 && ::TFC_TEST.find("carry") != 0 && ::TFC_TEST.find("stats") != 0 && ["avanim", "skins", "swings", "carrylook", "carryfit", "carrypose", "carryshow", "probe17", "probe17b", "probe17c", "probe18", "probe18b"].find(::TFC_TEST) == null) TfcPlaceTest(self, ::TFC_TEST);
             }
             if (("hudPhase" in ::TfcNet) && ::TfcNet.hudPhase < 4 && ::TfcNet.tick >= 11 + 3 * ::TfcNet.hudPhase) {
                 local ph = ++::TfcNet.hudPhase;
@@ -2708,6 +2789,7 @@ class ZZCoopNet extends SqRootScript
             }
             try { TfcDetectWatch(); } catch (e) {}   // v16 polish
             if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "modshots") try { TfcModShotsTick(self); } catch (e) { TfcNetLog("modshots error " + e); }
+            if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "modshots2") try { TfcModShots2Tick(self); } catch (e) { TfcNetLog("modshots2 error " + e); TfcSlog("modshots2 error " + e); }
             if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "carry") try { TfcCarryTick(self); } catch (e) { TfcNetLog("carry error " + e); }
             if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "carryk") try { TfcCarryKTick(self); } catch (e) { TfcNetLog("carryk error " + e); }
             if (("TFC_TEST" in getroottable()) && ["avanim", "skins", "swings", "carrylook", "carryfit", "carrypose", "carryshow", "probe17", "probe17b", "probe17c", "probe18", "probe18b"].find(::TFC_TEST) != null) try { TfcAvAnimTick(self); } catch (e) { TfcSlog("avanim error " + e); }

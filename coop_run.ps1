@@ -214,6 +214,9 @@ try {
     "--- client loads"; TgP $B load
   }
   Start-Sleep -Seconds 3   # both copies settle (the partner appears) before the first shots
+  # v18: a script that doesn't compile is left out without a word in game: stop here instead of timing out later
+  $cerr = Select-String -Path "$SG\darkscript.log" -Pattern 'sq_scripts/.*line = \(\d+\).*error' -ErrorAction SilentlyContinue | Select-Object -First 3
+  if ($cerr) { "SCRIPT COMPILE ERROR:"; $cerr | ForEach-Object { '  ' + $_.Line }; throw 'a script did not compile' }
   if ($args -contains 'joinonly') {
     Shot $B 'client_end'; Shot $A 'host_end'
   } elseif ($args -contains 'hudtest') {
@@ -306,6 +309,17 @@ try {
     WaitLog $B $markB 'modshots: TP_FlareArrow ready' 40 'flare arrow on the bow'
     Start-Sleep -Milliseconds 1500; $r = TgP $B lhold 1400; Start-Sleep -Milliseconds 2500; Shot $B 'mod_flare_client'; Shot $A 'mod_flare_host'
     WaitLog $A $markA 'modshots: done' 40 'done'
+  } elseif ($args -contains 'modshots2') {
+    # v18, with test=modshots2: the client uses Decoy Bell, Sleep Dart, Marking Dart, Vine Arrow and Glass Eye (TfcModShots2Tick)
+    $markA = tgLogSize "tfcoop_$A.log"
+    for ($i = 0; $i -lt 5; $i++) {
+      $markB = tgLogSize "tfcoop_$B.log"
+      WaitLog $B $markB "modshots2: phase $i .* ready" 40 "phase $i ready"
+      $ln = (CoopLog $B) -split "`n" | Where-Object { $_ -match "modshots2: phase $i .* ready" } | Select-Object -Last 1
+      if ($ln -match '\(throw\)') { Start-Sleep -Milliseconds 1200; $r = TgP $B rhold 300 } else { Start-Sleep -Milliseconds 1500; $r = TgP $B lhold 1400 }
+      Start-Sleep -Milliseconds 2500; Shot $B "ms2_p${i}_client"; Shot $A "ms2_p${i}_host"
+    }
+    WaitLog $A $markA 'modshots2: done' 40 'done'
   } elseif ($args -contains 'extras') {
     # with test=extras (v16 polish checks): seven phases, one every 12 s (see TfcExtrasTick); the client's input here
     $markA = tgLogSize "tfcoop_$A.log"
