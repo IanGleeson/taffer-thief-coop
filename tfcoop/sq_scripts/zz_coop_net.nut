@@ -283,6 +283,7 @@ function TfcSpawnShot(d, av = 0)
     local o = Object.BeginCreate(arch);
     if (!o) { TfcNetLog("shot: could not create " + arch); return; }
     ::TfcNet.remote[o] <- true;   // our own shot watcher must not send it back
+    if (p.len() > 10) { if (!("twins" in ::TfcNet)) ::TfcNet.twins <- {}; ::TfcNet.twins[p[10].tointeger()] <- o; }
     Object.Teleport(o, pos, fac);
     Object.EndCreate(o);
     // v16: the shooter is to blame for what it does here (guards turn on them, the stats credit them), and its
@@ -292,6 +293,22 @@ function TfcSpawnShot(d, av = 0)
     local ok = true;
     try { Physics.SetVelocity(o, vel); } catch (e) { ok = false; }
     TfcNetLog("shot: remote " + Object.GetName(arch) + " fired as obj " + o + (ok ? "" : " (no velocity: no physics model?)"));
+}
+
+// v16: the other player's thrown item came to rest: its twin here goes to the same spot (two copies roll a mine
+// their own way: in run x3 they ended up 20 ft apart, and the guards only walk into the owner's world)
+function TfcShotRest(d)
+{
+    local p = split(d.tostring(), " ");
+    if (p.len() < 7 || !("twins" in ::TfcNet)) return;
+    local id = p[0].tointeger();
+    if (!(id in ::TfcNet.twins)) return;
+    local o = ::TfcNet.twins[id];
+    if (!Object.Exists(o) || Link.AnyExist("Contains", 0, o)) return;
+    local pos = vector(p[1].tofloat(), p[2].tofloat(), p[3].tofloat());
+    Object.Teleport(o, pos, vector(p[4].tofloat(), p[5].tofloat(), p[6].tofloat()));
+    try { Physics.SetVelocity(o, vector()); } catch (e) {}
+    TfcNetLog(format("shot: %s %d put where the other player's came to rest (%.1f %.1f %.1f)", Object.GetName(Object.Archetype(o)), o, pos.x, pos.y, pos.z));
 }
 
 // ---- player death in co-op ------------------------------------------------------------------------
@@ -819,6 +836,239 @@ function TfcMeleeReport(plr)
     if (s == ::TfcNet.meleeSent) return;
     ::TfcNet.meleeSent = s;
     try { Debug.Command("tfcoop_melee", strip(s)); } catch (e) {}
+}
+
+// test=extras (v16 polish checks, one run): E1 noise arrow, E2 rope arrow, E3 flash bomb, E4 mine, E5 pickpocket,
+// E6 knock out + carry the body, E7 lockpick a chest. A phase every 12 s from t=10; the host sets each up along the
+// client's real view (TfcAim), logs before/after on its copy; the client logs its side. Things the client must aim
+// at are held in its view (ControlCurrentPosition), since its view can't be turned from here.
+::TFC_EXTRAS <- ["noise", "rope", "flash", "mine", "pocket", "carry", "lock"];
+
+function TfcXAt(d, side = 0.0, dz = 0.0)   // d ft ahead along the client's view (side ft to its right), floor or eye
+{
+    local a = ::TfcNet.aim, r = a[3] * PI / 180.0, rr = r - PI / 2;
+    return vector(a[0] + d * cos(r) + side * cos(rr), a[1] + d * sin(r) + side * sin(rr), a[2] + dz);
+}
+function TfcXFloor(p)
+{
+    local below = vector(), hit = object();
+    local r = Engine.ObjRaycast(p, p - vector(0, 0, 12), below, hit, 1, 0, ::TfcNet.player, 0);
+    return (r == 1) ? below + vector(0, 0, 3.0) : p - vector(0, 0, 2.5);   // a creature's origin is ~3 ft up
+}
+function TfcXN(set) { local n = 0; foreach (l in set) n++; return n; }
+function TfcXMetas(o)
+{
+    local s = "";
+    foreach (l in Link.GetAll("MetaProp", o)) s += " " + Object.GetName(sLink(l).dest);
+    return s;
+}
+function TfcXGuard(used, minHp = 20, wantPocket = false)
+{
+    local best = 0, bd = 1e9, ref = Object.Position(::TfcNet.player);
+    for (local i = 2; i < 6000; i++) {
+        if (!Object.Exists(i) || !Object.InheritsFrom(i, "Human") || Object.InheritsFrom(i, "Avatar") || (i in used)) continue;
+        if (Object.HasMetaProperty(i, "M-KnockedOut") || Property.Get(i, "HitPoints") < minHp) continue;
+        if (wantPocket && !TfcXPocket(i)) continue;
+        local d = (Object.Position(i) - ref).Length();
+        if (d < bd) { bd = d; best = i; }
+    }
+    return best;
+}
+function TfcXPocket(g)   // something on the guard's belt that can be picked (the game marks it frobbable in the world)
+{
+    foreach (l in Link.GetAll("Contains", g)) {
+        local o = sLink(l).dest;
+        if (Object.InheritsFrom(o, "IsLoot") || Object.InheritsFrom(o, "Key") || Object.InheritsFrom(o, "Food")) return o;
+    }
+    return 0;
+}
+function TfcXCount(name, near, radius)
+{
+    local n = 0, arch = Object.Named(name);
+    if (!arch) return -1;
+    for (local i = 2; i < 12000; i++)
+        if (Object.Exists(i) && Object.InheritsFrom(i, arch) && !Link.AnyExist("Contains", 0, i) && (Object.Position(i) - near).Length() < radius) n++;
+    return n;
+}
+function TfcXBlind(g, deaf)
+{
+    try { Property.SetSimple(g, "AI_Vision", 0); if (deaf) Property.SetSimple(g, "AI_Hearing", 0); } catch (e) {}
+}
+function TfcXGuardLine(g)
+{
+    local s = format("guard %d %s hp %s alert %s", g, Object.GetName(Object.Archetype(g)), Property.Get(g, "HitPoints") + "",
+                     Property.Get(g, "AI_Alertness", "Level") + "");
+    local av = TfcPartnerAvatar();
+    foreach (l in Link.GetAll("AIAwareness", g)) if (sLink(l).dest == av) { try { s += " | aware of the client level " + LinkTools.LinkGetData(l, "Level"); } catch (e) {} }
+    return s + " | metas" + TfcXMetas(g);
+}
+::TFC_MATS <- ["MatStone", "MatTile", "MatMetal", "MatCeramic", "MatGlass", "MatEarth"];
+
+// both copies: things each copy does to its own world
+function TfcXBoth(plr, t)
+{
+    if (!("aim" in ::TfcNet)) return;
+    local X = ::TfcNet.extras, n = (t - 10) / 12, k = (t - 10) % 12;
+    if (t >= 10 && n == ::TFC_EXTRAS.len() && k == 8 && X.chest) TfcNetLog("extras lock: after picking, door " + X.chest + " locked " + Property.Get(X.chest, "Locked"));
+    if (t < 9 || n >= ::TFC_EXTRAS.len()) return;
+    local what = ::TFC_EXTRAS[(k == 11) ? n + 1 : n];
+    if (k == 11 && n + 1 >= ::TFC_EXTRAS.len()) return;
+    if (k == 11 && what == "rope") {   // rope arrows stick in stone for this test (as Vine Arrows do)
+        foreach (m in ::TFC_MATS) { local a = Object.Named(m); if (a) try { Property.SetSimple(a, "CanAttach", true); } catch (e) {} }
+        X.ropes = TfcXCount("RopeArrowRope", Object.Position(plr), 40.0);
+        TfcNetLog("extras rope: ropes nearby before " + X.ropes);
+    }
+    if (k == 9 && what == "rope") {
+        TfcNetLog("extras rope: ropes nearby after " + TfcXCount("RopeArrowRope", Object.Position(plr), 40.0) + " (before " + X.ropes + ")");
+        foreach (m in ::TFC_MATS) { local a = Object.Named(m); if (a) try { Property.Remove(a, "CanAttach"); } catch (e) {} }
+    }
+    if (k == 6 && what == "mine") TfcNetLog("extras mine: mines lying near the view " + TfcXCount("mine", TfcXAt(4.0), 15.0));
+    if (k == 11 && what == "lock") {   // the nearest locked door; the client goes and stands in front of it
+        local best = 0, bd = 1e9, ref = Object.Position(plr);
+        for (local i = 2; i < 6000; i++) {
+            if (!Object.Exists(i) || !Object.InheritsFrom(i, "Door") || !Property.Possessed(i, "Locked") || !Property.Get(i, "Locked")) continue;
+            if (Object.GetName(Object.Archetype(i)).tolower().find("door") == null) continue;   // a real door (not a portcullis)
+            local d = (Object.Position(i) - ref).Length();
+            if (d < bd) { bd = d; best = i; }
+        }
+        X.chest = best;
+        TfcNetLog("extras lock: door " + best + (best ? " " + Object.GetName(Object.Archetype(best)) + format(" %.0f ft away", bd) : ""));
+        if (best && Networking.MyPlayerNum() == 2) {
+            local c = Object.Position(best), spot = null;
+            foreach (off in [vector(2.8, 0, 0), vector(-2.8, 0, 0), vector(0, 2.8, 0), vector(0, -2.8, 0)]) {
+                local p = Object.ObjectToWorld(best, off), h = vector();
+                if (Engine.PortalRaycast(c, p, h) && (h - p).Length() > 0.3) continue;   // a wall in the way
+                local fl = vector();
+                if (!Engine.PortalRaycast(p, p - vector(0, 0, 8), fl)) continue;      // no floor below
+                spot = p; break;
+            }
+            if (spot) {
+                local d = c - spot;
+                Object.Teleport(plr, spot, vector(0, 0, atan2(d.y, d.x) * 180.0 / PI));
+                TfcNetLog(format("extras lock: client stands at %.1f %.1f %.1f facing the door", spot.x, spot.y, spot.z));
+            } else TfcNetLog("extras lock: no open spot in front of door " + best);
+        }
+    }
+    if (k == 11 && what == "pocket") TfcNetLog("extras pocket: our inventory has " + TfcXN(Link.GetAll("Contains", plr)) + " things");
+    if (k == 10 && what == "lock" && X.chest) TfcNetLog("extras lock: door " + X.chest + " locked " + Property.Get(X.chest, "Locked"));
+    if (k == 10 && what == "pocket") {
+        local s = ""; foreach (l in Link.GetAll("Contains", plr)) { local o = sLink(l).dest; if (Object.InheritsFrom(o, "Key")) s += " " + o; }
+        TfcNetLog("extras pocket: our inventory has " + TfcXN(Link.GetAll("Contains", plr)) + " things, keys:" + s);
+    }
+    if (k == 10 && what == "carry") {
+        local s = "";
+        foreach (l in Link.GetAll("Contains", plr)) { local o = sLink(l).dest; if (Object.InheritsFrom(o, "Creature")) s += " " + o; }
+        local av = TfcPartnerAvatar();
+        if (av) foreach (l in Link.GetAll("Contains", av)) { local o = sLink(l).dest; if (Object.InheritsFrom(o, "Creature")) s += " (partner's avatar holds " + o + ")"; }
+        TfcNetLog("extras carry: bodies carried:" + (s == "" ? " none" : s) + (("carryG" in X && X.carryG) ? " | body " + X.carryG + " at " + Object.Position(X.carryG) : ""));
+    }
+}
+
+function TfcExtrasTick(plr)
+{
+    local t = ::TfcNet.tick, me = Networking.MyPlayerNum();
+    if (::TFC_TEST == "extras2" && ::TFC_EXTRAS.len() > 3) ::TFC_EXTRAS = ["pocket", "carry", "lock"];
+    if (!("extras" in ::TfcNet)) ::TfcNet.extras <- { used = {}, g = 0, home = null, ropes = 0, chest = 0, carryG = 0, minePos = null };
+    local X = ::TfcNet.extras;
+    if (me == 2) {
+        if (t == 5) foreach (a in ["ropearrow", "Noise", "flashbomb", "mine", "lockpicksm", "lockpicklg"]) {
+            local arch = Object.Named(a);
+            if (!arch) { TfcNetLog("extras: no archetype " + a); continue; }
+            TfcNetLog("extras: giving " + a + " = " + arch + " " + Object.GetName(arch) + (Object.InheritsFrom(arch, "Projectile") ? " (a projectile)" : ""));
+            for (local i = 0; i < 2; i++) Container.Add(Object.Create(arch), plr, 0, 1);
+        }
+        if (t == 7) Object.Teleport(plr, Object.ObjectToWorld(plr, vector(8.0, 0, 0)), Object.Facing(plr));
+        if (t == 8) {
+            local cp = Camera.GetPosition(), cf = Camera.GetFacing();
+            Networking.Broadcast(plr, "TfcAim", false, format("%f %f %f %f", cp.x, cp.y, cp.z, cf.z));
+            ::TfcNet.aim <- [cp.x, cp.y, cp.z, cf.z];
+        }
+        TfcXBoth(plr, t);
+        local n = (t - 10) / 12, k = (t - 10) % 12;
+        if (t >= 10 && n < ::TFC_EXTRAS.len() && (::TFC_EXTRAS[n] == "pocket" || ::TFC_EXTRAS[n] == "carry") && k == 0)
+            foreach (l in Link.GetAll("Contains", plr)) { local o = sLink(l).dest; if (Object.InheritsFrom(o, "LockPickSM")) { DarkUI.InvSelect(o); break; } }
+        if (t >= 10 && n < ::TFC_EXTRAS.len() && k == 2) {   // where we look now (crouched or not), for the host
+            local cp = Camera.GetPosition(), cf = Camera.GetFacing();
+            Networking.Broadcast(plr, "TfcAim", false, format("%f %f %f %f", cp.x, cp.y, cp.z, cf.z));
+            ::TfcNet.aim <- [cp.x, cp.y, cp.z, cf.z];
+        }
+        if (t >= 10 && n < ::TFC_EXTRAS.len() && ::TFC_EXTRAS[n] == "noise" && k == 0) {   // the noise arrow on the bow
+            foreach (l in Link.GetAll("Contains", plr)) { local o = sLink(l).dest; if (Object.InheritsFrom(o, "Noise")) { DarkUI.InvSelect(o); TfcNetLog("extras noise: arrow " + o + " on the bow"); break; } }
+        }
+        if (t >= 10 && n < ::TFC_EXTRAS.len() && ::TFC_EXTRAS[n] == "mine" && k == 5) {   // where our mine lies, for the host
+            local best = 0, arch = Object.Named("mine");
+            for (local i = 2; i < 12000 && arch; i++)
+                if (Object.Exists(i) && Object.InheritsFrom(i, arch) && !Link.AnyExist("Contains", 0, i)) best = i;
+            if (best) {
+                local p = Object.Position(best);
+                Networking.Broadcast(plr, "TfcMinePos", false, format("%f %f %f", p.x, p.y, p.z));
+                TfcNetLog(format("extras mine: our mine %d lies at %.1f %.1f %.1f", best, p.x, p.y, p.z));
+            } else TfcNetLog("extras mine: no mine of ours in the world");
+        }
+        return;
+    }
+    TfcXBoth(plr, t);
+    if (t < 10 || !("aim" in ::TfcNet)) return;
+    local n = (t - 10) / 12, k = (t - 10) % 12;
+    if (n >= ::TFC_EXTRAS.len()) {
+        if (n == ::TFC_EXTRAS.len() && k == 10) {
+            TfcSlog("extras test: the host ends the mission");
+            Quest.Set("MISSION_COMPLETE", 1, eQuestDataType.kQuestDataMission);
+            DarkGame.EndMission();
+        }
+        return;
+    }
+    local what = ::TFC_EXTRAS[n];
+    if (k == 0) {
+        local g = 0;
+        if (what == "noise") {   // blind, can hear; beside the line of fire, facing away
+            g = TfcXGuard(X.used); if (g) { TfcXBlind(g, false); Object.Teleport(g, TfcXFloor(TfcXAt(3.0, 4.0, 0)), vector(0, 0, ::TfcNet.aim[3] - 90.0)); }
+        } else if (what == "flash") {   // can see; looking at the client from 6 ft
+            g = TfcXGuard(X.used); if (g) Object.Teleport(g, TfcXFloor(TfcXAt(6.0)), vector(0, 0, ::TfcNet.aim[3] + 180.0));
+        } else if (what == "pocket") {   // blind and deaf, back to the client, 2.2 ft ahead, with something on his belt
+            g = TfcXGuard(X.used, 20, true);
+            if (g) { TfcXBlind(g, true); Object.Teleport(g, TfcXFloor(TfcXAt(2.2)), vector(0, 0, ::TfcNet.aim[3])); }
+            if (g) TfcSlog("extras pocket: belt item " + TfcXPocket(g) + " " + Object.GetName(Object.Archetype(TfcXPocket(g))));
+        } else if (what == "carry") {   // blind and deaf, back to the client, 2.5 ft: the blackjack, then the body is held up
+            g = TfcXGuard(X.used); if (g) { TfcXBlind(g, true); Object.Teleport(g, TfcXFloor(TfcXAt(2.5)), vector(0, 0, ::TfcNet.aim[3])); }
+            X.carryG = g;
+            if (g && ::TFC_TEST == "extras2") try { ActReact.Stimulate(g, Object.Named("Knockout"), 0.0, plr); } catch (e) { TfcSlog("extras carry: knockout by script failed " + e); }
+        }
+        if (g) { X.used[g] <- true; X.g = g; X.home = null; }
+        else X.g = 0;
+        TfcSlog(format("extras test: phase %d ready (%s)%s", n + 1, what, X.g ? ": " + TfcXGuardLine(X.g) : ""));
+    }
+    if (what == "mine" && ("minePos" in X) && X.minePos && k == 7) {   // a guard walks onto the client's mine
+        local g = TfcXGuard(X.used);
+        if (g) { X.used[g] <- true; X.g = g; TfcXBlind(g, true); Object.Teleport(g, X.minePos + vector(0, 0, 3.0), vector()); }
+        TfcSlog("extras mine: host mines near that spot " + TfcXCount("mine", X.minePos, 6.0) + "; guard " + g + " put on it");
+    }
+    if (what == "carry" && k == ((::TFC_TEST == "extras2") ? 4 : 6) && X.carryG) {   // knocked out: hold the body up in the client's view
+        TfcSlog("extras carry: before lifting " + TfcXGuardLine(X.carryG));
+        Object.Teleport(X.carryG, TfcXAt(2.0, 0.0, 0.0), vector(0, 0, ::TfcNet.aim[3]));
+        try { Physics.ControlCurrentPosition(X.carryG); } catch (e) {}
+    }
+    if (k == 10 && X.g) TfcSlog(format("extras test: phase %d result (%s): %s", n + 1, what, TfcXGuardLine(X.g)));
+}
+
+// v16 polish: the AI scripts that set "Detected?" (any AI at alert 3) only run on the host's copy, so the client
+// never got it. The host credits the client when an AI at alert 3 is fully aware of the client's avatar.
+function TfcDetectWatch()
+{
+    if (Networking.MyPlayerNum() != 1 || ("detectSent" in ::TfcNet)) return;
+    local av = TfcPartnerAvatar();
+    if (!av) return;
+    foreach (l in Link.GetAll("AIAwareness", 0, av)) {
+        local ai = sLink(l).source, lv = 0, al = 0;
+        try { lv = LinkTools.LinkGetData(l, "Level"); } catch (e) {}
+        try { al = Property.Get(ai, "AI_Alertness", "Level"); } catch (e) {}
+        if (lv >= 3 && al >= 3) {
+            ::TfcNet.detectSent <- true;
+            try { Debug.Command("tfcoop_credit", "DrAchDetected"); } catch (e) {}
+            TfcNetLog("detected: AI " + ai + " is on to the client - their stats say Detected");
+            return;
+        }
+    }
 }
 
 // --- each player's own gold and gear (proxy v11) ---------------------------------------------------------
@@ -1413,7 +1663,7 @@ class ZZCoopNet extends SqRootScript
                         Object.Teleport(self, Object.ObjectToWorld(self, vector(8.0, 0, 0)), Object.Facing(self));
                         TfcSlog("hud test: client stepped 8 ft ahead");
                     } else { ::TfcNet.hudPhase <- 0; ::TfcNet.hudH <- Object.Facing(self).z; }
-                } else if (::TFC_TEST != "econ" && ::TFC_TEST.find("combat") != 0 && ::TFC_TEST.find("stats") != 0) TfcPlaceTest(self, ::TFC_TEST);
+                } else if (::TFC_TEST != "econ" && ::TFC_TEST.find("combat") != 0 && ::TFC_TEST.find("extras") != 0 && ::TFC_TEST.find("stats") != 0) TfcPlaceTest(self, ::TFC_TEST);
             }
             if (("hudPhase" in ::TfcNet) && ::TfcNet.hudPhase < 4 && ::TfcNet.tick >= 11 + 3 * ::TfcNet.hudPhase) {
                 local ph = ++::TfcNet.hudPhase;
@@ -1422,6 +1672,9 @@ class ZZCoopNet extends SqRootScript
                 if ("tag" in ::TfcHud.logged) delete ::TfcHud.logged.tag;
                 TfcSlog("hud test: phase " + ph + " (host turned " + (90 * ph) + " degrees left)");
             }
+            try { TfcDetectWatch(); } catch (e) {}   // v16 polish
+            if (("TFC_TEST" in getroottable()) && ::TFC_TEST.find("extras") == 0)
+                try { TfcExtrasTick(self); } catch (e) { TfcNetLog("extras test error " + e); }
             if (("TFC_TEST" in getroottable()) && ::TFC_TEST.find("combat") == 0)
                 try { TfcCombatTick(self); } catch (e) { TfcNetLog("combat test error " + e); }
             if (("TFC_TEST" in getroottable()) && (::TFC_TEST == "econ" || ::TFC_TEST.find("stats") == 0))
@@ -1551,6 +1804,7 @@ class ZZCoopNet extends SqRootScript
     }
 
     // from ZZShotWatch on one of our own arrows
+    function OnTfcShotRestOut() { try { Networking.Broadcast(self, "TfcShotRest", false, message().data); } catch (e) {} }
     function OnTfcShotOut()
     {
         ::TfcNet.shots++;
@@ -1573,6 +1827,15 @@ class ZZShotWatch extends SqRootScript
 
     function OnTimer()
     {
+        if (message().name == "TfcShotRest") {   // v16: our thrown item (a mine, ...) has come to rest: put its twin here too
+            local v = vector(), n = message().data;
+            try { Physics.GetVelocity(self, v); } catch (e) {}
+            if (v.Length() > 0.3 && n < 40) { SetOneShotTimer("TfcShotRest", 0.25, n + 1); return; }
+            if (Link.AnyExist("Contains", 0, self) || !::TfcNet.player) return;   // picked up again
+            local p = Object.Position(self), f = Object.Facing(self);
+            SendMessage(::TfcNet.player, "TfcShotRestOut", format("%d %.3f %.3f %.3f %.2f %.2f %.2f", self, p.x, p.y, p.z, f.x, f.y, f.z));
+            return;
+        }
         if (message().name != "TfcShotPoll") return;
         if ((self in ::TfcNet.remote) || IsDataSet("tfcShotDone")) return;
         local n = message().data;
@@ -1586,9 +1849,16 @@ class ZZShotWatch extends SqRootScript
                 local plr = ::TfcNet.player;
                 if (!plr || (Object.Position(self) - Object.Position(plr)).Length() > 12.0) return;   // not our shot
                 local p = Object.Position(self), f = Object.Facing(self);
+                // v16: something a shot or a twin makes (a mine's charge, run x4) isn't a new shot: the other copy's
+                // twin makes its own. Relaying it would set it off twice.
+                if (!("shotObjs" in ::TfcNet)) ::TfcNet.shotObjs <- {};
+                foreach (o, _ in ::TfcNet.remote) if (o != self && Object.Exists(o) && (Object.Position(o) - p).Length() < 2.5) return;
+                foreach (o, _ in ::TfcNet.shotObjs) if (o != self && Object.Exists(o) && (Object.Position(o) - p).Length() < 2.5) return;
+                ::TfcNet.shotObjs[self] <- true;
                 try { Debug.Command("tfcoop_shot", self + ""); } catch (e) {}   // v16: its twin on the other copy does the damage
-                SendMessage(plr, "TfcShotOut", format("%d %.3f %.3f %.3f %.2f %.2f %.2f %.3f %.3f %.3f",
-                    Object.Archetype(self), p.x, p.y, p.z, f.x, f.y, f.z, v.x, v.y, v.z));
+                SendMessage(plr, "TfcShotOut", format("%d %.3f %.3f %.3f %.2f %.2f %.2f %.3f %.3f %.3f %d",
+                    Object.Archetype(self), p.x, p.y, p.z, f.x, f.y, f.z, v.x, v.y, v.z, self));
+                if (Object.InheritsFrom(self, "Grenadz")) SetOneShotTimer("TfcShotRest", 0.5, 0);   // thrown: rolls on its own way
                 return;
             }
         }
@@ -1603,6 +1873,11 @@ class TfcAvatar extends SqRootScript
 {
     // the client's log lines (its own darkscript.log is lost when two copies share one PC)
     function OnTfcLog() { print("[COOP][remote] " + message().data); }
+    function OnTfcMinePos()   // test=extras: where the client's mine lies
+    {
+        local p = split(message().data.tostring(), " ");
+        if (p.len() == 3 && ("extras" in ::TfcNet)) ::TfcNet.extras.minePos = vector(p[0].tofloat(), p[1].tofloat(), p[2].tofloat());
+    }
     function OnTfcAim()   // test=stats*: the client's camera position and heading
     {
         local p = split(message().data.tostring(), " ");
@@ -1611,6 +1886,7 @@ class TfcAvatar extends SqRootScript
     // a footlocker lid moved / the other player fired an arrow: copy it here
     function OnTfcLid() { try { ::TfcApplyLid(message().data); } catch (e) { print("[COOP] lid apply error " + e); } }
     function OnTfcShot() { try { ::TfcSpawnShot(message().data, self); } catch (e) { print("[COOP] shot spawn error " + e); } }
+    function OnTfcShotRest() { try { ::TfcShotRest(message().data); } catch (e) { print("[COOP] shot rest error " + e); } }
     // co-op death: the other player died / came back / ended the mission; watch view; the host's settings
     function OnTfcDead() { SendMessage(::TfcNet.player, "TfcPartnerDead", message().data); }
     function OnTfcAlive() { SendMessage(::TfcNet.player, "TfcPartnerAlive", message().data); }

@@ -202,6 +202,39 @@ try {
       Start-Sleep -Milliseconds 700
       Shot $A "hud_host$ph"
     }
+  } elseif ($args -contains 'extras') {
+    # with test=extras (v16 polish checks): seven phases, one every 12 s (see TfcExtrasTick); the client's input here
+    $markA = tgLogSize "tfcoop_$A.log"
+    $acts = @( @('sleep 1900', 'lhold 1400'),                                               # E1 noise arrow (the script puts it on the bow)
+               @('key 09', 'sleep 1700', 'lhold 1400'),                                     # E2 rope arrow (stone takes ropes for the test)
+               @('key 40', 'sleep 1200', 'rhold 300'),                                      # E3 flash bomb
+               @('key 42', 'sleep 1200', 'rhold 300'),                                      # E4 mine
+               @('key 2E', 'sleep 900', 'rhold 150', 'sleep 600', 'rhold 150', 'sleep 500', 'key 2E'),   # E5 crouch, pickpocket
+               @('key 03', 'sleep 1700', 'lhold 500', 'sleep 700', 'lhold 500', 'wait extras carry: before lifting', 'sleep 900', 'rhold 150', 'sleep 700', 'rhold 150'),   # E6
+               @('sleep 800', 'key 3E', 'sleep 1500', 'rhold 4500', 'key 3F', 'sleep 1500', 'rhold 4500') )   # E7 lockpicks at a door
+    if ($args -contains 'test=extras2') {   # the three aiming phases alone, with more tries
+      $acts = @( @('key 2E', 'sleep 1500', 'rhold 150', 'sleep 900', 'rhold 150', 'sleep 900', 'rhold 150', 'sleep 500', 'key 2E'),   # crouch, pickpocket x3
+                 @('wait extras carry: before lifting', 'sleep 900', 'rhold 150', 'sleep 900', 'rhold 150', 'sleep 900', 'rhold 150'),  # the body
+                 @('sleep 800', 'key 3E', 'sleep 1500', 'rhold 7000', 'key 3F', 'sleep 1500', 'rhold 7000') )   # both picks, longer
+    }
+    for ($i = 0; $i -lt $acts.Count; $i++) {
+      WaitLog $A $markA "extras test: phase $($i + 1) ready" 60 "phase $($i + 1) ready"
+      foreach ($step in $acts[$i]) {   # not $a: PowerShell names ignore case and $A is the host
+        $w = $step -split ' ', 2
+        switch ($w[0]) {
+          'key'   { KeyP $B $w[1] }
+          'sleep' { Start-Sleep -Milliseconds ([int]$w[1]) }
+          'lhold' { $r = TgP $B lhold ([int]$w[1]) }
+          'rhold' { $r = TgP $B rhold ([int]$w[1]) }
+          'wait'  { WaitLog $A $markA $w[1] 15 $w[1] }
+        }
+      }
+      Start-Sleep -Milliseconds 400; Shot $B "extras_e$($i + 1)"; Shot $A "extras_host_e$($i + 1)"
+    }
+    WaitLog $A $markA 'extras test: the host ends the mission' 60 'mission end'
+    Start-Sleep -Seconds 5
+    DebriefStats $A; Start-Sleep -Milliseconds 2500; Shot $A 'extras_host_page'
+    DebriefStats $B; Start-Sleep -Milliseconds 1500; Shot $B 'extras_client_page'
   } elseif ($args -contains 'combat') {
     # with test=combat (v16 checks): five phases, one every 10 s (see TfcCombatTick); the attacker's input here
     $markA = tgLogSize "tfcoop_$A.log"

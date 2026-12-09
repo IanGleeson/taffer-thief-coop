@@ -924,7 +924,8 @@ typedef struct { const char *name; int type; int pad; void *fn; const char *help
 static void __cdecl CmdOwnShot(const char *arg);   // v16 (combat section)
 static void __cdecl CmdIds(const char *arg);
 static void __cdecl CmdMelee(const char *arg);
-static DarkCmd g_cmds[17] = {
+static void __cdecl CmdCredit(const char *arg);
+static DarkCmd g_cmds[18] = {
     { "tfcoop_hold_death", 5, 0, (void *)CmdHoldDeath, "Co-op: 1 keeps the mission going while the local player is dead", 0xFFFFFFFFull },
     { "tfcoop_revive",     0, 0, (void *)CmdRevive,    "Co-op: bring the dead local player back to standing", 0xFFFFFFFFull },
     { "tfcoop_unfade",     0, 0, (void *)CmdUnfade,    "Co-op: lift the death fade-out (dead player watching the other)", 0xFFFFFFFFull },
@@ -942,6 +943,7 @@ static DarkCmd g_cmds[17] = {
     { "tfcoop_shot",       5, 0, (void *)CmdOwnShot,   "Co-op (mission script): a shot that has a twin on the other copy", 0xFFFFFFFFull },
     { "tfcoop_ids",        5, 0, (void *)CmdIds,       "Co-op (mission script): the Knockout stimulus id", 0xFFFFFFFFull },
     { "tfcoop_melee",      5, 0, (void *)CmdMelee,     "Co-op (mission script): our melee weapons' object ids", 0xFFFFFFFFull },
+    { "tfcoop_credit",     5, 0, (void *)CmdCredit,    "Co-op (mission script, host): the partner was detected (their stats)", 0xFFFFFFFFull },
 };
 
 // The Kex console (kex.execute from the menu's Lua, the ~ console) has its own command list and doesn't
@@ -1744,9 +1746,15 @@ static const char *__cdecl ZipPathFix(const char *path)
 // rcx = the original rcx (argReg 0) or r8 (argReg 2), the other argument registers as they were. useResult:
 // 1 = rax replaces rcx before the original runs, 2 = rax replaces rdx, 3 = gate: when fn returns nonzero the
 // function returns fn's result minus 1 at once (the original doesn't run).
+static int EntryDetourLen(unsigned char *at, const unsigned char *orig, int len, void *fn, int argReg, int useResult, const char *what);
 static int EntryDetour(unsigned char *at, const unsigned char *orig, void *fn, int argReg, int useResult, const char *what)
 {
-    __try { if (memcmp(at, orig, 5) != 0) { Log("%s: original bytes differ - not installed", what); return 0; } }
+    return EntryDetourLen(at, orig, 5, fn, argReg, useResult, what);
+}
+// the same with len (5..15) bytes of whole instructions moved to the trampoline (no rip-relative ones)
+static int EntryDetourLen(unsigned char *at, const unsigned char *orig, int len, void *fn, int argReg, int useResult, const char *what)
+{
+    __try { if (memcmp(at, orig, len) != 0) { Log("%s: original bytes differ - not installed", what); return 0; } }
     __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
     unsigned char *t = (unsigned char *)AllocNear(at);
     if (!t) return 0;
@@ -1764,8 +1772,8 @@ static int EntryDetour(unsigned char *at, const unsigned char *orig, void *fn, i
         *p++ = 0x85; *p++ = 0xC0; *p++ = 0x74; *p++ = 0x04;
         *p++ = 0x8D; *p++ = 0x40; *p++ = 0xFF; *p++ = 0xC3;                         // lea eax,[rax-1] / ret
     }
-    memcpy(p, orig, 5); p += 5;                                                     // the original first instruction
-    *p++ = 0xE9; *(int *)p = (int)((at + 5) - (p + 4)); p += 4;                     // jmp back
+    memcpy(p, orig, len); p += len;                                                 // the original first instruction(s)
+    *p++ = 0xE9; *(int *)p = (int)((at + len) - (p + 4)); p += 4;                   // jmp back
     FlushInstructionCache(GetCurrentProcess(), t, (SIZE_T)(p - t));
     long long rel = (long long)(t - (at + 5));
     if (rel > 0x7FFFFFFFLL || rel < -0x80000000LL) return 0;
@@ -1860,6 +1868,10 @@ static void __cdecl CmdOwnShot(const char *arg)   // mission script: a shot with
 {
     int o = arg ? atoi(arg) : 0;
     if (o) g_ownShots[InterlockedIncrement(&g_ownShotN) & 63] = o;
+}
+static void __cdecl CmdCredit(const char *arg)    // mission script (host): a stat the partner earned here (DrAchDetected)
+{
+    if (arg && !strcmp(arg, "DrAchDetected")) { SesCreditSend(arg, 1); Log("combat: credit to the partner: %s", arg); }
 }
 static void __cdecl CmdIds(const char *arg)       // mission script: "<Knockout stimulus>"
 {
@@ -1994,7 +2006,7 @@ static void __cdecl SneakHook(int victim, int culprit, int *dmg)
 }
 
 // game thread, every frame: run what the partner sent (knockouts to replay, stats to add)
-static const char *const CREDIT_NAMES[] = { "DrSKnockout", "DrSDmgDealt", "DrSObjDmg", "DrSKills", "DrSInnocent", "DrSRobotsKilled", "DrSObjKilled", "DrSBackStabs" };
+static const char *const CREDIT_NAMES[] = { "DrSKnockout", "DrSDmgDealt", "DrSObjDmg", "DrSKills", "DrSInnocent", "DrSRobotsKilled", "DrSObjKilled", "DrSBackStabs", "DrAchDetected" };
 static void CombatTick(void)
 {
     int obj, stim; float inten;

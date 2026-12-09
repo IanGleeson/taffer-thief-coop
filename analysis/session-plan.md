@@ -165,3 +165,10 @@ User: "Untested - check this. try batch them and any other cheap tests together"
 - All work: sword hits and a sword kill (credited), fire arrow (one hit), gas arrow (knockout, credited), water arrow (torch out on both copies), guards turn on whoever hit them.
 - Two fixes from it: a fire arrow's explosion was still applied twice (only the hand-held weapon's damage is sent now), and the host's copy of a client arrow was missing the sneak-attack bonus (now applied, so a client arrow hits as hard as a host arrow).
 - Still untested: mines and flash bombs thrown by the client, and objects the client throws or knocks onto a guard (damage from those now stays on the client's copy).
+
+### Polish batch (v16, same day)
+
+User: "anything else to polish here?", then "yeah" to a batched run of the gaps.
+
+- Work: noise arrows (the host's guards hear them), rope arrows (a rope on both copies), flash bombs and mines thrown by the client (now relayed; a mine lands where its thrower saw it land; an exploding mine no longer goes off twice), "Detected?" in the client's stats.
+- Not verified, needs a person at the client: pickpocketing, carrying a body, lockpicking. Also check whether a body the host carries moves on the client's screen (in a test the client's copy of a knocked-out guard didn't follow the host).

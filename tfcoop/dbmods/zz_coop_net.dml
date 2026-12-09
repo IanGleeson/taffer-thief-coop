@@ -32,6 +32,8 @@ CreateArch "MetaProperty" "TFC_ShotWatch"
 	}
 }
 +MetaProp "Projectile" "TFC_ShotWatch"
+// v16: thrown items too (mines, flash bombs, gas mines are Grenadz): before, only the thrower's copy had them
++MetaProp "Grenadz" "TFC_ShotWatch"
 
 // Scripted consumable pickups (crystals: World Action Script|Delete, script "Crystal" gives arrows).
 // Hosted so the deletion reaches both copies; FrobHandler "Local Only" so the frob (and the script that

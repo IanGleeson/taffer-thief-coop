@@ -45,6 +45,8 @@ PLAYING
   - Loot objectives ("steal 700 worth") count what both players stole.
   - Both players can knock out and fight the guards. The guards turn on
     whoever hit them, and the mission stats count it for that player.
+  - Arrows, flash bombs and mines thrown by one player work in the other
+    player's game too (a mine lands where its thrower saw it land).
   - After a failed mission the other player clicks Continue and waits on
     the Co-op page for the host's choice.
   - Only the host can save. Saves are the host's normal saves; to carry on
