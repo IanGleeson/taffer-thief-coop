@@ -27,17 +27,22 @@ PLAYING
   on the Co-op page until the mission loads. The page shows both players,
   what each is doing, the connection's delay, and the save being played.
 
-  - Each player has their own gold and their own equipment. In the first
-    mission of a session the other player starts with a copy of the host's
-    Garrett; after that each player keeps what they carry and buy.
-  - When the host finishes a mission, the other player's mission ends too.
-    Both click Continue on the debrief and get their own briefing and
-    shop. The other player's Play Mission starts once the host's mission
-    has begun; a small window waits until then.
+  - Each player has their own gold and their own equipment, and both get
+    the briefing and the shop before every new mission (New Game too).
+    The other player's Play Mission starts once the host's mission has
+    begun; a small window waits until then.
+  - When the host saves, what the other player carries is kept with that
+    save, and they get it back when the host loads it. A save made before
+    co-op, or with someone else, gives them a copy of the host's
+    equipment instead.
   - The host decides in Settings what each player has to spend in the
     next shop: the loot they stole themselves, everything both players
     stole, or half of that. Gold saved with Persistent Purse stays with
     the player who saved it.
+  - The host can also share the shop's stock: what one player buys is
+    gone from the other's shop, and what they put back returns to it.
+    Something sold out can't come back.
+  - Loot objectives ("steal 700 worth") count what both players stole.
   - After a failed mission the other player clicks Continue and waits on
     the Co-op page for the host's choice.
   - Only the host can save. Saves are the host's normal saves; to carry on

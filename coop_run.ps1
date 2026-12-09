@@ -46,7 +46,13 @@ $QS = "$SG\saves\quick.sav"; $QSB = "$Q\quick.sav.$tag.bak"; Copy-Item $QS $QSB 
 Copy-Item "$G\mods-src\_coop\tfcoop\local" "$G\local" -Recurse
 # gold=own|shared|split: the host's shop money setting (both copies read this file; the host's applies)
 Remove-Item "$SG\tfcoop_kit.txt" -ErrorAction SilentlyContinue
-foreach ($opt in $args) { if ("$opt" -match '^gold=(own|shared|split)$') { [System.IO.File]::WriteAllText($CFG, "{ `"settings`": { `"gold`": `"$($Matches[1])`" } }`r`n"); "gold: $($Matches[1])" } }
+$GEAR = "$SG\tfcoop_gear_15.txt"; $GEARB = "$Q\tfcoop_gear_15.$tag.bak"; $hadGear = Test-Path $GEAR; if ($hadGear) { Copy-Item $GEAR $GEARB -Force }
+Remove-Item $GEAR -ErrorAction SilentlyContinue
+if ($args -contains 'gearseed') {   # 9 sleep darts, 50 gold and tp_qt_c=777 for the client when the Quick Save loads
+  [System.IO.File]::WriteAllText($GEAR, "name=Player Two`ngear=-6095:9,`nloot=50,0,0`nq 1 777 tp_qt_c`n"); "gearseed: written"
+}
+$sets = @(); foreach ($opt in $args) { if ("$opt" -match '^(gold|shop)=(\w+)$') { $sets += "`"$($Matches[1])`": `"$($Matches[2])`""; "$($Matches[1]): $($Matches[2])" } }
+if ($sets.Count) { [System.IO.File]::WriteAllText($CFG, "{ `"settings`": { " + ($sets -join ", ") + " } }`r`n") }   # gold=own|shared|split shop=separate|shared
 if ($probe) {
   Copy-Item "$G\mods-src\_coop\probe\dbmods\*" "$G\res\dbmods\" -Force
   Copy-Item "$G\mods-src\_coop\probe\sq_scripts\*" "$G\res\sq_scripts\" -Force
@@ -122,8 +128,13 @@ try {
       KeyP $A 150 1; KeyP $A 1C; Start-Sleep -Milliseconds 1000     # New Game (second button)
       Shot $A 'host_newgame'
       KeyP $A 1C                                                    # Start Mission (focused)
+      $markB = tgLogSize "tfcoop_$B.log"
       "--- host to play"; TgP $A toplay
-      "--- client: loads the relayed save"; TgP $B waitplay 60
+      "--- client: its own briefing for the same mission, then Play"
+      TgP $B toobj; Shot $B 'newgame_client_obj'; KeyP $B right 3; KeyP $B enter
+      WaitLog $B $markB 'kit: .* own values restored' 40 'host''s mission loaded after the client''s own start'
+      WaitLog $B $markB 'hook: synch done' 30 'client synched'
+      TgP $B waitplay 20
     } else {
     "--- host: Load Game > Quick Save"
     KeyP $A 1C; Start-Sleep -Milliseconds 300     # Load Game (first button)
@@ -157,6 +168,28 @@ try {
     "--- econ: waiting for the mission end"
     Start-Sleep -Seconds 16
     Shot $A 'econ_host_debrief'; Shot $B 'econ_client_debrief'
+    if ($args -contains 'shop=shared') {
+      "--- both: Continue -> own briefing, objectives, shop (both shop screens open)"
+      KeyP $B right 2; KeyP $B enter; Start-Sleep -Milliseconds 800
+      KeyP $A right 2; KeyP $A enter; Start-Sleep -Milliseconds 800
+      TgP $B toobj; KeyP $B enter; Start-Sleep -Milliseconds 1500
+      TgP $A toobj; KeyP $A enter; Start-Sleep -Milliseconds 1500
+      Shot $B 'econ_client_shop'; Shot $A 'econ_host_shop'
+      "--- client buys two of the 7th item; the host's shop should follow"
+      KeyP $B down 6; KeyP $B enter 2; Start-Sleep -Milliseconds 1800
+      Shot $B 'econ_client_bought'; Shot $A 'econ_host_after_client'
+      "--- host buys one of the 7th item too; the client's shop should follow"
+      KeyP $A down 6; KeyP $A enter 1; Start-Sleep -Milliseconds 1800
+      Shot $A 'econ_host_bought'; Shot $B 'econ_client_after_host'
+      "--- client clears its cart (Backspace); the host's shop should get them back"
+      KeyP $B '0E' 1; Start-Sleep -Milliseconds 1800
+      Shot $B 'econ_client_cleared'; Shot $A 'econ_host_after_clear'
+      KeyP $B esc; Start-Sleep -Milliseconds 800; KeyP $A esc; Start-Sleep -Milliseconds 800
+      "--- client: Play before the host (waiting dialog)"
+      KeyP $B right 3; KeyP $B enter; Start-Sleep -Milliseconds 1200; Shot $B 'econ_client_waiting'
+      $markB = tgLogSize "tfcoop_$B.log"
+      "--- host: Play"; TgP $A toplay
+    } else {
     "--- client: Continue -> its own briefing, objectives, shop; buys two of the 7th item"
     KeyP $B right 2; KeyP $B enter; Start-Sleep -Milliseconds 800
     TgP $B toobj
@@ -174,12 +207,22 @@ try {
     KeyP $A enter; Start-Sleep -Milliseconds 1500; Shot $A 'econ_host_shop'
     KeyP $A esc; Start-Sleep -Milliseconds 800
     TgP $A toplay
-    "--- client: starts by itself (shop run, then the host's mission)"
-    WaitLog $B $markB 'kit: shop run in game mode' 30 'shop run'
+    }
+    "--- client: starts by itself (shop run, black, then the host's mission)"
+    WaitLog $B $markB 'kit: pause lifted' 30 'shop run'
+    Start-Sleep -Milliseconds 150; Shot $B 'econ_client_shoprun'
     WaitLog $B $markB 'kit: .* own values restored' 30 'host''s mission loaded, own values back'
+    Shot $B 'econ_client_loaded'
     WaitLog $B $markB 'hook: synch done' 30 'synched'
+    Start-Sleep -Milliseconds 400; Shot $B 'econ_client_fadein'
     Start-Sleep -Seconds 3
     Shot $A 'econ_host_play'; Shot $B 'econ_client_play'
+    if ($args -contains 'savegear') {
+      "--- host: tfcoop_saved 15 (keeps the client's gear for slot 15, as a real save would)"
+      Start-Sleep -Seconds 6   # the client reports its gear every 5 s
+      & powershell -NoProfile -File $M console $A | Out-Null; & powershell -NoProfile -File $M cmd $A "tfcoop_saved 15" | Out-Null; & powershell -NoProfile -File $M console $A | Out-Null
+      Start-Sleep -Seconds 1
+    }
   } elseif ($args -contains 'manual') {
     # hand over to the user: no input from here; wait until both windows are closed (or wait=N seconds)
     $limit = if ($wait -gt 0) { $wait } else { 900 }
@@ -273,6 +316,8 @@ try {
   Remove-Item "$G\res", "$G\local" -Recurse -Force -ErrorAction SilentlyContinue
   Remove-Item "$SG\saves\game0020.sav", "$SG\saves\game0021.sav" -Force -ErrorAction SilentlyContinue   # hidden co-op slots (client's copy, host's relay)
   Remove-Item "$SG\tfcoop_slowsend.txt", "$SG\tfcoop_kit.txt" -Force -ErrorAction SilentlyContinue
+  if (Test-Path $GEAR) { "gear file at the end:"; Get-Content $GEAR | Select-Object -First 4 }
+  if ($hadGear) { Copy-Item $GEARB $GEAR -Force } else { Remove-Item $GEAR -Force -ErrorAction SilentlyContinue }
   if ($hadCfg) { Copy-Item $CFGB $CFG -Force } else { Remove-Item $CFG -Force -ErrorAction SilentlyContinue }
   Remove-Item "$SG\tfcoop_recent.txt" -Force -ErrorAction SilentlyContinue   # test hosts only
   if ((Get-FileHash $QS).Hash -ne $qsHash) { Copy-Item $QSB $QS -Force; "WARNING: quick.sav CHANGED during the run - restored from $QSB" } else { "quick.sav unchanged" }

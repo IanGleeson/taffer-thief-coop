@@ -14,7 +14,7 @@
 //@include tp_config.nut
 
 ::TfcNet <- { lids = {}, hostScripts = ["StdLever", "StdButton", "gong"], player = 0, marked = false, remote = {}, watch = {}, tick = 0, shots = 0,
-              kitRun = false, kitTries = 0, lootSent = -1 };
+              kitRun = false, kitTries = 0, lootSent = -1, kitTakes = 0, kitPrev = "" };
 
 function TfcNetLog(s)
 {
@@ -535,8 +535,8 @@ function TfcMissionText()
 function TfcEconState(plr, tag)
 {
     local s = "econ " + tag + ":";
-    foreach (q in ["DrSMoneyStart", "DrSMoneySpent", "DrSShopItems", "DrSLootTotal", "DrSCmLoot", "DrSCmLootTotal",
-                   "DrSCmMoneySpent", "TOTAL_LOOT", "tfc_qt_both", "tfc_qt_c", "tfc_qt_m", "tfc_qt_h", "tp_qt_c", "tp_coop_gold", "tp_coop_ploot"])
+    foreach (q in ["DrSMoneyStart", "DrSMoneySpent", "TOTAL_LOOT", "tfc_qt_both", "tfc_qt_c", "tp_qt_c", "tp_coop_gold", "tp_coop_ploot",
+                   "tp_coop_pgold", "tp_coop_mgold", "goal_state_2", "goal_state_4"])
         s += " " + q + "=" + (Quest.Exists(q) ? Quest.Get(q) + "" : "-");
     TfcNetLog(s);
     local holders = [[plr, "own player"]], pav = TfcPartnerAvatar();
@@ -589,6 +589,12 @@ function TfcEconTick(plr)
             TfcNetLog("econ: host set tfc_qt_h=5 (campaign)");
         }
     } else if (t == 4) TfcEconState(plr, "qvars");
+    else if (t == 6 && me == 2) {   // the client gets 400 more gold (by script, its own copy only)
+        local o = Object.Create(Object.Named("Purse"));
+        Property.Set(o, "Loot", "Gold", 400); Property.Set(o, "Loot", "Gems", 0); Property.Set(o, "Loot", "Art", 0);
+        Container.Add(o, plr, 0, 1);
+        TfcNetLog("econ: client takes 400 gold more (loot now " + TfcLootValue(o) + " in that item)");
+    }
     else if (t == 12) TfcEconState(plr, "after");
     else if (t == 14 && me == 1) {
         TfcNetLog("econ: host completes the mission");
@@ -608,15 +614,51 @@ function TfcSlog(t) { try { Debug.Command("tfcoop_slog", t); } catch (e) {} }   
 function TfcShopMoney()
 {
     if (Quest.Exists("DrSMoneyStart")) return;   // the shop is set up already (gameplay, a loaded save)
-    if (!Quest.Exists("tp_coop_gold") || TfcQ("tp_coop_money")) return;   // no co-op session / done already
+    if (TfcQ("tp_coop_money")) return;           // done already for this mission start
     Quest.Set("tp_coop_money", 1, eQuestDataType.kQuestDataMission);
-    local mode = TfcQ("tp_coop_gold"), mine = TfcQ("TOTAL_LOOT"), theirs = TfcQ("tp_coop_ploot");
-    if (mode == 0) { print("[COOP] shop money: own loot " + mine); return; }
-    local total = (mode == 1) ? mine + theirs : (mine + theirs) / 2;
-    Quest.Set("TOTAL_LOOT", total, eQuestDataType.kQuestDataCampaign);
-    print(format("[COOP] shop money (%s): own loot %d, partner's %d -> %d", (mode == 1) ? "shared" : "split", mine, theirs, total));
+    // the host's stand-ins for the partner's loot (TfcLootMirror) are in TOTAL_LOOT now: they aren't ours
+    local mirror = TfcQ("tp_coop_mgold") + TfcQ("tp_coop_mgems") + TfcQ("tp_coop_mart");
+    foreach (n in ["tp_coop_mgold", "tp_coop_mgems", "tp_coop_mart"]) if (Quest.Exists(n)) Quest.Set(n, 0, eQuestDataType.kQuestDataCampaign);
+    local mine = TfcQ("TOTAL_LOOT") - mirror;
+    if (mine < 0) mine = 0;
+    local total = mine, how = "own";
+    if (Quest.Exists("tp_coop_gold")) {
+        local mode = TfcQ("tp_coop_gold"), theirs = TfcQ("tp_coop_ploot");
+        if (mode == 1) { total = mine + theirs; how = "shared, partner's " + theirs; }
+        else if (mode == 2) { total = (mine + theirs) / 2; how = "split, partner's " + theirs; }
+    }
+    if (total != TfcQ("TOTAL_LOOT")) Quest.Set("TOTAL_LOOT", total, eQuestDataType.kQuestDataCampaign);
+    print(format("[COOP] shop money (%s): own loot %d%s -> %d", how, mine, mirror ? ", partner's stand-ins " + mirror + " taken off" : "", total));
+    TfcSlog(format("shop money (%s): own loot %d%s -> %d", how, mine, mirror ? ", stand-ins " + mirror + " taken off" : "", total));
+    if ("TFC_TEST" in getroottable()) TfcStoreList();
 }
 
+// test runs: what this copy's shop sells (both copies' lists go to their proxy logs)
+function TfcStoreList()
+{
+    local s = "";
+    for (local i = 1; i < 12000; i++) {
+        if (!Object.Exists(i) || !Property.Possessed(i, "ItemStore")) continue;
+        foreach (l in Link.GetAll("Contains", i)) {
+            local o = sLink(l).dest, c = null;
+            try { c = Property.Get(o, "StackCount"); } catch (e) {}
+            s += " " + Object.GetName(Object.Archetype(o)) + ((c != null) ? "x" + c : "");
+        }
+    }
+    TfcSlog("store:" + s);
+}
+
+// Loot Garrett carries, by kind (gold, gems, goods), as the engine counts it at mission end.
+function TfcLootOf(plr)
+{
+    local v = [0, 0, 0], f = ["Gold", "Gems", "Art"];
+    foreach (l in Link.GetAll("Contains", plr)) {
+        local o = sLink(l).dest;
+        if (!Property.Possessed(o, "Loot")) continue;
+        for (local i = 0; i < 3; i++) { local x = Property.Get(o, "Loot", f[i]); if (x != null) v[i] += x; }
+    }
+    return v;
+}
 function TfcLootValue(o)
 {
     if (!Property.Possessed(o, "Loot")) return 0;
@@ -625,48 +667,129 @@ function TfcLootValue(o)
     return v;
 }
 
-// our Garrett's loot, as the engine counts it at mission end: everything Garrett holds that has Loot
+// our own loot so far (without the host's stand-ins for the partner's), for the proxy
 function TfcLootReport(plr)
 {
     if (::TfcNet.kitRun || !Networking.IsMultiplayer()) return;
-    local v = 0;
-    foreach (l in Link.GetAll("Contains", plr)) try { v += TfcLootValue(sLink(l).dest); } catch (e) {}
-    if (v == ::TfcNet.lootSent) return;
-    ::TfcNet.lootSent = v;
-    try { Debug.Command("tfcoop_loot", v + ""); } catch (e) {}
+    local v = TfcLootOf(plr);
+    if (Networking.MyPlayerNum() == 1) {
+        local m = [TfcQ("tp_coop_mgold"), TfcQ("tp_coop_mgems"), TfcQ("tp_coop_mart")];
+        for (local i = 0; i < 3; i++) { v[i] -= m[i]; if (v[i] < 0) v[i] = 0; }
+    }
+    local key = (v[0] + v[1] + v[2]) + " " + v[0] + " " + v[1] + " " + v[2];
+    if (key == ::TfcNet.lootSent) return;
+    ::TfcNet.lootSent = key;
+    try { Debug.Command("tfcoop_loot", key); } catch (e) {}
 }
 
-// Shop run (client): the mission started only so the client could shop. List the gear for the proxy, which
-// then loads the host's mission.
-function TfcKitTake(plr)
+// Host: the mission's loot goals ("steal 700 worth") are counted by the mission's own script from the loot
+// Garrett carries (Thief merges all loot into one item; its Container message carries the total). The
+// client's pickups land in the client's avatar here, so they wouldn't count. A local stand-in (a purse with
+// the same value, never sent to the client) goes into Garrett for whatever the client has added since.
+// TfcShopMoney takes the stand-ins off again before the next shop.
+function TfcLootMirror(plr)
 {
-    local counts = {}, s = "";
+    if (Networking.MyPlayerNum() != 1 || Networking.NumPlayers() < 2) return;
+    local want = [TfcQ("tp_coop_pgold"), TfcQ("tp_coop_pgems"), TfcQ("tp_coop_part")];
+    local have = [TfcQ("tp_coop_mgold"), TfcQ("tp_coop_mgems"), TfcQ("tp_coop_mart")];
+    local d = [0, 0, 0], any = false;
+    for (local i = 0; i < 3; i++) { d[i] = want[i] - have[i]; if (d[i] > 0) any = true; else d[i] = 0; }
+    if (!any) return;
+    local arch = Object.Named("Purse");
+    if (!arch) { TfcNetLog("loot goals: no Purse archetype"); return; }
+    local o = Object.Create(arch);
+    if (!o) return;
+    Property.Set(o, "Loot", "Gold", d[0]); Property.Set(o, "Loot", "Gems", d[1]); Property.Set(o, "Loot", "Art", d[2]);
+    local n = ["tp_coop_mgold", "tp_coop_mgems", "tp_coop_mart"];   // first: the pickup event reports our loot
+    for (local i = 0; i < 3; i++) Quest.Set(n[i], have[i] + d[i], eQuestDataType.kQuestDataCampaign);
+    Container.Add(o, plr, 0, 1);   // combine with Garrett's loot
+    local t = TfcLootOf(plr);
+    TfcNetLog(format("loot goals: the partner's loot %d/%d/%d counted here too (Garrett now carries %d/%d/%d)",
+                     want[0], want[1], want[2], t[0], t[1], t[2]));
+}
+
+// Shop goods Garrett carries: archetype:count,... (sorted). Things with a sale price only, so keys, loot and
+// plot items stay as the mission has them.
+function TfcGearList(plr)
+{
+    local counts = {};
     foreach (l in Link.GetAll("Contains", plr)) {
         local o = sLink(l).dest, a = Object.Archetype(o), n = 1;
+        if (!Property.Possessed(o, "SalePrice") && !Property.Possessed(a, "SalePrice")) continue;
         try { local c = Property.Get(o, "StackCount"); if (c != null && c > 0) n = c; } catch (e) {}
         counts[a] <- ((a in counts) ? counts[a] : 0) + n;
     }
-    foreach (a, n in counts) s += a + ":" + n + ",";
-    TfcSlog("kit: own gear " + s);
-    Debug.Command("tfcoop_kit", s);
+    local keys = [];
+    foreach (a, n in counts) keys.append(a);
+    keys.sort();
+    local s = "";
+    foreach (a in keys) s += a + ":" + counts[a] + ",";
+    return s;
 }
 
-// After the host's mission loaded (client): swap the host's copied gear for our own. Items both have
-// (keys and plot items from the start point, the sword) are left alone; only the counts are made equal.
+// Client: our shop goods and loot every few seconds, for the host's saves (the proxy adds our own values)
+function TfcGearReport(plr)
+{
+    if (Networking.MyPlayerNum() == 1 || Networking.NumPlayers() < 2 || ::TfcNet.kitRun) return;
+    local v = TfcLootOf(plr);
+    try { Debug.Command("tfcoop_gear", TfcGearList(plr) + ";" + v[0] + "," + v[1] + "," + v[2]); } catch (e) {}
+}
+
+// Shop run (client): the mission started only so the client could shop. As soon as the gear Garrett got
+// from the start point has stopped changing (two reads 0.1 s apart), the list goes to the proxy, which then
+// loads the host's mission.
+function TfcKitTake(plr)
+{
+    local s = TfcGearList(plr);
+    ::TfcNet.kitTakes++;
+    if (::TfcNet.kitTakes < 15 && (s != ::TfcNet.kitPrev || (s == "" && ::TfcNet.kitTakes < 4))) { ::TfcNet.kitPrev = s; return false; }   // empty: 3 equal reads
+    TfcSlog("kit: own gear " + s + " (read " + ::TfcNet.kitTakes + ")");
+    Debug.Command("tfcoop_kit", s);
+    return true;
+}
+
+// After the host's mission loaded (client): swap the host's copied shop goods for our own; after a save
+// load also our own loot instead of the host's. Saved Games\tfcoop_kit.txt: gear=<archetype:count,...>
+// and (save loads) loot=<gold>,<gems>,<goods>.
 function TfcKitPut(plr)
 {
     local text = null;
     try { text = ::TPConfig.ReadText("user:tfcoop_kit.txt"); } catch (e) { TfcNetLog("kit: no gear list (" + e + ")"); return; }
+    local gearText = null, lootText = null;
+    foreach (line in split(text, "\r\n")) {
+        if (line.find("gear=") == 0) gearText = line.slice(5);
+        else if (line.find("loot=") == 0) lootText = line.slice(5);
+    }
+    if (gearText == null) gearText = strip(text);   // a v11 file
+    local msg = "";
+    if (lootText != null) {   // a save: the loot Garrett carries in it is the host's
+        local ours = [0, 0, 0], parts = split(lootText, ",");
+        for (local i = 0; i < 3 && i < parts.len(); i++) try { ours[i] = parts[i].tointeger(); } catch (e) {}
+        local had = TfcLootOf(plr);
+        foreach (l in Link.GetAll("Contains", plr)) {
+            local o = sLink(l).dest;
+            if (Property.Possessed(o, "Loot")) { Container.Remove(o, plr); Object.Destroy(o); }
+        }
+        if (ours[0] + ours[1] + ours[2] > 0) {
+            local o = Object.Create(Object.Named("Purse"));
+            if (o) {
+                Property.Set(o, "Loot", "Gold", ours[0]); Property.Set(o, "Loot", "Gems", ours[1]); Property.Set(o, "Loot", "Art", ours[2]);
+                Container.Add(o, plr, 0, 1);
+            }
+        }
+        msg += format(" loot %d/%d/%d -> %d/%d/%d;", had[0], had[1], had[2], ours[0], ours[1], ours[2]);
+    }
     local want = {};
-    foreach (part in split(strip(text), ",")) {
+    foreach (part in split(strip(gearText), ",")) {
         local c = part.find(":");
         if (c == null) continue;
         try { want[part.slice(0, c).tointeger()] <- part.slice(c + 1).tointeger(); } catch (e) {}
     }
-    if (!want.len()) { TfcNetLog("kit: the gear list is empty - keeping the host's gear"); return; }
+    if (!want.len()) { TfcNetLog("kit:" + msg + " no gear list - the host's gear stays"); return; }
     local have = {};
     foreach (l in Link.GetAll("Contains", plr)) {
         local o = sLink(l).dest, a = Object.Archetype(o);
+        if (!(a in want) && !Property.Possessed(o, "SalePrice") && !Property.Possessed(a, "SalePrice")) continue;   // not shop goods
         if (!(a in have)) have[a] <- [];
         have[a].append(o);
     }
@@ -692,7 +815,7 @@ function TfcKitPut(plr)
             Container.Add(o, plr);
         }
     }
-    TfcNetLog("kit: own gear back in place:" + ((changed == "") ? " (same as the host's)" : changed));
+    TfcNetLog("kit:" + msg + " own gear back in place:" + ((changed == "") ? " (same as the host's)" : changed));
 }
 
 class ZZCoopNet extends SqRootScript
@@ -721,8 +844,8 @@ class ZZCoopNet extends SqRootScript
         if (n == "TfcNetStart") {
             if (TfcQ("tp_coop_kit") == 1) {   // the client's shop run: nothing else to do in this mission
                 ::TfcNet.kitRun = true;
-                TfcSlog("kit: shop run - listing the gear in 0.5 s");
-                SetOneShotTimer("TfcKitTake", 0.5);
+                TfcSlog("kit: shop run - listing the gear once it settles");
+                SetOneShotTimer("TfcKitTake", 0.1);
                 return;
             }
             SetOneShotTimer("TfcKitPut", 0.05);   // after a shop run (client): our own gear
@@ -738,7 +861,9 @@ class ZZCoopNet extends SqRootScript
             SetOneShotTimer("TfcNetWatch", 1.0);
             SetOneShotTimer("TfcLidPoll", 0.25);
         } else if (n == "TfcKitTake") {
-            try { TfcKitTake(self); } catch (e) { print("[COOP] kit: listing failed " + e); Debug.Command("tfcoop_kit", ""); }
+            local done = true;
+            try { done = TfcKitTake(self); } catch (e) { TfcSlog("kit: listing failed " + e); Debug.Command("tfcoop_kit", ""); }
+            if (!done) SetOneShotTimer("TfcKitTake", 0.1);
         } else if (n == "TfcKitPut") {
             // the proxy puts our own values back the moment gameplay starts, then sets tp_coop_kit 2 (up to ~1.3 s)
             if (TfcQ("tp_coop_kit") != 2) {
@@ -754,6 +879,8 @@ class ZZCoopNet extends SqRootScript
             ::TfcNet.tick++;
             try { TfcLinkPoll(self); } catch (e) { TfcNetLog("link poll error " + e); }
             try { TfcLootReport(self); } catch (e) { TfcNetLog("loot report error " + e); }
+            try { TfcLootMirror(self); } catch (e) { TfcNetLog("loot goals error " + e); }
+            if (::TfcNet.tick % 5 == 2) try { TfcGearReport(self); } catch (e) { TfcNetLog("gear report error " + e); }
             local who = (Networking.MyPlayerNum() == 1) ? "host" : "client";
             foreach (o, last in ::TfcNet.watch) {
                 local st = TfcItemState(o);

@@ -120,3 +120,13 @@ User: "can we give the other player his own gold/shop/briefing page/bought equip
 - Built: quest-value filter (per-player names stay local), gold setting, loot exchange, the client's shop run and gear swap, `tfcoop_loadslot`, `tfcoop_slog` (script lines in the proxy log), local mount only when the folder exists. Runs e2-e6, k4.
 - Fixed on the way: `g_hostEnd` was never reset after the first mission end (the client's "complete" hold and partner-left notes from the second mission on).
 - Open: a session started from a save or New Game: the client's first mission is still a copy of the host's Garrett. Loot objectives ("steal 1000") are judged on the host's copy, which doesn't count the client's loot; not checked yet. The black market offers differ per copy (its seed is per-player now).
+
+### Shop polish, loot goals, gear with saves, shared stock (v12, 9 December 2026)
+
+User: hide the shop-run flash; "check and fix" the open items; "an option to share [the shop's] inventory".
+
+- The flash: the shop run is black from its first frame and shorter; the host's mission fades in.
+- First mission of a session: New Game gives the client its own briefing and shop; loading a save gives the client back the gear, loot and own values it had when the host made that save (kept per slot, matched by player name).
+- Loot objectives: counted on the host from both players' loot (local stand-in purses for the client's, taken off before the next shop).
+- Shop stock: the two shops were the same stock (logged per copy); only the screen order looked different. New host setting: shared stock, live both ways.
+- Not handled: an item sold out on one copy can't come back when the partner sells theirs back; a sold-back single (non-stack) item doesn't return.

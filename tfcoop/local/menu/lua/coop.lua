@@ -220,6 +220,7 @@ local CHOICES = {
     respawnAt = { { "partner", "near the other player" }, { "start", "where the mission started" }, { "deathSpot", "where they fell" } },
     watchView = { { "thirdPerson", "from behind them" }, { "firstPerson", "through their eyes" } },
     gold = { { "own", "what they stole themselves" }, { "shared", "everything both players stole" }, { "split", "half of what both players stole" } },
+    shop = { { "separate", "each player has their own" }, { "shared", "shared: what one buys is gone for the other" } },
 }
 
 local function choice_label(key, value)
@@ -502,8 +503,12 @@ local function settings_summary(onDeath, delay, at)
 end
 
 -- "Each player shops with ..." (the host's rule)
-local function gold_summary(gold)
-    return "Each player shops with " .. choice_label("gold", gold or "own") .. " in the last mission, plus any gold they saved."
+local function gold_summary(gold, shop)
+    local t = "Each player shops with " .. choice_label("gold", gold or "own") .. " in the last mission, plus any gold they saved."
+    if shop == "shared" then
+        t = t .. " The shop's stock is shared: what one player buys is gone for the other."
+    end
+    return t
 end
 
 -- What is being played: picture of the save, its name, the transfer.
@@ -639,7 +644,7 @@ function coop.refresh()
             extra = '<coop_heading>Mods of the player who tried to join</coop_heading>' .. mod_table_html(st)
         end
         extra = extra .. '<coop_help>' .. esc(settings_summary(st.onDeath, st.respawnDelay, st.respawnAt)) .. ' '
-            .. esc(gold_summary(st.gold)) .. ' Change it in Settings.</coop_help>'
+            .. esc(gold_summary(st.gold, st.shop)) .. ' Change it in Settings.</coop_help>'
         set_html(doc, "coop_lists", "")
         set_html(doc, "coop_extra", extra)
         if st.peer and st.players >= 2 and st.phase == "ready" then
@@ -731,9 +736,9 @@ function coop.refresh()
                 .. tostring(st.port) .. " (TCP and UDP) forwarded to their PC in the router, or both of you on a virtual "
                 .. "network such as Tailscale or ZeroTier. The README has the details.</coop_help>"
         elseif connected and st.hostsettings ~= nil and st.hostsettings ~= "" then
-            local d, delay, at, gold = string.match(st.hostsettings, "^([^|]*)|([^|]*)|([^|]*)|?([^|]*)$")
+            local d, delay, at, gold, shop = string.match(st.hostsettings, "^([^|]*)|([^|]*)|([^|]*)|?([^|]*)|?([^|]*)$")
             if d ~= nil then
-                local g = (gold ~= nil and gold ~= "") and (' ' .. esc(gold_summary(gold))) or ''
+                local g = (gold ~= nil and gold ~= "") and (' ' .. esc(gold_summary(gold, shop))) or ''
                 extra = '<coop_help>' .. esc(settings_summary(d, delay, at)) .. g .. ' The host decides this.</coop_help>'
             end
         end
@@ -768,11 +773,12 @@ function coop.refresh_settings(doc, st)
             row("respawnAt", "They come back", st.respawnAt)
         end
         row("gold", "Each player's shop money", st.gold)
+        row("shop", "The shop's stock", st.shop)
     end
     row("watchView", "While dead, watch the other player", st.watchView)
     local help = "Click a line to change it. Changes count from the next mission start."
     if st.role == 2 then
-        help = "The host decides what happens when a player dies and how the shop money is shared. How you watch the other player is up to you. Changes count from the next mission start."
+        help = "The host decides what happens when a player dies, how the shop money is shared and whether the shop's stock is shared. How you watch the other player is up to you. Changes count from the next mission start."
     end
     set_html(doc, "coop_info", "")
     set_html(doc, "coop_lists", rows)

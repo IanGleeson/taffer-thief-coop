@@ -234,6 +234,9 @@ static void KitRestore(void);
 static void EconSync(void);
 static volatile int g_hostEnd;
 static void KitFilePath(char *out, size_t n);
+static void FadeIn(void);
+#define RVA_PLAYER_MODE_PTR  0xF71EB80u  // player mode struct*, +0x24 = mode, +0x40 fade start, +0x44 fade rate
+#define RVA_SIM_TIME_MS      0x19DAF50u  // sim time in ms (the fade code reads it)
 
 void TfcHook(void *netFromRdi)
 {
@@ -263,6 +266,10 @@ void TfcHook(void *netFromRdi)
                     ((void (*)(void))(img + RVA_FN_PAUSECHECK))();
                     Log("kit: pause lifted for the shop run (players %d)", players);
                 }
+                // v12: nobody should see this mission start: fully faded out from its first frame (the renderer
+                // fades by (simTime - [pm+40h]) * [pm+44h]); the host's mission fades in after the load
+                unsigned char *pm = *(unsigned char * volatile *)(img + RVA_PLAYER_MODE_PTR);
+                if (pm) { *(volatile int *)(pm + 0x40) = *(volatile int *)(img + RVA_SIM_TIME_MS) - 1000; *(volatile float *)(pm + 0x44) = 0.01f; }
             }
             else if (now - g_kitSince > 4000) { Log("kit: no gear list from the script after 4 s - loading without it"); CmdKit(""); }
         } else if (g_kit == 1 && !g_kitSince && now - g_kitArmedAt > 60000) {
@@ -619,26 +626,33 @@ static int SesGoldMode(void);
 static int SesPartnerLoot(void);
 static void KitFilePath(char *out, size_t n);
 
+typedef struct { char name[48]; int value, type; } KitQ;
+static int QuestSnapshot(void **q, KitQ *out, int max);
 static void KitSnapshot(void **q)   // the client's own per-player values, before the host's mission loads
 {
-    g_kitQn = 0;
+    g_kitQn = QuestSnapshot(q, (KitQ *)g_kitQ, KIT_MAXQ);
+}
+static int QuestSnapshot(void **q, KitQ *out, int max)
+{
+    int count = 0;
     typedef void **(*IterFn)(void *, int);
     for (int type = 1; type >= 0; type--) {
         void **it = (*(IterFn **)q)[0x40 / 8](q, type);
         if (!it) continue;
-        while ((*(int (***)(void *))it)[0x18 / 8](it) == 0 && g_kitQn < KIT_MAXQ) {
+        while ((*(int (***)(void *))it)[0x18 / 8](it) == 0 && count < max) {
             const char *n = (*(const char *(***)(void *))it)[0x28 / 8](it);
             int v = (*(int (***)(void *))it)[0x30 / 8](it);
             int want = n && strncmp(n, "tp_coop_", 8) != 0 &&
                 (type == 1 ? (strncmp(n, "tp_", 3) == 0 || strncmp(n, "DrS", 3) == 0)
                            : (strcmp(n, "DrSMoneyStart") == 0 || strcmp(n, "DrSMoneySpent") == 0 || strcmp(n, "DrSShopItems") == 0));
             if (want) {
-                strncpy_s(g_kitQ[g_kitQn].name, sizeof g_kitQ[0].name, n, _TRUNCATE);
-                g_kitQ[g_kitQn].value = v; g_kitQ[g_kitQn].type = type; g_kitQn++;
+                strncpy_s(out[count].name, sizeof out[0].name, n, _TRUNCATE);
+                out[count].value = v; out[count].type = type; count++;
             }
             (*(void (***)(void *))it)[0x20 / 8](it);
         }
     }
+    return count;
 }
 
 // tfcoop_kit <archetype:count,...> (mission script, shop run): the client's own gear
@@ -648,7 +662,7 @@ static void __cdecl CmdKit(const char *arg)
     char path[MAX_PATH]; KitFilePath(path, sizeof path);
     const char *inv = arg ? arg : "";
     FILE *f = NULL;
-    if (fopen_s(&f, path, "wb") == 0 && f) { fputs(inv, f); fputc('\n', f); fclose(f); }
+    if (fopen_s(&f, path, "wb") == 0 && f) { fprintf(f, "gear=%s\n", inv); fclose(f); }
     void **q = NULL;
     __try { q = QuestIface(); if (q) KitSnapshot(q); } __except (EXCEPTION_EXECUTE_HANDLER) { Log("kit: reading quest values faulted"); }
     QuestRelease(q);
@@ -672,11 +686,13 @@ static void KitRestore(void)   // game thread: the host's mission has loaded on 
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) { Log("kit: restoring quest values faulted"); }
     QuestRelease(q);
+    __try { FadeIn(); } __except (EXCEPTION_EXECUTE_HANDLER) { }   // v12: after the black shop run
     Log("kit: %d own values restored; the script puts the own gear back", g_kitQn);
 }
 
 // game thread, a few times a second: keep the values the mission script reads up to date
 static ULONGLONG g_econLast;
+static void SesPartnerLive(int *v3);
 static void EconSync(void)
 {
     ULONGLONG now = GetTickCount64();
@@ -691,6 +707,10 @@ static void EconSync(void)
             if (inSession || QuestExists(q, "tp_coop_gold")) {
                 if (!QuestExists(q, "tp_coop_gold") || QuestGet(q, "tp_coop_gold") != gold) QuestPut(q, "tp_coop_gold", gold, 1);
                 if (!QuestExists(q, "tp_coop_ploot") || QuestGet(q, "tp_coop_ploot") != ploot) QuestPut(q, "tp_coop_ploot", ploot, 1);
+                // v12: the partner's loot so far this mission, by kind (the host's script mirrors it for loot goals)
+                int live[3] = { 0, 0, 0 }; static const char *lv[3] = { "tp_coop_pgold", "tp_coop_pgems", "tp_coop_part" };
+                if (inSession) SesPartnerLive(live);
+                for (int i = 0; i < 3; i++) if (!QuestExists(q, lv[i]) || QuestGet(q, lv[i]) != live[i]) QuestPut(q, lv[i], live[i], 1);
             }
             int kitWant = (g_kit == 1) ? 1 : (g_kit == 4) ? 2 : 0;
             if (kitWant == 1 || (QuestExists(q, "tp_coop_kit") && QuestGet(q, "tp_coop_kit") == 1 && kitWant == 0))
@@ -700,8 +720,112 @@ static void EconSync(void)
     QuestRelease(q);
 }
 
-// tfcoop_loot <n> (mission script): our Garrett's loot so far this mission
-static void __cdecl CmdLoot(const char *arg) { if (arg) g_myLoot = atoi(arg); }
+// tfcoop_loot <total> <gold> <gems> <goods> (mission script): our Garrett's loot so far this mission
+static volatile int g_myLootT[3];
+static void SesLootLive(int gold, int gems, int art);
+static void __cdecl CmdLoot(const char *arg)
+{
+    if (!arg) return;
+    int t = 0, v[3] = { 0, 0, 0 };
+    int n = sscanf_s(arg, "%d %d %d %d", &t, &v[0], &v[1], &v[2]);
+    g_myLoot = t;
+    if (n == 4 && (v[0] != g_myLootT[0] || v[1] != g_myLootT[1] || v[2] != g_myLootT[2])) {
+        g_myLootT[0] = v[0]; g_myLootT[1] = v[1]; g_myLootT[2] = v[2];
+        SesLootLive(v[0], v[1], v[2]);
+    }
+}
+
+// --- v12: the client's gear goes with the host's saves ---------------------------------------------------
+// The client's script reports its shop goods and loot every few seconds (tfcoop_gear "<archetype:count,...>;
+// <gold>,<gems>,<goods>"); we add its own per-player quest values and send it all to the host, which writes
+// it next to every save it makes (tfcoop_gear_<slot>.txt) and sends it back when that save is loaded.
+static KitQ g_gearQ[KIT_MAXQ];
+static char g_gearText[20000], g_gearSent[20000];
+static void SesGearSend(const char *text);
+static void __cdecl CmdGear(const char *arg)
+{
+    if (!arg || SesRole() != 2 || !SesPeer()) return;
+    char gear[4096] = "", loot[64] = "0,0,0";
+    const char *semi = strchr(arg, ';');
+    size_t gl = semi ? (size_t)(semi - arg) : strlen(arg);
+    if (gl >= sizeof gear) gl = sizeof gear - 1;
+    memcpy(gear, arg, gl); gear[gl] = 0;
+    if (semi) strncpy_s(loot, sizeof loot, semi + 1, _TRUNCATE);
+    int nq = 0; void **q = NULL;
+    __try { q = QuestIface(); if (q) nq = QuestSnapshot(q, g_gearQ, KIT_MAXQ); } __except (EXCEPTION_EXECUTE_HANDLER) { nq = 0; }
+    QuestRelease(q);
+    size_t at = (size_t)_snprintf_s(g_gearText, sizeof g_gearText, _TRUNCATE, "gear=%s\nloot=%s\n", gear, loot);
+    for (int i = 0; i < nq && at < sizeof g_gearText - 80; i++)
+        at += (size_t)_snprintf_s(g_gearText + at, sizeof g_gearText - at, _TRUNCATE, "q %d %d %s\n", g_gearQ[i].type, g_gearQ[i].value, g_gearQ[i].name);
+    if (strcmp(g_gearText, g_gearSent) == 0) return;
+    strcpy_s(g_gearSent, sizeof g_gearSent, g_gearText);
+    SesGearSend(g_gearText);
+}
+
+// --- v12: shared shop stock -----------------------------------------------------------------------------------
+// The shop screen (kexThiefRmlModuleLoadout) keeps three containers: storefront [0xF720104], cart [0xF720108]
+// and the player [0xF720100]; StackCount through the property at [0xF720128] (vt+0xB8 Get(obj, &n, 0),
+// vt+0x90 Set(obj, n)). After a move the Lua call (0x2B1F30) rebuilds the screen's lists: 0x2ADC40(), then
+// 0x2B07A0(?, 0 starting / 1 cart / 2 storefront, container) three times, and sets [0xF720138] = 1.
+// tfcoop_shopsub <objid> <n> (menu): the partner bought n of this storefront item - take them off our shop.
+#define RVA_LOADOUT_START  0xF720100u
+#define RVA_LOADOUT_FRONT  0xF720104u
+#define RVA_LOADOUT_CART   0xF720108u
+#define RVA_LOADOUT_COUNT  0xF720128u
+#define RVA_LOADOUT_DIRTY  0xF720138u
+#define RVA_FN_LOADOUT_CLEAR 0x2ADC40u
+#define RVA_FN_LOADOUT_LIST  0x2B07A0u
+#define RVA_IID_OBJSYS     0xC8F168u   // object system: vt+0x30 Destroy(obj)
+#define RVA_IID_CONTAINSYS 0xC8ECC8u   // contain system: vt+0xC0 iterate(container) -> int[] { done, ?, ?, obj }, +0xE0 next, +0xE8 end
+static void **ServiceIface(unsigned rvaIid)
+{
+    void **mgr = *(void ** volatile *)(g_img + RVA_SERVICE_MGR), **i = NULL;
+    if (!mgr) return NULL;
+    typedef int (*QIFn)(void *, const void *, void ***);
+    if ((*(QIFn **)mgr)[0](mgr, g_img + rvaIid, &i) != 0) return NULL;
+    return i;
+}
+static int ShopSub(int obj, int n)   // game thread (the menu's command)
+{
+    unsigned char *img = g_img;
+    int front = *(volatile int *)(img + RVA_LOADOUT_FRONT);
+    if (!front || obj == 0 || n == 0) return 0;   // n < 0: the partner sold that many back
+    int onFront = 0, left = -1;
+    void **cs = NULL, **os = NULL;
+    __try {
+        cs = ServiceIface(RVA_IID_CONTAINSYS);
+        if (!cs) return 0;
+        int *it = (*(int *(***)(void *, int))cs)[0xC0 / 8](cs, front);
+        while (it && it[0] == 0) {
+            if (it[3] == obj) onFront = 1;
+            (*(void (***)(void *, int *))cs)[0xE0 / 8](cs, it);
+        }
+        if (it) (*(void (***)(void *, int *))cs)[0xE8 / 8](cs, it);
+        if (onFront) {
+            void **cnt = *(void ** volatile *)(img + RVA_LOADOUT_COUNT);
+            int have = 0;
+            int found = cnt ? (*(int (***)(void *, int, int *, int))cnt)[0xB8 / 8](cnt, obj, &have, 0) : 0;
+            if (n < 0) {   // back on the shelf: only a stack can grow again (a sold-out item is gone here)
+                if (found && have > 0) { (*(int (***)(void *, int, int))cnt)[0x90 / 8](cnt, obj, have - n); left = have - n; }
+            } else if (found && have > n) { (*(int (***)(void *, int, int))cnt)[0x90 / 8](cnt, obj, have - n); left = have - n; }
+            else {
+                os = ServiceIface(RVA_IID_OBJSYS);
+                if (os) (*(int (***)(void *, int))os)[0x30 / 8](os, obj);
+                left = 0;
+            }
+            ((void (*)(void))(img + RVA_FN_LOADOUT_CLEAR))();
+            typedef void (*ListFn)(void *, int, int);
+            ((ListFn)(img + RVA_FN_LOADOUT_LIST))(NULL, 0, *(volatile int *)(img + RVA_LOADOUT_START));
+            ((ListFn)(img + RVA_FN_LOADOUT_LIST))(NULL, 1, *(volatile int *)(img + RVA_LOADOUT_CART));
+            ((ListFn)(img + RVA_FN_LOADOUT_LIST))(NULL, 2, front);
+            *(volatile int *)(img + RVA_LOADOUT_DIRTY) = 1;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) { Log("shop: taking item %d off the shop faulted", obj); left = -2; }
+    QuestRelease(cs); QuestRelease(os);
+    Log("shop: the partner %s %d of storefront item %d: %s (count here now %d)", n > 0 ? "bought" : "sold back", n > 0 ? n : -n, obj,
+        !onFront ? "not on our storefront" : left >= 0 ? "done" : "failed", left);
+    return onFront;
+}
 // tfcoop_slog <text> (mission script): a line in this copy's proxy log (a second copy's darkscript.log is lost)
 static void __cdecl CmdScriptLog(const char *arg) { Log("script: %s", arg ? arg : ""); }
 
@@ -791,7 +915,7 @@ typedef struct { const char *name; int type; int pad; void *fn; const char *help
 
 #include "tfc_session.c"   // v9/v10: session control channel + the menu's commands
 
-static DarkCmd g_cmds[13] = {
+static DarkCmd g_cmds[14] = {
     { "tfcoop_hold_death", 5, 0, (void *)CmdHoldDeath, "Co-op: 1 keeps the mission going while the local player is dead", 0xFFFFFFFFull },
     { "tfcoop_revive",     0, 0, (void *)CmdRevive,    "Co-op: bring the dead local player back to standing", 0xFFFFFFFFull },
     { "tfcoop_unfade",     0, 0, (void *)CmdUnfade,    "Co-op: lift the death fade-out (dead player watching the other)", 0xFFFFFFFFull },
@@ -805,6 +929,7 @@ static DarkCmd g_cmds[13] = {
     { "tfcoop_kit",        5, 0, (void *)CmdKit,       "Co-op (mission script, shop run): the client's own gear, archetype:count,...", 0xFFFFFFFFull },
     { "tfcoop_loot",       5, 0, (void *)CmdLoot,      "Co-op (mission script): the loot this player carries", 0xFFFFFFFFull },
     { "tfcoop_slog",       5, 0, (void *)CmdScriptLog, "Co-op (mission script): a line in the proxy log", 0xFFFFFFFFull },
+    { "tfcoop_gear",       5, 0, (void *)CmdGear,      "Co-op (mission script, client): shop goods and loot, kept with the host's saves", 0xFFFFFFFFull },
 };
 
 // The Kex console (kex.execute from the menu's Lua, the ~ console) has its own command list and doesn't
@@ -845,6 +970,13 @@ static void KexCopy(void)  { CmdCopy(); }
 static void KexScan(void)  { char a[8]; KexArgs(a, sizeof a); CmdScan(a); }
 static void KexLoadSlot(void) { char a[8]; KexArgs(a, sizeof a); CmdLoadSlot(a); }
 // tfcoop_kitarm (menu, client's Play on its own shop screen): this mission start is a shop run
+// tfcoop_saved <slot> (menu, host): a save was made - keep the partner's gear with it
+static void KexSaved(void) { char a[8]; KexArgs(a, sizeof a); if (SesRole() == 1 && SesPeer()) GearSaveFor(atoi(a)); }
+// tfcoop_shopbuy <+1|-1> <name>|<price> (menu): we bought / sold back a shop item; the partner's shop follows
+static void SesShopSend(const char *text);
+static void KexShopBuy(void) { char a[200]; KexArgs(a, sizeof a); if (a[0]) SesShopSend(a); }
+// tfcoop_shopsub <objid> <n> (menu): the partner bought n of what is our storefront item objid
+static void KexShopSub(void) { char a[40]; int obj = 0, n = 0; KexArgs(a, sizeof a); if (sscanf_s(a, "%d %d", &obj, &n) == 2) ShopSub(obj, n); }
 static void KexKitArm(void)
 {
     g_kit = 1; g_kitSince = 0; g_kitArmedAt = GetTickCount64(); SesKitArmed();
@@ -854,7 +986,7 @@ static void KexKitArm(void)
     QuestRelease(q);
     Log("kit: shop run armed (the client pressed Play)");
 }
-#define KEX_CMDS 14
+#define KEX_CMDS 17
 static KexCmd g_kexCmds[KEX_CMDS] = {
     { "tfcoop_ui", NULL, KexUi, NULL }, { "tfcoop_host", NULL, KexHost, NULL }, { "tfcoop_join", NULL, KexJoin, NULL },
     { "tfcoop_start", NULL, KexStart, NULL }, { "tfcoop_leave", NULL, KexLeave, NULL }, { "tfcoop_note", NULL, KexNote, NULL },
@@ -862,6 +994,7 @@ static KexCmd g_kexCmds[KEX_CMDS] = {
     { "tfcoop_set", NULL, KexSet, NULL }, { "tfcoop_copy", NULL, KexCopy, NULL }, { "tfcoop_scan", NULL, KexScan, NULL },
     { "tfcoop_loadslot", NULL, KexLoadSlot, NULL },
     { "tfcoop_kitarm", NULL, KexKitArm, NULL },
+    { "tfcoop_saved", NULL, KexSaved, NULL }, { "tfcoop_shopbuy", NULL, KexShopBuy, NULL }, { "tfcoop_shopsub", NULL, KexShopSub, NULL },
 };
 static void RegisterKexCommands(void)   // game thread only, once
 {
@@ -884,10 +1017,12 @@ static void RegisterKexCommands(void)   // game thread only, once
 // (modscript.lua); the quick save/load keys run Dark's quick_save / quick_load commands, wrapped here.
 static void *g_origQuickSave, *g_origQuickLoad;
 static int CoopInSession(void) { return SesPeer() && SesRole() != 0; }
+static void GearSaveFor(int slot);
 static void __cdecl WrapQuickSave(void *arg)
 {
     if (CoopInSession() && SesRole() == 2) { Log("quick save refused (co-op client)"); LinkWrite("nosave"); return; }
     ((void (*)(void *))g_origQuickSave)(arg);
+    if (CoopInSession() && SesRole() == 1) GearSaveFor(15);   // v12: the partner's gear for this save
 }
 static void __cdecl WrapQuickLoad(void *arg)
 {
@@ -1506,7 +1641,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
             InitializeCriticalSection(&g_sesCs);
             OpenLog();
             unsigned char *img = (unsigned char *)GetModuleHandleW(NULL);
-            Log("tfcoop proxy v11 loaded (%s), image base %p", viaMod ? "tfcoop mod enabled" : "-multiplayer", img);
+            Log("tfcoop proxy v12 loaded (%s), image base %p", viaMod ? "tfcoop mod enabled" : "-multiplayer", img);
             int ok = 1;
             // the engine stops at start-up with an error dialog when it mounts a <game>\local that isn't there
             // (seen 2026-12-09 in a one-copy test without the menu files): only mount it when it exists

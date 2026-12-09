@@ -102,6 +102,149 @@ function tfcoop.wait_tick(ele)
     end
 end
 
+-- v12: shared shop stock ---------------------------------------------------------------------------------
+function tfcoop.plain(rml)
+    local t = string.gsub(tostring(rml or ""), '"[^"]*"', "")   -- attribute values can hold ">" (data-if="it.price > 0")
+    t = string.gsub(t, "<[^>]*>", "")
+    t = string.gsub(t, '[";]', "")
+    t = string.gsub(t, "^%s+", "")
+    t = string.gsub(t, "%s+$", "")
+    return t
+end
+
+-- the host's setting: shared stock?
+function tfcoop.shop_shared()
+    local on, st = tfcoop.in_session()
+    if not on then
+        return false
+    end
+    if st.role == 1 then
+        return st.shop == "shared"
+    end
+    local fields = {}
+    for f in string.gmatch((st.hostsettings or "") .. "|", "([^|]*)|") do
+        fields[#fields + 1] = f
+    end
+    return fields[5] == "shared"
+end
+
+-- the shop page, if it is on top
+function tfcoop.shop_doc()
+    local d = kex.get_document_from_top(0)
+    local doc = d and d.document
+    if doc ~= nil and doc:GetElementById("LEFT") ~= nil then
+        return doc
+    end
+    return nil
+end
+
+function tfcoop.shop_row(doc, objid, side)
+    local sel = side and ("#" .. side .. " shop_item") or "shop_item"
+    for _, it in ipairs(doc:QuerySelectorAll(sel)) do
+        if tostring(it:GetAttribute("objid")) == tostring(objid) then
+            return it
+        end
+    end
+    return nil
+end
+
+function tfcoop.row_key(row)
+    local n = row:QuerySelector("shop_name span") or row:QuerySelector("shop_name")
+    local p = row:QuerySelector("shop_price span") or row:QuerySelector("shop_price")
+    return tfcoop.plain(n and n.inner_rml) .. "|" .. tfcoop.plain(p and p.inner_rml)
+end
+
+-- The partner's moves since this storefront was built, applied to our shop (sums per item first: a row
+-- can disappear after the first change).
+function tfcoop.shop_apply()
+    local doc = tfcoop.shop_doc()
+    if doc == nil then
+        return
+    end
+    local st = tfcoop.read_state()
+    local log = (st and st.shoplog) or {}
+    tfcoop.shop_applied = tfcoop.shop_applied or 0
+    if tfcoop.shop_applied > #log then
+        tfcoop.shop_applied = 0
+    end
+    if tfcoop.shop_applied == #log then
+        return
+    end
+    local sums, order = {}, {}
+    for i = tfcoop.shop_applied + 1, #log do
+        local sign, n, key = string.match(log[i], "^([%+%-])(%d+)|(.*)$")
+        if sign ~= nil then
+            if sums[key] == nil then
+                sums[key] = 0
+                order[#order + 1] = key
+            end
+            sums[key] = sums[key] + ((sign == "+") and tonumber(n) or -tonumber(n))
+        end
+    end
+    tfcoop.shop_applied = #log
+    for _, key in ipairs(order) do
+        if sums[key] ~= 0 then
+            local hit = nil
+            for _, row in ipairs(doc:QuerySelectorAll("#LEFT shop_item")) do
+                if tfcoop.row_key(row) == key then
+                    hit = row
+                    break
+                end
+            end
+            if hit ~= nil then
+                kex.execute("tfcoop_shopsub " .. tostring(hit:GetAttribute("objid")) .. " " .. tostring(sums[key]))
+            else
+                kex.execute("tfcoop_log shop: the partner's " .. key .. " (" .. tostring(sums[key]) .. ") isn't on this shelf")
+            end
+        end
+    end
+end
+
+-- A tick for the shop page (it has no timer of its own): an element whose opacity transition keeps
+-- restarting itself (RmlUi transitions need no stylesheet, unlike keyframe animations).
+function tfcoop.shop_attach()
+    local doc = tfcoop.shop_doc()
+    if doc == nil then
+        return
+    end
+    local el = doc:GetElementById("tfc_shop_poll")
+    if el == nil then
+        el = doc:AppendChild(doc:CreateElement("tfc_poll"))
+        el.id = "tfc_shop_poll"
+        el:SetAttribute("style", "display: block; position: absolute; left: 0dp; top: 0dp; width: 1dp; height: 1dp; opacity: 1; transition: opacity 0.25s linear-in-out;")
+        el:SetAttribute("onanimationend", "tfcoop.shop_tick(element, 'a')")
+        el:SetAttribute("ontransitionend", "tfcoop.shop_tick(element, 't')")
+        tfcoop.shop_mode = nil   -- a new shop page: not ticking yet
+        kex.execute("tfcoop_log shop: shared stock - tick attached to the shop page")
+    end
+    -- A brand-new element has no styled value yet, so the first change may not start anything: kick it
+    -- again on every select/buy until a tick arrives. Both kinds are tried; the first one to fire is kept.
+    if tfcoop.shop_mode == nil then
+        tfcoop.shop_flip = not tfcoop.shop_flip
+        local target = tfcoop.shop_flip and "0.99" or "1"
+        pcall(kex.animate, el, "opacity", target, 0.25)
+        el.style.opacity = target
+    end
+    tfcoop.shop_apply()
+end
+
+function tfcoop.shop_tick(el, kind)
+    if tfcoop.shop_mode == nil then
+        tfcoop.shop_mode = kind
+        kex.execute("tfcoop_log shop: the shop page tick runs (" .. ((kind == "a") and "animation" or "transition") .. ")")
+    elseif tfcoop.shop_mode ~= kind then
+        return
+    end
+    tfcoop.shop_flip = not tfcoop.shop_flip
+    local target = tfcoop.shop_flip and "0.99" or "1"
+    if kind == "a" then
+        pcall(kex.animate, el, "opacity", target, 0.25)
+    else
+        el.style.opacity = target
+    end
+    pcall(tfcoop.shop_apply)
+end
+
 -- In a co-op session (partner connected)? Returns the flag and the state.
 function tfcoop.in_session()
     local st = tfcoop.read_state()
@@ -146,7 +289,8 @@ if not tfcoop.wrapped and thief ~= nil then
                 -- the mission script names it when it begins; the picture is the relay save (slot 21)
                 tfcoop.chosen_slot = 21
                 kex.execute("tfcoop_info A new mission")
-                kex.execute("tfcoop_start fresh")
+                -- the client starts the same mission itself for its own briefing and shop (v12)
+                kex.execute("tfcoop_start fresh:" .. tostring(mission) .. ":" .. tostring(diff) .. ":" .. tostring(loot))
                 return tfcoop.orig_start(mission, diff, loot)
             end
             tfcoop.refuse("In a co-op session the host chooses what to play.")
@@ -207,7 +351,61 @@ if not tfcoop.wrapped and thief ~= nil then
             kex.execute("tfcoop_note nosave")
             return
         end
-        return tfcoop.orig_save(slot, name)
+        local r = tfcoop.orig_save(slot, name)
+        if on and st.role == 1 then   -- v12: the client's gear is kept with this save
+            kex.execute("tfcoop_saved " .. tostring(slot))
+        end
+        return r
+    end
+
+    -- v12: shared shop stock (host's Settings). Our buys and sells go to the partner by the row's name and
+    -- price; the partner's take items off our storefront (tfcoop_shopsub, the proxy redraws the shop).
+    tfcoop.orig_move = thief.loadout_move_merchandise
+    thief.loadout_move_merchandise = function(objid, dir, ...)
+        local key = nil
+        if tfcoop.shop_shared() then
+            pcall(tfcoop.shop_attach)
+            local doc = tfcoop.shop_doc()
+            local row = doc and tfcoop.shop_row(doc, objid, nil)
+            key = row and tfcoop.row_key(row)
+        end
+        local ok = tfcoop.orig_move(objid, dir, ...)
+        if ok and key ~= nil and dir ~= 0 then
+            kex.execute("tfcoop_shopbuy " .. ((dir > 0) and "+" or "-") .. tostring(math.abs(dir)) .. "|" .. key)
+        end
+        return ok
+    end
+    tfcoop.orig_clear = thief.loadout_clear_cart
+    thief.loadout_clear_cart = function(...)
+        if tfcoop.shop_shared() then   -- everything in the cart goes back on the shelf
+            local doc = tfcoop.shop_doc()
+            if doc ~= nil then
+                for _, row in ipairs(doc:QuerySelectorAll("#RIGHT shop_item")) do
+                    local key = tfcoop.row_key(row)
+                    if not string.find(key, "|$") then   -- starting gear has no price
+                        local n = tonumber(tfcoop.plain(row:QuerySelector("shop_count") and row:QuerySelector("shop_count").inner_rml)) or 1
+                        kex.execute("tfcoop_shopbuy -" .. tostring(n) .. "|" .. key)
+                    end
+                end
+            end
+        end
+        return tfcoop.orig_clear(...)
+    end
+    tfcoop.orig_select = thief.loadout_select_merchandise
+    thief.loadout_select_merchandise = function(...)
+        if tfcoop.shop_shared() then pcall(tfcoop.shop_attach) end
+        return tfcoop.orig_select(...)
+    end
+    tfcoop.orig_build = thief.loadout_build_containers
+    thief.loadout_build_containers = function(...)
+        tfcoop.shop_applied = 0   -- a new storefront: the partner's moves apply again
+        return tfcoop.orig_build(...)
+    end
+    tfcoop.orig_push = kex.push_menu
+    kex.push_menu = function(path, ...)
+        local r = tfcoop.orig_push(path, ...)
+        if path == "pre_shop.rml" and tfcoop.shop_shared() then pcall(tfcoop.shop_attach) end
+        return r
     end
 end
 

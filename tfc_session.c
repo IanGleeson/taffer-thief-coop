@@ -46,7 +46,8 @@
 #define TFC_LAN_MAX      8
 
 enum { M_HELLO = 1, M_START_SAVE = 2, M_START_MISSION = 3, M_READY = 4, M_BYE = 5, M_PING = 6, M_END = 7,
-       M_STATE = 8, M_NOTE = 9, M_PONG = 10, M_INFO = 11, M_SETTINGS = 12, M_LOOT = 13 };
+       M_STATE = 8, M_NOTE = 9, M_PONG = 10, M_INFO = 11, M_SETTINGS = 12, M_LOOT = 13,
+       M_LOOTLIVE = 14, M_FRESH = 15, M_GEAR = 16, M_GEARLOAD = 17, M_SHOP = 18 };
 enum { R_NONE = 0, R_HOST = 1, R_CLIENT = 2 };
 
 static CRITICAL_SECTION g_sesCs;
@@ -83,6 +84,12 @@ static struct {
     int saveWaiting;         // v11 client: a save the host chose is stored in slot 20, not loaded yet
     int lastEnd;             // v11 client: how the host's last mission ended (1 failed, 2 complete), until the next one
     int reqLoot, lootToSend;
+    int liveOut[3], reqLive, pLive[3];   // v12: our / the partner's loot so far this mission (gold, gems, goods)
+    char shop[12];                        // v12: separate / shared - one shop stock for both (host's applies)
+    int shopSeq; char shopLog[100][120]; int nShop;   // v12: the partner's shop moves ("+1|name|price")
+    char shopOut[200]; int reqShop;
+    char *gearOut; int reqGear;           // v12 client: our gear for the host's saves
+    char *partnerGear;                    // v12 host: the client's latest gear
     struct { char addr[128]; char name[64]; } recent[TFC_RECENT];
     int nRecent;
     struct { char addr[64]; char name[64]; int port, busy; ULONGLONG seen; } lan[TFC_LAN_MAX];
@@ -269,6 +276,7 @@ static void SettingsLoad(void)   // session thread, at start
     strcpy_s(S.onDeath, sizeof S.onDeath, "respawn"); S.respawnDelay = 10;
     strcpy_s(S.respawnAt, sizeof S.respawnAt, "partner"); strcpy_s(S.watchView, sizeof S.watchView, "thirdPerson");
     strcpy_s(S.gold, sizeof S.gold, "own");
+    strcpy_s(S.shop, sizeof S.shop, "separate");
     char path[MAX_PATH], *t = NULL; DWORD n = 0; double v;
     SettingsPath(path, sizeof path);
     if (!ReadWholeFile(path, &t, &n)) return;
@@ -277,6 +285,7 @@ static void SettingsLoad(void)   // session thread, at start
     if (JsonStr(t, "respawnAt", s, sizeof s)) strcpy_s(S.respawnAt, sizeof S.respawnAt, s);
     if (JsonStr(t, "watchView", s, sizeof s)) strcpy_s(S.watchView, sizeof S.watchView, s);
     if (JsonStr(t, "gold", s, sizeof s) && (!strcmp(s, "own") || !strcmp(s, "shared") || !strcmp(s, "split"))) strcpy_s(S.gold, sizeof S.gold, s);
+    if (JsonStr(t, "shop", s, sizeof s) && (!strcmp(s, "separate") || !strcmp(s, "shared"))) strcpy_s(S.shop, sizeof S.shop, s);
     if (JsonNum(t, "respawnDelay", &v)) S.respawnDelay = (int)v;
     if (JsonNum(t, "watchDistance", &v)) { S.watchDistance = v; S.haveDistance = 1; }
     if (JsonNum(t, "watchHeight", &v)) { S.watchHeight = v; S.haveHeight = 1; }
@@ -290,11 +299,11 @@ static void SettingsSave(void)   // lock held
     if (S.haveHeight) { size_t at = strlen(extra); _snprintf_s(extra + at, sizeof extra - at, _TRUNCATE, ",\n    \"watchHeight\": %g", S.watchHeight); }
     _snprintf_s(body, sizeof body, _TRUNCATE,
         "{\n  \"_about\": \"Written by the Co-op page (Settings). Values here are laid over the mod's own config/tp_coop.json.\",\n"
-        "  \"settings\": {\n    \"onDeath\": \"%s\",\n    \"respawnDelay\": %d,\n    \"respawnAt\": \"%s\",\n    \"watchView\": \"%s\",\n    \"gold\": \"%s\"%s\n  }\n}\n",
-        S.onDeath, S.respawnDelay, S.respawnAt, S.watchView, S.gold, extra);
+        "  \"settings\": {\n    \"onDeath\": \"%s\",\n    \"respawnDelay\": %d,\n    \"respawnAt\": \"%s\",\n    \"watchView\": \"%s\",\n    \"gold\": \"%s\",\n    \"shop\": \"%s\"%s\n  }\n}\n",
+        S.onDeath, S.respawnDelay, S.respawnAt, S.watchView, S.gold, S.shop, extra);
     SettingsPath(path, sizeof path);
     if (!WriteWholeFile(path, body, (DWORD)strlen(body))) Log("settings: could not write %s", path);
-    else Log("settings: %s %d %s %s, gold %s", S.onDeath, S.respawnDelay, S.respawnAt, S.watchView, S.gold);
+    else Log("settings: %s %d %s %s, gold %s, shop %s", S.onDeath, S.respawnDelay, S.respawnAt, S.watchView, S.gold, S.shop);
 }
 
 // --- recent hosts (Saved Games\...\tfcoop_recent.txt: "address<TAB>name" per line) ------------------------
@@ -441,6 +450,8 @@ static int g_sentKind;   // host: what the last start was (1 save, 2 mission, 3 
 static volatile int g_expectSaveLoad;   // host: the next mission start is a co-op save load (no relay)
 static int g_goSlot, g_goMission, g_goDiff, g_goLoot;
 static void WriteState(void);
+static void GearLoadFor(int slot);
+static void KitFromText(const char *t);
 
 static int SendAll(SOCKET s, const char *p, int n)
 {
@@ -697,6 +708,10 @@ static void WriteState(void)   // session thread; takes the lock itself
     PutStr(body, sizeof body, "respawnAt", S.respawnAt); PutStr(body, sizeof body, "watchView", S.watchView);
     PutStr(body, sizeof body, "hostsettings", S.hostSettings);
     PutStr(body, sizeof body, "gold", S.gold);
+    PutStr(body, sizeof body, "shop", S.shop);
+    Put(body, sizeof body, "shopseq = %d, shoplog = { ", S.shopSeq);
+    for (int i = 0; i < S.nShop; i++) { char q[300]; LuaStr(q, sizeof q, S.shopLog[i]); Put(body, sizeof body, "%s, ", q); }
+    Put(body, sizeof body, "}, ");
     Put(body, sizeof body, "kitready = %s, savewaiting = %s, hostend = %d, ", S.relayReady ? "true" : "false", S.saveWaiting ? "true" : "false", S.lastEnd);
     Put(body, sizeof body, "recent = { ");
     for (int i = 0; i < S.nRecent; i++) {
@@ -746,7 +761,7 @@ static void SaveSlotPath(int slot, char *out, size_t n)
 static void SendSettings(void)   // host: its death settings, for the client's page
 {
     char t[64];
-    SesLock(); _snprintf_s(t, sizeof t, _TRUNCATE, "%s|%d|%s|%s", S.onDeath, S.respawnDelay, S.respawnAt, S.gold); SesUnlock();
+    SesLock(); _snprintf_s(t, sizeof t, _TRUNCATE, "%s|%d|%s|%s|%s", S.onDeath, S.respawnDelay, S.respawnAt, S.gold, S.shop); SesUnlock();
     SendMsg(M_SETTINGS, t, (unsigned)strlen(t));
 }
 
@@ -881,6 +896,44 @@ static void HandleMsg(int type, const char *p, unsigned len)
         SesLock(); strcpy_s(S.hostSettings, sizeof S.hostSettings, t); S.dirty = 1; SesUnlock();
         return;
     }
+    if (type == M_LOOTLIVE && len >= 12) {   // v12: the partner's loot so far (host: loot goals count the team)
+        int v[3]; memcpy(v, p, 12);
+        SesLock(); S.pLive[0] = v[0]; S.pLive[1] = v[1]; S.pLive[2] = v[2]; SesUnlock();
+        Log("session: the partner carries loot %d gold, %d gems, %d goods", v[0], v[1], v[2]);
+        return;
+    }
+    if (type == M_FRESH && len >= 12) {   // v12 client: the host starts a new mission - our own briefing and shop first
+        int v[3]; memcpy(v, p, 12);
+        SesLock();
+        strcpy_s(S.cmd, sizeof S.cmd, "start"); S.mission = v[0]; S.diff = v[1]; S.loot = v[2]; S.cmdSeq++;
+        SesSet("loading", "The host is starting a new mission. Your own briefing and shop open first.");
+        SesUnlock();
+        return;
+    }
+    if (type == M_GEAR) {   // v12 host: the client's gear, kept with the next save we make
+        char *t = (char *)malloc(len + 1);
+        if (!t) return;
+        memcpy(t, p, len); t[len] = 0;
+        SesLock(); free(S.partnerGear); S.partnerGear = t; SesUnlock();
+        return;
+    }
+    if (type == M_GEARLOAD) {   // v12 client: our gear as it was when the host made the save it is loading
+        char *t = (char *)malloc(len + 1);
+        if (!t) return;
+        memcpy(t, p, len); t[len] = 0;
+        KitFromText(t);
+        free(t);
+        return;
+    }
+    if (type == M_SHOP) {   // v12: the partner bought or sold back something in the shared shop
+        char t[120]; unsigned m = len < sizeof t - 1 ? len : (unsigned)sizeof t - 1;
+        memcpy(t, p, m); t[m] = 0; CleanText(t);
+        SesLock();
+        if (S.nShop < 100) { strcpy_s(S.shopLog[S.nShop], sizeof S.shopLog[0], t); S.nShop++; S.shopSeq++; S.dirty = 1; }
+        SesUnlock();
+        Log("session: the partner's shop: %s", t);
+        return;
+    }
     if (type == M_LOOT && len >= 4) {   // v11: the partner's loot in the mission that just ended
         int v; memcpy(&v, p, 4);
         SesLock(); S.partnerLoot = v; S.dirty = 1; SesUnlock();
@@ -942,6 +995,7 @@ static void DoStart(const char *spec)
         memcpy(msg, &slot, 4); memcpy(msg + 4, data, size); free(data);
         g_sentKind = 1; g_goSlot = slot; g_expectSaveLoad = 1;
         SendInfo();
+        GearLoadFor(slot);   // v12: the client's gear as it was when this save was made (or none)
         SesLock(); SesSet("sending", "Sending the save to %s...", S.peerName); SesUnlock();
         WriteState();
         int ok = SendBig(M_START_SAVE, msg, size + 4);
@@ -949,11 +1003,15 @@ static void DoStart(const char *spec)
         Log("session: sent save slot %d (%lu bytes): %s", slot, size, ok ? "ok" : "FAILED");
         SesLock(); if (ok) SesSet("waiting", "Waiting for %s...", S.peerName); SesUnlock();
         if (!ok) PartnerGone("The connection to the other player was lost.");
-    } else if (strcmp(spec, "fresh") == 0) {   // the host starts a new mission itself; its start is relayed
+    } else if (strncmp(spec, "fresh", 5) == 0) {   // the host starts a new mission itself; its start is relayed
         g_expectSaveLoad = 0;
         SendInfo();
-        const char *note = "The host is starting a new mission. Stay on this page; it loads by itself.";
-        SendMsg(M_NOTE, note, (unsigned)strlen(note));
+        int v[3];
+        if (sscanf_s(spec, "fresh:%d:%d:%d", &v[0], &v[1], &v[2]) == 3) SendMsg(M_FRESH, v, sizeof v);   // v12: the client shops first
+        else {
+            const char *note = "The host is starting a new mission. Stay on this page; it loads by itself.";
+            SendMsg(M_NOTE, note, (unsigned)strlen(note));
+        }
         SesLock(); SesSet("ready", "Starting the mission. %s joins when it begins.", S.peerName); SesUnlock();
     } else if (strcmp(spec, "relay") == 0) {   // the host's fresh mission was saved to the relay slot: send it
         char path[MAX_PATH]; char *data = NULL; DWORD size = 0;
@@ -1014,6 +1072,16 @@ static DWORD WINAPI SessionThread(LPVOID unused)
         {
             int lootReq, loot; SesLock(); lootReq = S.reqLoot; loot = S.lootToSend; S.reqLoot = 0; SesUnlock();
             if (lootReq && g_conn != INVALID_SOCKET) { SendMsg(M_LOOT, &loot, sizeof loot); Log("session: our loot this mission: %d (sent)", loot); }
+            int liveReq, live[3], shopReq, gearReq; char shopMsg[200] = ""; char *gear = NULL;
+            SesLock();
+            liveReq = S.reqLive; memcpy(live, S.liveOut, sizeof live); S.reqLive = 0;
+            shopReq = S.reqShop; strcpy_s(shopMsg, sizeof shopMsg, S.shopOut); S.reqShop = 0;
+            gearReq = S.reqGear; gear = S.gearOut; S.gearOut = NULL; S.reqGear = 0;
+            SesUnlock();
+            if (liveReq && g_conn != INVALID_SOCKET) SendMsg(M_LOOTLIVE, live, sizeof live);
+            if (shopReq && g_conn != INVALID_SOCKET) { SendMsg(M_SHOP, shopMsg, (unsigned)strlen(shopMsg)); Log("session: our shop: %s (sent)", shopMsg); }
+            if (gearReq && gear && g_conn != INVALID_SOCKET) SendMsg(M_GEAR, gear, (unsigned)strlen(gear));
+            free(gear);
         }
         if (settings && g_conn != INVALID_SOCKET && SesRole() == R_HOST) SendSettings();
         if (leave) {
@@ -1119,7 +1187,7 @@ static DWORD WINAPI SessionThread(LPVOID unused)
         if (players != S.players) { S.players = players; S.dirty = 1; }
         if (ingame != S.ingame) {
             S.ingame = ingame; S.dirty = 1;
-            if (ingame) { S.relayReady = 0; S.saveWaiting = 0; S.lastEnd = 0; }
+            if (ingame) { S.relayReady = 0; S.saveWaiting = 0; S.lastEnd = 0; S.nShop = 0; S.pLive[0] = S.pLive[1] = S.pLive[2] = 0; }
             if (S.peer && ingame) SesSet("playing", "In a co-op mission.");
             else if (S.peer && !ingame && strcmp(S.phase, "playing") == 0)
                 SesSet("ready", S.role == R_HOST ? "Back from the mission." : "Waiting for the host to start the next mission.");
@@ -1181,6 +1249,7 @@ static void __cdecl CmdSet(const char *arg)   // key=value, checked
     else if (!strcmp(k, "watchView") && (!strcmp(v, "thirdPerson") || !strcmp(v, "firstPerson"))) strcpy_s(S.watchView, sizeof S.watchView, v);
     else if (!strcmp(k, "respawnDelay") && atoi(v) >= 3 && atoi(v) <= 300) S.respawnDelay = atoi(v);
     else if (!strcmp(k, "gold") && (!strcmp(v, "own") || !strcmp(v, "shared") || !strcmp(v, "split"))) strcpy_s(S.gold, sizeof S.gold, v);
+    else if (!strcmp(k, "shop") && (!strcmp(v, "separate") || !strcmp(v, "shared"))) strcpy_s(S.shop, sizeof S.shop, v);
     else ok = 0;
     if (ok) { SettingsSave(); S.reqSettings = 1; S.dirty = 1; }
     SesUnlock();
@@ -1226,10 +1295,88 @@ static int SesGoldMode(void)   // the host's setting applies to both
     char g[16] = "own";
     SesLock();
     if (S.role == R_HOST) strcpy_s(g, sizeof g, S.gold);
-    else { const char *bar = strrchr(S.hostSettings, '|'); int fields = 0; for (const char *c = S.hostSettings; *c; c++) fields += *c == '|';
-           if (bar && fields >= 3) strncpy_s(g, sizeof g, bar + 1, _TRUNCATE); }
+    else {   // "onDeath|delay|at|gold|shop": the fourth field
+        const char *c = S.hostSettings; int bars = 0;
+        while (*c && bars < 3) { if (*c == '|') bars++; c++; }
+        if (bars == 3) { size_t m = strcspn(c, "|"); if (m >= sizeof g) m = sizeof g - 1; memcpy(g, c, m); g[m] = 0; }
+    }
     SesUnlock();
     return GoldCode(g);
 }
 static int SesPartnerLoot(void) { int v; SesLock(); v = S.partnerLoot; SesUnlock(); return v; }
 static void KitFilePath(char *out, size_t n) { _snprintf_s(out, n, _TRUNCATE, "%s\\tfcoop_kit.txt", g_savedGames); }
+
+// --- v12 -------------------------------------------------------------------------------------------------
+static void SesLootLive(int gold, int gems, int art)
+{
+    SesLock(); S.liveOut[0] = gold; S.liveOut[1] = gems; S.liveOut[2] = art; S.reqLive = 1; SesUnlock();
+}
+static void SesPartnerLive(int *v3) { SesLock(); v3[0] = S.pLive[0]; v3[1] = S.pLive[1]; v3[2] = S.pLive[2]; SesUnlock(); }
+static void SesShopSend(const char *text) { SesLock(); strncpy_s(S.shopOut, sizeof S.shopOut, text, _TRUNCATE); S.reqShop = 1; SesUnlock(); }
+static void SesGearSend(const char *text)
+{
+    size_t n = strlen(text) + 1;
+    char *c = (char *)malloc(n);
+    if (!c) return;
+    memcpy(c, text, n);
+    SesLock(); free(S.gearOut); S.gearOut = c; S.reqGear = 1; SesUnlock();
+}
+static void GearPath(int slot, char *out, size_t n) { _snprintf_s(out, n, _TRUNCATE, "%s\\tfcoop_gear_%d.txt", g_savedGames, slot); }
+static void GearSaveFor(int slot)   // host: keep the client's latest gear with this save
+{
+    char path[MAX_PATH]; GearPath(slot, path, sizeof path);
+    SesLock();
+    char *g = NULL;
+    if (S.partnerGear) {
+        size_t n = strlen(S.partnerGear) + strlen(S.peerName) + 16;
+        g = (char *)malloc(n);
+        if (g) _snprintf_s(g, n, _TRUNCATE, "name=%s\n%s", S.peerName, S.partnerGear);
+    }
+    SesUnlock();
+    if (!g) { DeleteFileA(path); Log("gear: save %d made - no gear from the partner yet", slot); return; }
+    WriteWholeFile(path, g, (DWORD)strlen(g));
+    Log("gear: the partner's gear kept with save %d", slot);
+    free(g);
+}
+static void GearLoadFor(int slot)   // host, session thread: before the save goes out, its gear for the client
+{
+    char path[MAX_PATH], *t = NULL; DWORD n = 0; char name[80] = "", peer[64];
+    GearPath(slot, path, sizeof path);
+    SesLock(); strcpy_s(peer, sizeof peer, S.peerName); SesUnlock();
+    const char *body = "";
+    if (ReadWholeFile(path, &t, &n) && strncmp(t, "name=", 5) == 0) {
+        const char *e = strchr(t, '\n');
+        size_t m = e ? (size_t)(e - t - 5) : 0; if (m >= sizeof name) m = sizeof name - 1;
+        memcpy(name, t + 5, m); name[m] = 0;
+        if (e && strcmp(name, peer) == 0) body = e + 1;
+    }
+    SendMsg(M_GEARLOAD, body, (unsigned)strlen(body));
+    Log("gear: save %d goes out %s", slot, body[0] ? "with the partner's gear" : name[0] ? "without gear (made with another player)" : "without gear (none kept)");
+    free(t);
+}
+static void KitFromText(const char *t)   // client, session thread: gear for the save that is about to load
+{
+    char gear[4096] = "", loot[64] = "0,0,0";
+    int nq = 0;
+    for (const char *ln = t; ln && *ln; ) {
+        const char *e = strchr(ln, '\n');
+        size_t m = e ? (size_t)(e - ln) : strlen(ln);
+        char line[4200]; if (m >= sizeof line) m = sizeof line - 1;
+        memcpy(line, ln, m); line[m] = 0;
+        if (strncmp(line, "gear=", 5) == 0) strncpy_s(gear, sizeof gear, line + 5, _TRUNCATE);
+        else if (strncmp(line, "loot=", 5) == 0) strncpy_s(loot, sizeof loot, line + 5, _TRUNCATE);
+        else if (line[0] == 'q' && nq < KIT_MAXQ) {
+            int ty, v; char nm[48];
+            if (sscanf_s(line, "q %d %d %47s", &ty, &v, nm, (unsigned)sizeof nm) == 3) {
+                strcpy_s(g_kitQ[nq].name, sizeof g_kitQ[0].name, nm); g_kitQ[nq].value = v; g_kitQ[nq].type = ty; nq++;
+            }
+        }
+        ln = e ? e + 1 : NULL;
+    }
+    g_kitQn = nq;
+    char path[MAX_PATH]; KitFilePath(path, sizeof path);
+    char body[4300]; _snprintf_s(body, sizeof body, _TRUNCATE, "gear=%s\nloot=%s\n", gear, loot);
+    WriteWholeFile(path, body, (DWORD)strlen(body));
+    g_kitLeft = 0; g_kit = 3;   // TfcHook restores the values once the save is playing; the script swaps the gear
+    Log("gear: our gear for the host's save: %s, loot %s, %d own values", gear[0] ? gear : "(none kept - the host's gear stays)", loot, nq);
+}
