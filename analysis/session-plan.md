@@ -85,3 +85,29 @@ Rough size: steps 1 and 2 are a few sessions, step 3 one or two, step 4 two or t
 | `net_media` | Init 0x4A9855: if the var isn't set, the default "internet" is copied from 0xCCFD38 (`movsd xmm0,[rip+82645B]` at 0x4A98D5). Patch the displacement to the exe's own "lan\0" at 0xC2A1BC (`F2 0F 10 05 DF 08 78 00`). The "internet" string itself stays (other code may compare against it). A user-set `net_media` still wins. |
 | Proxy timing | The proxy's code check matches in the same millisecond it loads (logs), so the patches can go in DllMain, before any game code runs. |
 | Saving during a network game | Not tested yet (needs the two-copy setup; step 2). |
+
+## Progress (9 December 2026, same day)
+
+Steps 0 to 4 are built and tested with two copies on one PC (runs c1-c27, k1-k3; details in `../README.md`).
+
+| Step | State |
+|---|---|
+| 1. Always-on proxy | Done. On with `kpf:/mods/tfcoop` in mod_path (k1-k3: no launch options at all). Single player unchanged (k2, k3: play, quick load). |
+| 2. Control channel | Done. TCP 5069, handshake (protocol, exe stamp + size, mod list with kpf sizes), save transfer, READY, BYE, PING, mission END, partner STATE, NOTE. |
+| 3. Co-op screen | Done. Host / Join / Connect, address field (remembers the last one), the host uses the game's own Load Game and New Game screens (wrapped `thief.load_game` / `start_game`). Refusals in a small dialog. |
+| 4. Robustness | Done: mismatch (names the mod, frees the host), wrong address, partner menu (no pause), partner leaves (End Game) or is lost (kill), mission end decided by the host, client saves refused, no loads during a co-op mission, next mission and New Game by relay, client crash guard. |
+| Package | `package.py` → `dist/tfcoop-0.1.0.zip` (dxgi.dll, local/menu, mods/tfcoop.kpf, README). Not published. |
+
+### Changes to the plan
+
+- **Fresh mission starts are relayed.** The plan had the client start a new mission itself (`thief.start_game`). Two copies that do that get different object ids and the client crashed, so the host starts it alone and the proxy sends it as a save (slot 21 on the host, slot 20 on the client). The client therefore skips the briefing and the shop; it plays the host's Garrett anyway.
+- **"Partner drops" prompt (wait / continue alone / leave) became fixed behaviour.** The host carries on alone (it owns the world). The client can't: its guards only move on the host, so its mission ends with a message. Waiting for a reconnect would need a player to join a running mission, which isn't possible.
+- **Menus no longer pause the partner.** Dark pauses everyone while anyone is in a menu; the proxy lifts that. The host's menu still stops the guards for the client (message shown).
+
+### Still open
+
+- Needs a second PC: a real LAN test, and internet play (port forward, Tailscale/ZeroTier).
+- Object 0x43E in Cragscleft (the crash guard's case) is unidentified; the guard takes the other branch, effects unknown.
+- Not tested: rope arrows by the other player, gongs; client's Restart on the failure screen (would start the mission alone); the host loading a save from the debrief between missions (client wouldn't follow).
+- Polish list unchanged: LAN discovery, ping, death settings on the Host page, partner marker, UPnP, a co-op autosave, a real avatar model.
+- The menu text is English only.

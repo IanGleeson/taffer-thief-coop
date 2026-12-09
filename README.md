@@ -1,14 +1,17 @@
 # Co-op experiment (Thief: The Dark Project Remastered 1.1.7314)
 
-Research only, not a mod. Nothing here is packaged by `build.py`, and nothing is installed in the game folder except during a test run.
+Experimental mod "Taffer's Co-op" (tfcoop 0.1.0). The download is built by `package.py` into `dist/` (not released; publishing is the user's call). Nothing is installed in the game folder except during a test run.
 
-## Status (8 December 2026)
+## Status (9 December 2026)
 
 | Step | State |
 |---|---|
-| Host a LAN session | Works with launch options `-multiplayer -lg-unset no_network -lg-set net_media=lan`, then console `net_host`. Listens on UDP 5069. |
-| Second copy joins | Works with the proxy DLL (it sets the network player limit, which Thief leaves at 0). Client console: `net_client 127.0.0.1:5069`. |
-| Both copies in the same mission | Each copy loads the same save itself (Thief has no "host tells clients what to load" message). |
+| Starting a session (v9, 9 December 2026) | **From the menu, no console, no launch options.** Main menu > Co-op > Host / Join (`tfcoop/local/menu`, mounted by the proxy's `-local` patch). The proxy switches itself on when `kpf:/mods/tfcoop` is in cam_mod.ini's `mod_path` (or `-multiplayer` for tests) and patches, from DllMain, what the old launch options did (`-local` mount, both `no_network` checks, `net_media` default "lan"). Its own TCP channel on port 5069 (`tfc_session.c`) does the version/mod check, sends the host's save (client stores it in hidden slot 20, `saves\game0020.sav`) and tells both menus when to load. The menu calls the proxy through Kex console commands the proxy adds (`tfcoop_ui/host/join/start/leave/note/log`) and reads its state from `local\tfcoop\state_<key>.lua` with `dofile`. Plan and step 0 findings: `analysis/session-plan.md`. |
+| Next mission, New Game | **Work (runs c22-c27).** Two copies that start a mission each get different object ids (client's Garrett 1342, host's 1) and the client crashed. Now every fresh co-op mission is started only by the host; the proxy saves it natively to slot 21 (`0x2C2AC0` path, `0x951AD0` open, `0x43EC60` save) before the synch and relays it. The client's debrief Continue ends to the main menu (loads are ignored on a completed mission's debrief) and the Co-op page loads the relay. |
+| Partner leaves or is lost | **Handled (runs c4-c14).** Dark pauses every copy while any player is out of game mode (menus too), so the proxy lifts that pause whenever the partner drops out after the synch. Each proxy sends its state (playing / menu / no mission) over the control channel; the mission script reads `Saved Games\...\tfcoop_link_p<N>.txt` once a second and shows a message. The host carries on alone; the client's mission ends 7 s later (its guards only move on the host). Process kill: survivor keeps playing (Dark drops the player after about 22 s). |
+| Mission end | **Host decides (run c15).** The host's EndMission sends complete/failed to the client, whose script sets MISSION_COMPLETE and ends too; a client whose own objectives complete first is held by the EndMission gate. |
+| Saving | Client: quick save refused (proxy wraps Dark's `quick_save`), menu saves refused (Lua). Nobody loads during a co-op mission (`quick_load` wrapped, Lua). |
+| Physics null guard | Client crash in Cragscleft (runs c16, c22: obj 0x43E, 2 s after the synch): ghost code → `0x516C60` reads through model+0x248, null on the client's network copy. Detour at `0x516D27` takes the other branch when it is null (c23-c27: no crash). |
 | Network sync handshake | Thief never starts it. The proxy hooks the game's per-frame network code and calls StartSynch once per mission load. With that, both copies unpause. |
 | Avatar for the other player | Created once `Default Avatar 1..4` archetypes exist (`probe/dbmods/zz_coop_avatars.dml`). Now a Humanoid creature (`Creature` property, field `Type`; the `= Humanoid` shorthand stored garbage and crashed creature creation) with the `thiefsw` model as a placeholder. |
 | Messages after the sync | Thief never sends loop message 0x400, which flushes the per-player message queues, so everything sent after the sync piled up. The proxy hook now flushes them every frame. |
@@ -28,12 +31,15 @@ Generic Dark network messages for doors, frob/pick-up, object create/destroy, so
 
 ## Files
 
+- `tfcoop/`: the mod package (`modinfo.json`, `README.txt` for players, `dbmods/`, `sq_scripts/zz_coop_net.nut`, `config/tp_coop.json`; `local/menu/` = the Co-op page, installed next to the exe, not in the kpf). `python -I mods-src/build.py stage _coop/tfcoop <folder>` copies its game files with `//@include` expanded; `package.py` builds `dist/tfcoop-<version>.zip`.
+- `tfc_session.c`: the session control channel, #included by `dxgi_proxy.c`.
+- `menutest.ps1`, `step1test.ps1`, `modtest.ps1`: step 0 menu tests, proxy-alone check, install path + single-player regression (tfcoop.kpf enabled in cam_mod.ini, backup restored).
 - `dxgi_proxy.c`, `tfc_stub.asm`: the proxy. Forwards all `dxgi.dll` exports to the system DLL, and only acts when the command line contains `-multiplayer`. It checks the game's code bytes before touching anything, so other exe builds are left alone. Logs to `Saved Games\Nightdive Studios\Thief Remastered\tfcoop_<pid>.log`.
   Build in a VS 2022 x64 prompt (`vcvars64.bat`):
   `ml64 /nologo /c /Fo tfc_stub.obj tfc_stub.asm`
   `cl /nologo /O2 /W3 /LD dxgi_proxy.c tfc_stub.obj /Fe:dxgi.dll /link /NOLOGO`
 - `probe/`: test-only DML and Squirrel (avatar archetypes, an on-screen and log probe, puppet experiments). Copied to `res\` during a run.
-- `coop_run.ps1 <tag> [probe]`: one full two-copy test on this PC. Starts the host through Steam, starts the client directly from the exe (needs a temporary `steam_appid.txt`), joins, loads the Quick Save on both (never File 1), walks each player, takes screenshots and prints both proxy logs. Removes `dxgi.dll`, `steam_appid.txt` and `res\` at the end.
+- `coop_run.ps1 <tag> [menu] [probe] ...`: one full two-copy test on this PC. `menu` = session through the Co-op pages (client types the address); options `newgame`, `test=win` (client tries a quick save, host completes the mission), `next` (both continue into the next mission), `drop=client|host`, `endgame=client|host`, `menupause=client|host`, `joinonly`, `addr=<text>`, `fakemods` (mismatch). Backs up and checks `quick.sav`; removes the hidden slots 20/21. Starts the host through Steam, starts the client directly from the exe (needs a temporary `steam_appid.txt`), joins, loads the Quick Save on both (never File 1), walks each player, takes screenshots and prints both proxy logs. Removes `dxgi.dll`, `steam_appid.txt` and `res\` at the end.
 - `coop_run.ps1 <tag> probe manual`: same setup, then hands both windows to the user; ends when both are closed. The probe logs every door and loot change (client lines are relayed into the host's darkscript.log as `[COOP][remote]`).
 - `ghidra/`: headless Ghidra helpers (`gh.sh dec <exe> <out> <rva|name>...`, names file). Set `GH_PROJ` to use a project copy for parallel work.
 - `coop_drive.ps1 <tag> <test>`: fully driven test, no user input: starts a `manual test=<name>` session, waits for the placement, screenshots both, frobs with the right mouse button in one window (the harness refuses unless the game is in front and under the cursor), screenshots again, closes and prints the `[COOP]` log lines. Test `lever` moves a door-controlling switch in front of the players at the start spot.

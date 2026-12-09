@@ -1,0 +1,79 @@
+TAFFER'S CO-OP  0.1.0  (experimental)
+=====================================
+
+WHAT IT DOES
+  Two players in the same mission, each on their own PC. One player hosts
+  and chooses what to play; the other joins with the host's address. Both
+  see each other, the guards chase whoever they notice, and doors, levers,
+  pickups, crystals, footlockers and arrows fired by the other player show
+  up on both screens.
+
+  The game's own network code (left in the Remastered build but switched
+  off) does the work. A small program, dxgi.dll, switches it back on and
+  fills in the parts Thief never had: starting a session from the menu,
+  sending the host's save to the other player, and keeping both games
+  going when one player opens a menu or leaves.
+
+PLAYING
+  Both players: main menu > Co-op.
+
+  The host clicks Host. The page shows the host's address, for example
+  192.168.1.20 (port 5069). Once the other player has joined, choose a save
+  with Load Game or start one with New Game, as usual. The other player's
+  game loads the same thing by itself.
+
+  The other player clicks Join, types the host's address and clicks
+  Connect, then stays on the Co-op page until the mission loads.
+
+  - The other player plays a copy of the host's Garrett: same equipment,
+    same gold.
+  - When the host finishes a mission, the other player's mission ends too.
+    The host goes through the briefing and the shop; the other player
+    clicks Continue on the debrief and waits on the Co-op page, and the
+    next mission loads when the host starts it.
+  - Only the host can save. Saves are the host's normal saves; to carry on
+    another day, the host loads the last one from the Co-op page.
+  - Opening the game menu (Esc, objectives, map) pauses only your own game.
+    The guards run on the host's game, so they stand still while the host
+    is in a menu.
+  - If the other player leaves or their game is lost, the host can carry on
+    alone. If the host leaves, the other player's mission ends.
+  - When one player dies, they watch the other and come back after 10
+    seconds. This can be changed in config/tp_coop.json inside the mod
+    (copy it to the Saved Games folder below and edit the copy): "onDeath"
+    can be "respawn", "watch" or "endMission".
+
+  Both players need the same game version and the same mods, in the same
+  order. If anything differs, the Co-op page says which mod.
+
+CONNECTING OVER THE INTERNET
+  On the same home network, the host's address from the Co-op page works
+  as it is. Over the internet the host needs one of these:
+  - port 5069 forwarded to their PC in the router, both TCP and UDP. The
+    other player then joins with the host's public address.
+  - a virtual network such as Tailscale or ZeroTier on both PCs. The other
+    player joins with the address that program shows for the host's PC.
+
+KNOWN LIMITATIONS
+  - Two players. Nobody can join a mission that is already running.
+  - Loading a save during a co-op mission isn't possible.
+  - Not tested yet: rope arrows fired by the other player, and gongs.
+  - Connecting over the internet hasn't been tested yet either; everything
+    else was tested with two copies of the game on one PC.
+  - The other player looks like a generic thief.
+
+INSTALLING
+  Unpack the download into the game folder, e.g.
+    ...\steamapps\common\Thief The Dark Project Remastered\
+  It adds dxgi.dll and a "local" folder next to Thief1Remastered.exe, and
+  tfcoop.kpf to the "mods" folder. Then start the game, open Extras > Mods,
+  select TFCOOP under Available Mods, click Add, then Apply, and restart
+  the game.
+
+  Removing: delete dxgi.dll, the "local" folder and mods\tfcoop.kpf.
+  dxgi.dll does nothing while TFCOOP isn't enabled, or with a game version
+  it doesn't recognise.
+
+  Logs: %USERPROFILE%\Saved Games\Nightdive Studios\Thief Remastered\
+  tfcoop_<number>.log (one per game start, older than three days are
+  deleted).

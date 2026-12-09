@@ -1,0 +1,66 @@
+"""Build the Taffer's Co-op download: mods-src/_coop/dist/tfcoop-<version>.zip
+
+The zip mirrors the game folder, so players unpack it straight into it:
+    dxgi.dll            the co-op proxy (switches itself on when the mod is enabled)
+    local/menu/...      the Co-op page (the proxy mounts <game>/local)
+    mods/tfcoop.kpf     scripts and data (enable in Extras > Mods)
+    Taffer's Co-op README.txt
+
+Nothing is written to the game folder. Run: python -I mods-src/_coop/package.py
+"""
+import json
+import os
+import sys
+import zipfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SRC = os.path.dirname(HERE)
+sys.path.insert(0, SRC)
+import build  # noqa: E402  (mods-src/build.py: payload() and content() expand //@include lines)
+
+PKG = '_coop/tfcoop'
+ROOT = os.path.join(HERE, 'tfcoop')
+DATE = (2026, 12, 9, 0, 0, 0)
+
+
+def kpf_bytes():
+    """The kpf as build.py dist would write it, but in memory."""
+    import io
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, 'w', zipfile.ZIP_STORED) as z:
+        for f in ('modinfo.json', 'README.txt', 'modimage.png'):
+            p = os.path.join(ROOT, f)
+            if os.path.exists(p):
+                z.write(p, f)
+        for rel, ap in build.payload(PKG):
+            z.writestr(zipfile.ZipInfo(rel, date_time=DATE), build.content(ap))
+    return buf.getvalue()
+
+
+def main():
+    info = json.load(open(os.path.join(ROOT, 'modinfo.json'), encoding='utf-8'))
+    dll = os.path.join(HERE, 'dxgi.dll')
+    if not os.path.exists(dll):
+        sys.exit('dxgi.dll missing: build it first (README.md, Files)')
+    out_dir = os.path.join(HERE, 'dist')
+    os.makedirs(out_dir, exist_ok=True)
+    out = os.path.join(out_dir, f"tfcoop-{info['version']}.zip")
+    with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
+        z.write(dll, 'dxgi.dll')
+        local = os.path.join(ROOT, 'local')
+        for dirpath, _, files in os.walk(local):
+            for f in sorted(files):
+                ap = os.path.join(dirpath, f)
+                z.write(ap, os.path.relpath(ap, ROOT).replace(os.sep, '/'))
+        z.writestr(zipfile.ZipInfo('mods/tfcoop.kpf', date_time=DATE), kpf_bytes())
+        z.write(os.path.join(ROOT, 'README.txt'), "Taffer's Co-op README.txt")
+    with zipfile.ZipFile(out) as z:
+        assert z.testzip() is None
+        names = z.namelist()
+    print(f'{out}: {len(names)} files')
+    for n in names:
+        print('  ' + n)
+
+
+if __name__ == '__main__':
+    main()
