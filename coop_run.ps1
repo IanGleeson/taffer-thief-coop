@@ -175,6 +175,18 @@ try {
   Start-Sleep -Seconds 3   # both copies settle (the partner appears) before the first shots
   if ($args -contains 'joinonly') {
     Shot $B 'client_end'; Shot $A 'host_end'
+  } elseif ($args -contains 'hudtest') {
+    # with test=hud (v14 HUD): the client steps 8 ft ahead on the open street, then the host's script turns it a
+    # quarter left every 3 s - the client is on its right, behind, on its left, then ahead (name tag) again
+    $markA = tgLogSize "tfcoop_$A.log"; $markB = tgLogSize "tfcoop_$B.log"
+    WaitLog $B $markB 'hud test: client stepped' 30 'client stepped ahead'
+    Start-Sleep -Milliseconds 700
+    Shot $A 'hud_host0'; Shot $B 'hud_client0'
+    foreach ($ph in 1..4) {
+      WaitLog $A $markA "hud test: phase $ph" 30 "host turn $ph"
+      Start-Sleep -Milliseconds 700
+      Shot $A "hud_host$ph"
+    }
   } elseif ($args -contains 'econ') {
     # econ checks (with test=econ, see TfcEconTick): about 8 s after the load the script holds a loot item in front of
     # both players (they start on the same spot), the client picks it up, the host completes the mission ~14 s later

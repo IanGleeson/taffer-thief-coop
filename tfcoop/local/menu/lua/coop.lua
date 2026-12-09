@@ -221,6 +221,7 @@ local CHOICES = {
     watchView = { { "thirdPerson", "from behind them" }, { "firstPerson", "through their eyes" } },
     gold = { { "own", "what they stole themselves" }, { "shared", "everything both players stole" }, { "split", "half of what both players stole" } },
     shop = { { "separate", "each player has their own" }, { "shared", "shared: what one buys is gone for the other" } },
+    partnerMarker = { { "both", "name over them, arrow when off screen" }, { "tag", "their name over them" }, { "arrow", "an arrow when off screen" }, { "none", "nothing" } },
 }
 
 local function choice_label(key, value)
@@ -802,9 +803,10 @@ function coop.refresh_settings(doc, st)
         row("shop", "The shop's stock", st.shop)
     end
     row("watchView", "While dead, watch the other player", st.watchView)
+    row("partnerMarker", "Show where the other player is", st.partnerMarker or "both")
     local help = "Click a line to change it. Changes count from the next mission start."
     if st.role == 2 then
-        help = "The host decides what happens when a player dies, how the shop money is shared and whether the shop's stock is shared. How you watch the other player is up to you. Changes count from the next mission start."
+        help = "The host decides what happens when a player dies, how the shop money is shared and whether the shop's stock is shared. How you watch the other player and how you see where they are is up to you. Changes count from the next mission start."
     end
     set_html(doc, "coop_info", "")
     set_html(doc, "coop_lists", rows)

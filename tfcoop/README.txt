@@ -56,6 +56,12 @@ PLAYING
     seconds. The host can change this on the Co-op page (Settings): come
     back after a while, watch until the mission ends, or end the mission.
     Each player chooses there how they watch the other one.
+  - You see where the other player is: their name over them while they're
+    on your screen (grey when a wall is between you), and an arrow at the
+    edge of the screen pointing their way when they aren't. Each player
+    picks name and arrow, only one of them, or neither, in Settings.
+  - Co-op messages (who you're waiting for, the host being in a menu, the
+    other player dying) appear in a small panel at the top left.
 
   Both players need the same game version and the same mods, in the same
   order. If anything differs, the Co-op page says which mod.
@@ -75,8 +81,8 @@ KNOWN LIMITATIONS
   - Loading a save or restarting the mission isn't possible during a
     co-op mission. The host ends the game and starts again from the
     Co-op page.
-  - The game pauses until both players are in the mission; a line at the
-    top says who you are waiting for.
+  - The game pauses until both players are in the mission; the panel at
+    the top left says who you are waiting for.
   - Not tested yet: rope arrows fired by the other player, and gongs.
   - Connecting over the internet hasn't been tested yet either; everything
     else was tested with two copies of the game on one PC.
@@ -91,8 +97,9 @@ INSTALLING
   the game.
 
   Removing: delete dxgi.dll, the "local" folder and mods\tfcoop.kpf.
-  dxgi.dll does nothing while TFCOOP isn't enabled, or with a game version
-  it doesn't recognise.
+  While TFCOOP isn't enabled, dxgi.dll only fixes the pictures in Extras >
+  Mods: without it the game shows its default picture for every mod in the
+  mods folder. With a game version it doesn't recognise it does nothing.
 
   Logs: %USERPROFILE%\Saved Games\Nightdive Studios\Thief Remastered\
   tfcoop_<number>.log (one per game start, older than three days are

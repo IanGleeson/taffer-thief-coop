@@ -299,6 +299,16 @@ function TfcSpawnShot(d)
 //   tfcoop_revive          player mode back to standing, body rebuilt, death fade lifted
 //   tfcoop_unfade          lift the death fade only (to watch the other player)
 // Each machine handles its own player's death and tells the other one (TfcDead / TfcAlive broadcasts).
+// v14 HUD state (the HUD itself is further down, before ZZCoopNet)
+::TfcHud <- { marker = "both", msgs = [], bms = null, arrows = {}, live = false, name = "", seen = true, seenAt = 0, drawn = 0,
+              logged = {} };
+
+function TfcHudSetMarker(v, from)
+{
+    if (typeof v == "string" && ["both", "tag", "arrow", "none"].find(v) != null) ::TfcHud.marker = v;
+    else TfcNetLog("settings (" + from + "): partnerMarker \"" + v + "\" is not both, tag, arrow or none - ignored");
+}
+
 ::TfcDeath <- { mode = "respawn", delay = 10.0, at = "partner", dead = false, partnerDead = false, ending = false,
                 start = null, startH = 0.0, deathSpot = null, trail = [], cam = 0, camLink = 0, fromHost = false,
                 view = "thirdPerson", dist = 6.0, height = 2.5, lookReq = false, hidAv = 0 };
@@ -325,7 +335,9 @@ function TfcDeathApply(st, from)
                 if (k == "watchDistance") D.dist = (v < 2) ? 2.0 : (v > 20) ? 20.0 : v.tofloat();
                 else D.height = (v < -2) ? -2.0 : (v > 10) ? 10.0 : v.tofloat();
             } else TfcNetLog("settings (" + from + "): " + k + " must be a number - ignored");
-        } else TfcNetLog("settings (" + from + "): unknown setting \"" + k + "\" - ignored");
+        } else if (k == "partnerMarker") TfcHudSetMarker(v, from);   // your own choice
+        else if (k == "gold" || k == "shop") {}                         // the proxy reads these
+        else TfcNetLog("settings (" + from + "): unknown setting \"" + k + "\" - ignored");
     }
 }
 
@@ -469,13 +481,13 @@ function TfcPartnerGone(plr, how)
 {
     local D = ::TfcDeath;
     if (Networking.MyPlayerNum() == 1) {
-        DarkUI.TextMessage((how == "out") ? "The other player left the mission. You can carry on alone."
-                                          : "The other player's game was lost. You can carry on alone.", 0, 8000);
+        TfcSay((how == "out") ? "The other player left the mission. You can carry on alone."
+                                          : "The other player's game was lost. You can carry on alone.", 8000);
         D.mode = "endMission";   // alone again: dying ends the mission, as in the original game
         if (D.dead) TfcEndMissionNow("partner gone while this player was dead");
     } else if (!::TfcLink.ending) {
         ::TfcLink.ending = true;
-        DarkUI.TextMessage("The host has left. The guards only move on the host's computer, so this mission ends here.", 0, 8000);
+        TfcSay("The host has left. The guards only move on the host's computer, so this mission ends here.", 8000);
         ::TfcLink.endAt = ::TfcNet.tick + 7;   // TfcLinkPoll ends the mission then
     }
     TfcNetLog("link: partner " + how);
@@ -501,10 +513,10 @@ function TfcLinkPoll(plr)
         ::TfcLink.ending = true;
         TfcEndMissionNow("the host's mission ended");
     }
-    else if (st == "hostmenu") DarkUI.TextMessage("The host is in the game menu. The guards wait until the host comes back.", 0, 5000);
-    else if (st == "hostback") DarkUI.TextMessage("The host is back.", 0, 2500);
-    else if (st == "nosave") DarkUI.TextMessage("In co-op only the host can save.", 0, 4000);
-    else if (st == "noload") DarkUI.TextMessage("Loading isn't possible during a co-op mission.", 0, 4000);
+    else if (st == "hostmenu") TfcSay("The host is in the game menu. The guards wait until the host comes back.", 5000);
+    else if (st == "hostback") TfcSay("The host is back.", 2500);
+    else if (st == "nosave") TfcSay("In co-op only the host can save.", 4000);
+    else if (st == "noload") TfcSay("Loading isn't possible during a co-op mission.", 4000);
 }
 
 // The mission being played, as the Co-op pages show it: "Lord Bafford's Manor, Expert".
@@ -842,7 +854,7 @@ function TfcWaitMessage()
         t = (p.state == 3) ? "Waiting for " + p.name + ", who is still in the briefing or the shop."
                            : "Waiting for " + p.name + " to join the mission.";
     else t = "Joining " + p.name + "'s mission...";
-    DarkUI.TextMessage(t, 0, 600000);
+    TfcSay(t, 600000, "wait");
     ::TfcNet.waitShown = true;
 }
 
@@ -851,8 +863,217 @@ function TfcWaitOver()
     if (!::TfcNet.waitShown || TfcQ("tp_coop_sync") != 1) return;
     ::TfcNet.waitShown = false;
     local p = TfcPartnerInfo(), name = (p != null) ? p.name : "The other player";
-    DarkUI.TextMessage((Networking.MyPlayerNum() == 1) ? name + " is in the mission too." : "You're in " + name + "'s mission.", 0, 3000);
+    TfcSay((Networking.MyPlayerNum() == 1) ? name + " is in the mission too." : "You're in " + name + "'s mission.", 4000, "wait");
 }
+
+// ---- v14: co-op HUD - message panel, partner name tag and off-screen arrow -------------------------------
+// Drawn by our own overlay handler (DarkOverlay, canvas 853x480 at any resolution; text is crisp, bitmaps
+// are scaled with the canvas). The panel sits top left: a dark see-through box (intrface/TFC_panel<N>.png,
+// N = 0..3 from solid to faint, used to fade out) with a gold bar on its left, up to 3 messages.
+// The partner marker is each player's own setting partnerMarker: "both" (name over them when they're on
+// screen, an arrow at the screen edge when not), "tag", "arrow" or "none". The name is greyed when a wall is
+// between you. Bitmaps outlive the scripts, so they are loaded once and let go in OnEndScript.
+// A co-op message: shown in the panel for ms milliseconds (game time; it waits while the game is paused).
+function TfcSay(text, ms, key = null)
+{
+    local H = ::TfcHud, now = Engine.SimTime();
+    for (local i = H.msgs.len() - 1; i >= 0; i--)
+        if (H.msgs[i].text == text || (key != null && H.msgs[i].key == key)) H.msgs.remove(i);
+    H.msgs.append({ text = text, until = now + ms, lines = null, key = key });
+    while (H.msgs.len() > 3) H.msgs.remove(0);
+    print("[COOP] says: " + text);
+}
+
+function TfcHudBitmaps()
+{
+    local H = ::TfcHud;
+    if (H.bms != null) return H.bms;
+    H.bms = [];
+    for (local i = 0; i < 4; i++) {
+        local bm = -1;
+        try { bm = DarkOverlay.GetBitmap("TFC_panel" + i, "intrface\\"); } catch (e) {}
+        H.bms.append(bm);
+    }
+    return H.bms;
+}
+
+function TfcHudRelease()
+{
+    local H = ::TfcHud;
+    if (H.bms == null) H.bms = [];
+    foreach (bm in H.bms) if (bm >= 0) try { DarkOverlay.FlushBitmap(bm); } catch (e) {}
+    H.bms = null;
+    foreach (i, bm in H.arrows) if (bm >= 0) try { DarkOverlay.FlushBitmap(bm); } catch (e) {}
+    H.arrows = {};
+}
+
+function TfcTextSize(s)
+{
+    local w = int_ref(), h = int_ref();
+    try { DarkOverlay.GetStringSize(s, w, h); return [w.tointeger(), h.tointeger()]; } catch (e) {}
+    return [s.len() * 6, 12];
+}
+
+// a see-through box: the panel picture tiled over the area (DrawSubBitmap clips the last tiles)
+function TfcBox(bm, x, y, w, h)
+{
+    if (bm < 0 || w <= 0 || h <= 0) return;
+    local sw = int_ref(), sh = int_ref();
+    DarkOverlay.GetBitmapSize(bm, sw, sh);
+    local tw = sw.tointeger(), th = sh.tointeger();
+    if (tw <= 0 || th <= 0) return;
+    for (local yy = 0; yy < h; yy += th)
+        for (local xx = 0; xx < w; xx += tw)
+            DarkOverlay.DrawSubBitmap(bm, x + xx, y + yy, 0, 0, (w - xx < tw) ? w - xx : tw, (h - yy < th) ? h - yy : th);
+}
+
+function TfcWrap(text, maxW)
+{
+    local out = [], line = "";
+    foreach (word in split(text, " ")) {
+        local next = (line == "") ? word : line + " " + word;
+        if (line != "" && TfcTextSize(next)[0] > maxW) { out.append(line); line = word; }
+        else line = next;
+    }
+    if (line != "") out.append(line);
+    return out;
+}
+
+const TFC_PANEL_X = 10;
+const TFC_PANEL_Y = 10;
+const TFC_PANEL_W = 300;     // text width before wrapping (canvas units)
+const TFC_FADE_MS = 700;
+
+function TfcDrawPanel()
+{
+    local H = ::TfcHud, now = Engine.SimTime();
+    for (local i = H.msgs.len() - 1; i >= 0; i--) if (H.msgs[i].until <= now) H.msgs.remove(i);
+    if (!H.msgs.len()) return;
+    local bms = TfcHudBitmaps(), lh = TfcTextSize("Ag")[1] + 2, y = TFC_PANEL_Y;
+    foreach (m in H.msgs) {
+        if (m.lines == null) m.lines = TfcWrap(m.text, TFC_PANEL_W);
+        local w = 0;
+        foreach (l in m.lines) { local lw = TfcTextSize(l)[0]; if (lw > w) w = lw; }
+        local left = m.until - now, f = (left >= TFC_FADE_MS) ? 1.0 : left.tofloat() / TFC_FADE_MS;   // 1 -> 0 while fading
+        local step = (f >= 1.0) ? 0 : (f > 0.66) ? 1 : (f > 0.33) ? 2 : 3;
+        local bh = m.lines.len() * lh + 8;
+        TfcBox(bms[step], TFC_PANEL_X, y, w + 20, bh);
+        local g = (0.25 + 0.75 * f);
+        DarkOverlay.SetTextColor((200 * g).tointeger(), (160 * g).tointeger(), (80 * g).tointeger());
+        DarkOverlay.DrawLine(TFC_PANEL_X, y, TFC_PANEL_X, y + bh - 1);
+        DarkOverlay.DrawLine(TFC_PANEL_X + 1, y, TFC_PANEL_X + 1, y + bh - 1);
+        DarkOverlay.SetTextColor((235 * g).tointeger(), (228 * g).tointeger(), (210 * g).tointeger());
+        local ty = y + 4;
+        foreach (l in m.lines) { DarkOverlay.DrawString(l, TFC_PANEL_X + 10, ty); ty += lh; }
+        y += bh + 4;
+    }
+}
+
+function TfcCanvas()
+{
+    local w = int_ref(), h = int_ref();
+    try { Engine.GetCanvasSize(w, h); return [w.tointeger(), h.tointeger()]; } catch (e) {}
+    return [853, 480];
+}
+
+function TfcHudLogOnce(key, s) { if (!(key in ::TfcHud.logged)) { ::TfcHud.logged[key] <- true; TfcNetLog("hud: " + s); } }
+
+// Where the partner is, seen from the camera: [left, up, forward] in feet (Dark: x/y flat, z up; heading
+// turns from +x towards +y; the view's pitch is positive looking down).
+function TfcCamSpace(p)
+{
+    local cp = Camera.GetPosition(), cf = Camera.GetFacing(), d = p - cp;
+    local h = cf.z * PI / 180.0, pt = cf.y; if (pt > 180) pt -= 360;
+    pt = pt * PI / 180.0;
+    local x1 = d.x * cos(h) + d.y * sin(h), y1 = -d.x * sin(h) + d.y * cos(h);
+    return [y1, x1 * sin(pt) + d.z * cos(pt), x1 * cos(pt) - d.z * sin(pt)];
+}
+
+// The arrow: intrface/TFC_arrow00..15.png, 16 directions clockwise from up, 20 canvas units wide (their .mtl
+// files scale 96 pixels down to that). Each direction is loaded the first time it's needed.
+const TFC_ARROW = 26;
+
+function TfcArrowBitmap(i)
+{
+    local H = ::TfcHud;
+    if (i in H.arrows) return H.arrows[i];
+    local bm = -1;
+    try { bm = DarkOverlay.GetBitmap(format("TFC_arrow%02d", i), "intrface\\"); } catch (e) {}
+    H.arrows[i] <- bm;
+    return bm;
+}
+
+function TfcDrawArrow(head, cw, ch)
+{
+    local c = TfcCamSpace(head), sx = -c[0], sy = -c[1];
+    local l = sqrt(sx * sx + sy * sy);
+    if (l < 0.001) { sx = 0.0; sy = 1.0; l = 1.0; }   // right behind (or on the same spot): point down
+    sx /= l; sy /= l;
+    // an oval inside the screen edge, kept clear of the health and light gem row at the bottom
+    local top = 28.0, bottom = ch - 70.0, side = 28.0;
+    local ox = cw / 2.0, oy = (top + bottom) / 2.0, rx = cw / 2.0 - side, ry = (bottom - top) / 2.0;
+    local k = 1.0 / sqrt((sx * sx) / (rx * rx) + (sy * sy) / (ry * ry));
+    local px = ox + sx * k, py = oy + sy * k;
+    local ang = atan2(sx, -sy) * 180.0 / PI;   // clockwise from up
+    if (ang < 0) ang += 360.0;
+    local i = ((ang + 11.25) / 22.5).tointeger() % 16;
+    local bm = TfcArrowBitmap(i);
+    if (bm >= 0) DarkOverlay.DrawBitmap(bm, (px - TFC_ARROW / 2).tointeger(), (py - TFC_ARROW / 2).tointeger());
+    TfcHudLogOnce("arrow", format("arrow drawn (partner left %.1f up %.1f ahead %.1f ft, direction %d, at %d,%d, bitmap %d)",
+                                  c[0], c[1], c[2], i, px.tointeger(), py.tointeger(), bm));
+}
+
+// The partner's head (their avatar's origin is at its middle, about 2.5 ft below the eyes): the tag goes just
+// above it, and an arrow aims at it, so someone on the same floor beside you gets a level arrow.
+function TfcDrawMarker()
+{
+    local H = ::TfcHud, D = ::TfcDeath;
+    if (H.marker == "none" || !H.live || ::TfcNet.kitRun || D.dead || D.partnerDead || Camera.IsRemote()) return;
+    local av = TfcPartnerAvatar();
+    if (!av) return;
+    local head = Object.Position(av) + vector(0, 0, 2.5), now = Engine.SimTime();
+    if (now - H.seenAt > 250) {   // is a wall between us? (4 times a second is plenty)
+        H.seenAt = now;
+        local hit = vector(), obj = object();
+        local r = Engine.ObjRaycast(Camera.GetPosition(), head - vector(0, 0, 1.0), hit, obj, 1, 0, ::TfcNet.player, av);
+        H.seen = (r != 1);
+    }
+    local cv = TfcCanvas(), cw = cv[0], ch = cv[1];
+    // on screen: in front of the view and projected inside the canvas (WorldToScreen is plain projection, so a
+    // partner behind a wall still gets the greyed name)
+    local sx = int_ref(), sy = int_ref(), on = false;
+    if (TfcCamSpace(head)[2] > 0.5) {
+        try { on = DarkOverlay.WorldToScreen(head, sx, sy); } catch (e) { on = false; }
+        if (on) on = sx.tointeger() >= 0 && sx.tointeger() <= cw && sy.tointeger() >= 0 && sy.tointeger() <= ch;
+    }
+    if (on) {
+        if (H.marker == "arrow") return;
+        local n = (H.name != "") ? H.name : "Partner", sz = TfcTextSize(n);
+        local top = sy.tointeger() - sz[1] - 8;
+        if (top < 2) top = 2; else if (top > ch - sz[1] - 2) top = ch - sz[1] - 2;
+        local x = sx.tointeger() - sz[0] / 2;
+        if (x < 2) x = 2; else if (x + sz[0] > cw - 2) x = cw - 2 - sz[0];
+        local bms = TfcHudBitmaps();
+        TfcBox(bms[H.seen ? 1 : 2], x - 5, top - 2, sz[0] + 10, sz[1] + 4);
+        if (H.seen) DarkOverlay.SetTextColor(240, 232, 212); else DarkOverlay.SetTextColor(150, 146, 136);
+        DarkOverlay.DrawString(n, x, top);
+        TfcHudLogOnce("tag", "name tag drawn (" + n + ") at " + x + "," + top + (H.seen ? "" : " behind a wall"));
+    } else if (H.marker != "tag") TfcDrawArrow(head, cw, ch);
+}
+
+class TfcHudOverlay extends IDarkOverlayHandler
+{
+    function DrawHUD()
+    {
+        ::TfcHud.drawn++;
+        try { TfcDrawMarker(); } catch (e) { TfcHudLogOnce("markerr", "marker error " + e); }
+        try { TfcDrawPanel(); } catch (e) { TfcHudLogOnce("panelerr", "panel error " + e); }
+    }
+}
+
+if ("g_TfcHudOverlay" in getroottable()) { try { DarkOverlay.RemoveHandler(::g_TfcHudOverlay); } catch (e) {} }
+::g_TfcHudOverlay <- TfcHudOverlay();
+DarkOverlay.AddHandler(::g_TfcHudOverlay);
 
 class ZZCoopNet extends SqRootScript
 {
@@ -861,6 +1082,9 @@ class ZZCoopNet extends SqRootScript
     {
         try { TfcShopMoney(); } catch (e) { print("[COOP] shop money error " + e); }
     }
+
+    // mission ending or a save being loaded: give back the HUD pictures (they outlive the scripts)
+    function OnEndScript() { try { TfcHudRelease(); } catch (e) {} }
 
     function OnBeginScript()
     {
@@ -916,6 +1140,8 @@ class ZZCoopNet extends SqRootScript
             ::TfcNet.tick++;
             try { TfcLinkPoll(self); } catch (e) { TfcNetLog("link poll error " + e); }
             try { TfcWaitOver(); } catch (e) {}
+            ::TfcHud.live = Networking.NumPlayers() >= 2 && TfcQ("tp_coop_sync") == 1;
+            if (::TfcHud.live && (::TfcHud.name == "" || ::TfcNet.tick % 10 == 0)) { local pi = TfcPartnerInfo(); if (pi != null) ::TfcHud.name = pi.name; }
             try { TfcLootReport(self); } catch (e) { TfcNetLog("loot report error " + e); }
             try { TfcLootMirror(self); } catch (e) { TfcNetLog("loot goals error " + e); }
             if (::TfcNet.tick % 5 == 2) try { TfcGearReport(self); } catch (e) { TfcNetLog("gear report error " + e); }
@@ -967,7 +1193,21 @@ class ZZCoopNet extends SqRootScript
                     // the mission and the client's mission must end as complete too
                     if (Networking.MyPlayerNum() == 2) { TfcNetLog("test: client quick save"); Debug.Command("quick_save", ""); }
                     else SetOneShotTimer("TfcTestWin", 8.0);
+                } else if (::TFC_TEST == "hud") {
+                    // HUD test: the client steps 8 ft ahead on the open street (the die_body spot), then the host
+                    // turns a quarter left every 3 s: the client is on its right, behind, left, then ahead again
+                    if (Networking.MyPlayerNum() == 2) {
+                        Object.Teleport(self, Object.ObjectToWorld(self, vector(8.0, 0, 0)), Object.Facing(self));
+                        TfcSlog("hud test: client stepped 8 ft ahead");
+                    } else { ::TfcNet.hudPhase <- 0; ::TfcNet.hudH <- Object.Facing(self).z; }
                 } else if (::TFC_TEST != "econ") TfcPlaceTest(self, ::TFC_TEST);
+            }
+            if (("hudPhase" in ::TfcNet) && ::TfcNet.hudPhase < 4 && ::TfcNet.tick >= 11 + 3 * ::TfcNet.hudPhase) {
+                local ph = ++::TfcNet.hudPhase;
+                Object.Teleport(self, Object.Position(self), vector(0, 0, ::TfcNet.hudH + 90.0 * ph));
+                if ("arrow" in ::TfcHud.logged) delete ::TfcHud.logged.arrow;
+                if ("tag" in ::TfcHud.logged) delete ::TfcHud.logged.tag;
+                TfcSlog("hud test: phase " + ph + " (host turned " + (90 * ph) + " degrees left)");
             }
             if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "econ")
                 try { TfcEconTick(self); } catch (e) { TfcNetLog("econ error " + e); }
@@ -994,7 +1234,7 @@ class ZZCoopNet extends SqRootScript
             Debug.Command("tfcoop_unfade");
             if (!D.cam) {
                 try { TfcWatchPartner(self); } catch (e) { TfcNetLog("death: watch error " + e); }
-                DarkUI.TextMessage((D.mode == "respawn") ? format("You are dead. You'll be back in %d seconds.", D.delay.tointeger()) : "You are dead. You can watch your partner.", 0, 5000);
+                TfcSay((D.mode == "respawn") ? format("You are dead. You'll be back in %d seconds.", D.delay.tointeger()) : "You are dead. You can watch your partner.", 5000);
             }
         } else if (n == "TfcLook") {   // the dead player watches through our eyes: send our camera pitch
             if (!::TfcDeath.lookReq) return;
@@ -1060,10 +1300,10 @@ class ZZCoopNet extends SqRootScript
         TfcNetLog("death: partner died (" + how + ")");
         if (how == "end" || how == "all") {
             // they end the mission for both in 3 s and send TfcEndNow as they do (OnTfcPartnerEndNow)
-            DarkUI.TextMessage((how == "end") ? "Your partner has been killed. The mission is lost." : "You have both been killed. The mission is lost.", 0, 4000);
+            TfcSay((how == "end") ? "Your partner has been killed. The mission is lost." : "You have both been killed. The mission is lost.", 4000);
             D.ending = true;
             SetOneShotTimer("TfcEndFallback", 8.0);
-        } else DarkUI.TextMessage((how == "respawn") ? "Your partner has been killed. They'll be back soon." : "Your partner has been killed.", 0, 4000);
+        } else TfcSay((how == "respawn") ? "Your partner has been killed. They'll be back soon." : "Your partner has been killed.", 4000);
         if (("TFC_TEST" in getroottable()) && ::TFC_TEST.find("die_watch") == 0 && Networking.MyPlayerNum() == 1 && !D.dead)
             SetOneShotTimer("TfcKill", 10.0);   // test: the host dies too, 10 s later -> both dead
     }
@@ -1083,7 +1323,7 @@ class ZZCoopNet extends SqRootScript
     {
         ::TfcDeath.partnerDead = false;
         TfcNetLog("death: partner is back (" + message().data + ")");
-        DarkUI.TextMessage("Your partner is back.", 0, 3000);
+        TfcSay("Your partner is back.", 3000);
     }
 
     // something entered (or merged into) Garrett's inventory: log exactly what it was

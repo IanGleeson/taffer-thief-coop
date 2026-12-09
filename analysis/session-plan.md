@@ -130,3 +130,12 @@ User: hide the shop-run flash; "check and fix" the open items; "an option to sha
 - Loot objectives: counted on the host from both players' loot (local stand-in purses for the client's, taken off before the next shop).
 - Shop stock: the two shops were the same stock (logged per copy); only the screen order looked different. New host setting: shared stock, live both ways.
 - Not handled: an item sold out on one copy can't come back when the partner sells theirs back; a sold-back single (non-stack) item doesn't return.
+
+### Co-op HUD, partner marker, Mods-menu picture (v14, 9 December 2026)
+
+User: "name tag or arrow for your partner - config setting for which/both/none", "a nicer message panel", "a Mods-menu picture".
+
+- Messages: a see-through panel top left with a gold bar, up to three lines that fade out; it also draws while the game waits for the partner.
+- Partner marker: each player's own setting (Settings page and `partnerMarker` in tp_coop.json): name over the partner's head (grey behind walls), an arrow at the screen edge when they are off screen, both, or none.
+- Mods menu: the game never showed modimage.png for mods in the mods folder (its loader loses the name). The proxy fixes that whenever dxgi.dll is in the game folder, so the Co-op picture is there before the mod is enabled, and the other Taffer mods show theirs too.
+- Known: turning instantly (a script teleport) can show the arrow for one frame before the name; with the mouse that frame doesn't happen.

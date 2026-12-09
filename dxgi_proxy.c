@@ -1636,11 +1636,113 @@ static int CoopModEnabled(void)
     return on;
 }
 
+// --- Mods menu pictures (v14) -------------------------------------------------------------------------
+// Extras > Mods shows a mod's modimage.png through the address mod://<mod name>. For a mod in the game's
+// mods folder that name is "kpf:/mods/<file>", and the menu's texture loader (kexShock2RmlContainer::
+// LoadTexture) loses it while taking the address apart: its zip reader LoadBinaryFromZip_Internal(zipPath,
+// name, &data, &size) is asked for "<game>\.kpf" and "<game>\.zip" (seen in a probe run), so every local mod
+// got the default picture. Two detours fix it: LoadTexture's entry notes the mod file name of a
+// "mod://kpf:/mods/<file>" address (for that thread), and the zip reader, given "<game>\.kpf" right after,
+// is pointed at <game>\mods\<file>.kpf when that file exists. Everything else passes through untouched.
+// This is installed even while the co-op mod is switched off (it only reads, and only for the Mods page), so
+// the picture is there before the mod is enabled; every mod in the mods folder with a modimage.png gets its own.
+#define RVA_ZIP_LOAD 0x49CC40u
+#define RVA_RML_LOADTEX 0x5B0B20u
+static const unsigned char ZIPLOAD_BYTES[5] = { 0x48, 0x89, 0x4C, 0x24, 0x08 };   // mov [rsp+8],rcx
+static const unsigned char LOADTEX_BYTES[5] = { 0x48, 0x89, 0x5C, 0x24, 0x08 };   // mov [rsp+8],rbx
+static char g_gameDir[MAX_PATH];
+static CRITICAL_SECTION g_zipCs;
+static DWORD g_picThread;            // the thread that last asked LoadTexture for a mod:// picture
+static char g_picName[64];           // its mod file name ("tfcoop"), "" for any other address
+static char g_picPath[MAX_PATH];     // <game>\mods\<name>.kpf for the zip reader
+
+// LoadTexture(this, out, const std::string &url): note which mod a mod://kpf:/mods/<file> address is for
+static void __cdecl NoteModPicture(const unsigned long long *url)
+{
+    char name[64] = "";
+    __try {
+        const char *s = (url[3] > 15) ? (const char *)url[0] : (const char *)url;   // MSVC std::string
+        size_t n = (size_t)url[2];
+        if (n > 16 && n < 16 + sizeof name && _strnicmp(s, "mod://kpf:/mods/", 16) == 0) {
+            memcpy(name, s + 16, n - 16); name[n - 16] = 0;
+            if (strpbrk(name, "\\/:.")) name[0] = 0;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) { name[0] = 0; }
+    EnterCriticalSection(&g_zipCs);
+    g_picThread = GetCurrentThreadId();
+    strcpy_s(g_picName, sizeof g_picName, name);
+    LeaveCriticalSection(&g_zipCs);
+}
+
+static const char *__cdecl ZipPathFix(const char *path)
+{
+    size_t n = 0;
+    __try { n = path ? strlen(path) : 0; } __except (EXCEPTION_EXECUTE_HANDLER) { return path; }
+    if (n < 5 || _stricmp(path + n - 5, "\\.kpf") != 0) return path;
+    const char *out = path;
+    EnterCriticalSection(&g_zipCs);
+    if (g_picName[0] && g_picThread == GetCurrentThreadId()) {
+        _snprintf_s(g_picPath, sizeof g_picPath, _TRUNCATE, "%s\\mods\\%s.kpf", g_gameDir, g_picName);
+        DWORD a = GetFileAttributesA(g_picPath);
+        if (a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY)) out = g_picPath;
+        Log("mods page: picture of %s %s", g_picName, (out == path) ? "- no such file in mods" : "read from the mods folder");
+        g_picName[0] = 0;
+    }
+    LeaveCriticalSection(&g_zipCs);
+    return out;
+}
+
+// A detour at a function's first 5 bytes (one whole instruction, copied to the trampoline): fn is called with
+// rcx = the original rcx (argReg 0) or r8 (argReg 2); with useResult, rax replaces rcx before the original runs.
+static int EntryDetour(unsigned char *at, const unsigned char *orig, void *fn, int argReg, int useResult, const char *what)
+{
+    __try { if (memcmp(at, orig, 5) != 0) { Log("%s: original bytes differ - not installed", what); return 0; } }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+    unsigned char *t = (unsigned char *)AllocNear(at);
+    if (!t) return 0;
+    unsigned char *p = t;
+    *p++ = 0x51; *p++ = 0x52; *p++ = 0x41; *p++ = 0x50; *p++ = 0x41; *p++ = 0x51;   // push rcx, rdx, r8, r9
+    *p++ = 0x48; *p++ = 0x83; *p++ = 0xEC; *p++ = 0x28;                             // sub rsp,28h (aligned)
+    if (argReg == 2) { *p++ = 0x4C; *p++ = 0x89; *p++ = 0xC1; }                     // mov rcx,r8
+    *p++ = 0x48; *p++ = 0xB8; *(unsigned long long *)p = (unsigned long long)(ULONG_PTR)fn; p += 8;
+    *p++ = 0xFF; *p++ = 0xD0;                                                       // call rax
+    *p++ = 0x48; *p++ = 0x83; *p++ = 0xC4; *p++ = 0x28;                             // add rsp,28h
+    *p++ = 0x41; *p++ = 0x59; *p++ = 0x41; *p++ = 0x58; *p++ = 0x5A; *p++ = 0x59;   // pop r9, r8, rdx, rcx
+    if (useResult) { *p++ = 0x48; *p++ = 0x89; *p++ = 0xC1; }                       // mov rcx,rax
+    memcpy(p, orig, 5); p += 5;                                                     // the original first instruction
+    *p++ = 0xE9; *(int *)p = (int)((at + 5) - (p + 4)); p += 4;                     // jmp back
+    FlushInstructionCache(GetCurrentProcess(), t, (SIZE_T)(p - t));
+    long long rel = (long long)(t - (at + 5));
+    if (rel > 0x7FFFFFFFLL || rel < -0x80000000LL) return 0;
+    unsigned char patch[5];
+    patch[0] = 0xE9; *(int *)(patch + 1) = (int)rel;
+    DWORD old;
+    if (!VirtualProtect(at, sizeof patch, PAGE_EXECUTE_READWRITE, &old)) return 0;
+    memcpy(at, patch, sizeof patch);
+    VirtualProtect(at, sizeof patch, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), at, sizeof patch);
+    return 1;
+}
+
+static void InstallModPictures(unsigned char *img)   // DllMain: no game threads yet
+{
+    // the zip reader first: if only the note got in, nothing would read it
+    if (!EntryDetour(img + RVA_ZIP_LOAD, ZIPLOAD_BYTES, (void *)ZipPathFix, 0, 1, "mods page (zip reader)")) return;
+    if (EntryDetour(img + RVA_RML_LOADTEX, LOADTEX_BYTES, (void *)NoteModPicture, 2, 0, "mods page (texture loader)"))
+        Log("mods page: pictures of mods in the mods folder enabled");
+}
+
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
 {
     (void)reserved;
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(inst);
+        InitializeCriticalSection(&g_zipCs);
+        {
+            DWORD gn = GetModuleFileNameA(NULL, g_gameDir, MAX_PATH);
+            char *gs = (gn && gn < MAX_PATH) ? strrchr(g_gameDir, '\\') : NULL;
+            if (gs) *gs = 0; else g_gameDir[0] = 0;
+        }
         const char *cmd = GetCommandLineA();
         int viaArg = cmd && strstr(cmd, "-multiplayer") != NULL;
         int viaMod = CoopModEnabled();
@@ -1648,7 +1750,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
             InitializeCriticalSection(&g_sesCs);
             OpenLog();
             unsigned char *img = (unsigned char *)GetModuleHandleW(NULL);
-            Log("tfcoop proxy v13 loaded (%s), image base %p", viaMod ? "tfcoop mod enabled" : "-multiplayer", img);
+            Log("tfcoop proxy v14 loaded (%s), image base %p", viaMod ? "tfcoop mod enabled" : "-multiplayer", img);
             int ok = 1;
             // the engine stops at start-up with an error dialog when it mounts a <game>\local that isn't there
             // (seen 2026-12-09 in a one-copy test without the menu files): only mount it when it exists
@@ -1670,6 +1772,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
             HANDLE h = CreateThread(NULL, 0, Worker, NULL, 0, NULL);
             if (h) CloseHandle(h);
         }
+        if (g_gameDir[0]) InstallModPictures((unsigned char *)GetModuleHandleW(NULL));
     }
     return TRUE;
 }

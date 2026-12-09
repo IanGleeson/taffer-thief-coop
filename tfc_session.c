@@ -75,6 +75,7 @@ static struct {
     int modCount;
     // death settings (host's apply to both; watchView is each player's own)
     char onDeath[16], respawnAt[16], watchView[16];
+    char marker[8];          // v14: partnerMarker both / tag / arrow / none (each player's own)
     int respawnDelay;
     double watchDistance, watchHeight; int haveDistance, haveHeight;
     char hostSettings[64];   // client: the host's "onDeath|delay|at|gold"
@@ -273,12 +274,15 @@ static int JsonNum(const char *t, const char *key, double *v)   // "key": 12.5
     return sscanf_s(p + 1, " %lf", v) == 1;
 }
 
+static int MarkerOk(const char *s) { return !strcmp(s, "both") || !strcmp(s, "tag") || !strcmp(s, "arrow") || !strcmp(s, "none"); }
+
 static void SettingsLoad(void)   // session thread, at start
 {
     strcpy_s(S.onDeath, sizeof S.onDeath, "respawn"); S.respawnDelay = 10;
     strcpy_s(S.respawnAt, sizeof S.respawnAt, "partner"); strcpy_s(S.watchView, sizeof S.watchView, "thirdPerson");
     strcpy_s(S.gold, sizeof S.gold, "own");
     strcpy_s(S.shop, sizeof S.shop, "separate");
+    strcpy_s(S.marker, sizeof S.marker, "both");
     char path[MAX_PATH], *t = NULL; DWORD n = 0; double v;
     SettingsPath(path, sizeof path);
     if (!ReadWholeFile(path, &t, &n)) return;
@@ -288,6 +292,7 @@ static void SettingsLoad(void)   // session thread, at start
     if (JsonStr(t, "watchView", s, sizeof s)) strcpy_s(S.watchView, sizeof S.watchView, s);
     if (JsonStr(t, "gold", s, sizeof s) && (!strcmp(s, "own") || !strcmp(s, "shared") || !strcmp(s, "split"))) strcpy_s(S.gold, sizeof S.gold, s);
     if (JsonStr(t, "shop", s, sizeof s) && (!strcmp(s, "separate") || !strcmp(s, "shared"))) strcpy_s(S.shop, sizeof S.shop, s);
+    if (JsonStr(t, "partnerMarker", s, sizeof s) && MarkerOk(s)) strcpy_s(S.marker, sizeof S.marker, s);
     if (JsonNum(t, "respawnDelay", &v)) S.respawnDelay = (int)v;
     if (JsonNum(t, "watchDistance", &v)) { S.watchDistance = v; S.haveDistance = 1; }
     if (JsonNum(t, "watchHeight", &v)) { S.watchHeight = v; S.haveHeight = 1; }
@@ -296,13 +301,13 @@ static void SettingsLoad(void)   // session thread, at start
 
 static void SettingsSave(void)   // lock held
 {
-    char body[600], path[MAX_PATH], extra[120] = "";
+    char body[700], path[MAX_PATH], extra[120] = "";
     if (S.haveDistance) _snprintf_s(extra, sizeof extra, _TRUNCATE, ",\n    \"watchDistance\": %g", S.watchDistance);
     if (S.haveHeight) { size_t at = strlen(extra); _snprintf_s(extra + at, sizeof extra - at, _TRUNCATE, ",\n    \"watchHeight\": %g", S.watchHeight); }
     _snprintf_s(body, sizeof body, _TRUNCATE,
         "{\n  \"_about\": \"Written by the Co-op page (Settings). Values here are laid over the mod's own config/tp_coop.json.\",\n"
-        "  \"settings\": {\n    \"onDeath\": \"%s\",\n    \"respawnDelay\": %d,\n    \"respawnAt\": \"%s\",\n    \"watchView\": \"%s\",\n    \"gold\": \"%s\",\n    \"shop\": \"%s\"%s\n  }\n}\n",
-        S.onDeath, S.respawnDelay, S.respawnAt, S.watchView, S.gold, S.shop, extra);
+        "  \"settings\": {\n    \"onDeath\": \"%s\",\n    \"respawnDelay\": %d,\n    \"respawnAt\": \"%s\",\n    \"watchView\": \"%s\",\n    \"gold\": \"%s\",\n    \"shop\": \"%s\",\n    \"partnerMarker\": \"%s\"%s\n  }\n}\n",
+        S.onDeath, S.respawnDelay, S.respawnAt, S.watchView, S.gold, S.shop, S.marker, extra);
     SettingsPath(path, sizeof path);
     if (!WriteWholeFile(path, body, (DWORD)strlen(body))) Log("settings: could not write %s", path);
     else Log("settings: %s %d %s %s, gold %s, shop %s", S.onDeath, S.respawnDelay, S.respawnAt, S.watchView, S.gold, S.shop);
@@ -711,6 +716,7 @@ static void WriteState(void)   // session thread; takes the lock itself
     PutStr(body, sizeof body, "hostsettings", S.hostSettings);
     PutStr(body, sizeof body, "gold", S.gold);
     PutStr(body, sizeof body, "shop", S.shop);
+    PutStr(body, sizeof body, "partnerMarker", S.marker);
     Put(body, sizeof body, "shopseq = %d, shoplog = { ", S.shopSeq);
     for (int i = 0; i < S.nShop; i++) { char q[300]; LuaStr(q, sizeof q, S.shopLog[i]); Put(body, sizeof body, "%s, ", q); }
     Put(body, sizeof body, "}, ");
@@ -1262,6 +1268,7 @@ static void __cdecl CmdSet(const char *arg)   // key=value, checked
     else if (!strcmp(k, "respawnDelay") && atoi(v) >= 3 && atoi(v) <= 300) S.respawnDelay = atoi(v);
     else if (!strcmp(k, "gold") && (!strcmp(v, "own") || !strcmp(v, "shared") || !strcmp(v, "split"))) strcpy_s(S.gold, sizeof S.gold, v);
     else if (!strcmp(k, "shop") && (!strcmp(v, "separate") || !strcmp(v, "shared"))) strcpy_s(S.shop, sizeof S.shop, v);
+    else if (!strcmp(k, "partnerMarker") && MarkerOk(v)) strcpy_s(S.marker, sizeof S.marker, v);
     else ok = 0;
     if (ok) { SettingsSave(); S.reqSettings = 1; S.dirty = 1; }
     SesUnlock();

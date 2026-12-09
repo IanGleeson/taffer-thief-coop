@@ -1,12 +1,13 @@
 {
-  "_about": "Co-op settings. To change them, put a file with this name in Saved Games/Nightdive Studios/Thief Remastered containing only what you want to change, e.g. { \"settings\": { \"onDeath\": \"watch\" } }. The host's onDeath, respawnDelay and respawnAt are used by both players; watchView, watchDistance and watchHeight are each player's own. Mistakes are reported in darkscript.log and skipped.",
+  "_about": "Co-op settings. To change them, put a file with this name in Saved Games/Nightdive Studios/Thief Remastered containing only what you want to change, e.g. { \"settings\": { \"onDeath\": \"watch\" } }. The host's onDeath, respawnDelay and respawnAt are used by both players; watchView, watchDistance, watchHeight and partnerMarker are each player's own. Mistakes are reported in darkscript.log and skipped.",
   "_help": {
     "onDeath": "What happens when one player dies. \"endMission\": the mission fails for both of you, as in the original game. \"watch\": the dead player follows the other player's view until the mission ends; if both die, the mission fails. \"respawn\": the dead player follows the other player's view for respawnDelay seconds, then comes back at respawnAt; if both are dead at once, the mission fails.",
     "respawnDelay": "Seconds before a dead player comes back (respawn only), 3 to 300.",
     "respawnAt": "Where a dead player comes back (respawn only). \"partner\": a spot the other player passed through a few seconds earlier. \"start\": where the mission started. \"deathSpot\": where they died.",
     "watchView": "How a dead player sees the other one (watch, and while waiting to respawn). This is your own choice: the host's file doesn't change it. \"thirdPerson\": from behind them. \"firstPerson\": through their eyes.",
     "watchDistance": "thirdPerson only: how far behind the other player the view is, in feet (2 to 20).",
-    "watchHeight": "thirdPerson only: how high above the other player's middle the view is, in feet (-2 to 10)."
+    "watchHeight": "thirdPerson only: how high above the other player's middle the view is, in feet (-2 to 10).",
+    "partnerMarker": "How you see where the other player is. This is your own choice. \"both\": their name over them when they are on your screen, and an arrow at the edge of the screen pointing their way when they are not. \"tag\": only the name. \"arrow\": only the arrow. \"none\": neither. The name turns grey while a wall is between you."
   },
   "settings": {
     "onDeath": "respawn",
@@ -14,6 +15,7 @@
     "respawnAt": "partner",
     "watchView": "thirdPerson",
     "watchDistance": 6,
-    "watchHeight": 2.5
+    "watchHeight": 2.5,
+    "partnerMarker": "both"
   }
 }
