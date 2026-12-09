@@ -77,6 +77,8 @@ class ZZAvatarPuppet extends SqRootScript
     function OnTfcDead() { SendMessage(::TfcNet.player, "TfcPartnerDead", message().data); }
     function OnTfcAlive() { SendMessage(::TfcNet.player, "TfcPartnerAlive", message().data); }
     function OnTfcEndNow() { SendMessage(::TfcNet.player, "TfcPartnerEndNow", message().data); }
+    function OnTfcLookReq() { SendMessage(::TfcNet.player, "TfcPartnerLookReq", message().data); }
+    function OnTfcLook() { ::TfcApplyLook(message().data); }
     function OnTfcCfg() { try { ::TfcDeathFromHost(message().data); } catch (e) { print("[COOP] settings from host error " + e); } }
 
     function OnTfcPos()

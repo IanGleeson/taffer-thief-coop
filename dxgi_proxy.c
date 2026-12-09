@@ -501,6 +501,69 @@ static int InstallEndMissionGate(unsigned char *img)
     return 1;
 }
 
+// --- a dead player's avatar lies down (v8) -----------------------------------------------------------
+// The ghost code picks the remote player's motion from its player mode (FUN_140193AF0(ghost, motionDone)
+// returns motion tags); mode 7 (dead) falls through to "stand", so a dead player stood on the other
+// machine. Hook: for a player ghost in mode 7 return "crumple, die" once (the humanoid death fall), then no new
+// motion, so the body keeps the last frame. Any other mode runs the original (which also clears our mark).
+#define RVA_GHOST_TAGS 0x193AF0u
+static const unsigned char GTAGS_BYTES[7] = { 0x40, 0x53, 0x55, 0x56, 0x57, 0x41, 0x56 };   // push rbx/rbp/rsi/rdi/r14
+// "crumple" alone, "die" and "die, direction 0" match nothing for a humanoid (it keeps standing);
+// "crumple, die" is the death fall (run db2, 9 December 2026)
+static const char g_deadTags[] = "crumple, die";
+static volatile unsigned long g_crumples;
+
+static ULONG_PTR __cdecl GhostTagsHook(unsigned char *g, int motionDone)
+{
+    (void)motionDone;
+    if ((*(unsigned *)(g + 8) & 3) != 3 || g[0x2C] != 7) return 0;   // not a dead player ghost: original
+    if (g[0x7C] == 0x77) return 1;                                    // already fallen: nothing new
+    g[0x7C] = 0x77;
+    if (++g_crumples <= 20) Log("death: avatar %d (dead player) plays '%s'", *(int *)g, g_deadTags);
+    return (ULONG_PTR)g_deadTags;
+}
+
+static int InstallGhostTagsHook(unsigned char *img)
+{
+    unsigned char *at = img + RVA_GHOST_TAGS;
+    if (memcmp(at, GTAGS_BYTES, sizeof GTAGS_BYTES) != 0) { Log("death: ghost tag bytes differ - dead avatars stay standing"); return 0; }
+    unsigned char *t = (unsigned char *)AllocNear(at);
+    if (!t) return 0;
+    unsigned char *p = t;
+    *p++ = 0x51; *p++ = 0x52;                                                       // push rcx / push rdx
+    *p++ = 0x48; *p++ = 0x83; *p++ = 0xEC; *p++ = 0x28;                             // sub rsp,28h
+    *p++ = 0x48; *p++ = 0xB8; *(unsigned long long *)p = (unsigned long long)(ULONG_PTR)GhostTagsHook; p += 8;
+    *p++ = 0xFF; *p++ = 0xD0;                                                       // call rax
+    *p++ = 0x48; *p++ = 0x83; *p++ = 0xC4; *p++ = 0x28;                             // add rsp,28h
+    *p++ = 0x5A; *p++ = 0x59;                                                       // pop rdx / pop rcx
+    *p++ = 0x48; *p++ = 0x85; *p++ = 0xC0;                                          // test rax,rax
+    *p++ = 0x74; *p++ = 0x0B;                                                       // jz original (+11)
+    *p++ = 0x48; *p++ = 0x83; *p++ = 0xF8; *p++ = 0x01;                             // cmp rax,1
+    *p++ = 0x75; *p++ = 0x02;                                                       // jne +2 (return the tags)
+    *p++ = 0x31; *p++ = 0xC0;                                                       // xor eax,eax (NULL: no new motion)
+    *p++ = 0xC3;                                                                    // ret
+    *p++ = 0x90; *p++ = 0x90;                                                       // (pad to keep the jz target simple)
+    memcpy(p, GTAGS_BYTES, sizeof GTAGS_BYTES); p += sizeof GTAGS_BYTES;            // original: the 5 pushes
+    *p++ = 0xFF; *p++ = 0x25; *(int *)p = 0; p += 4;
+    *(unsigned long long *)p = (unsigned long long)(ULONG_PTR)(at + sizeof GTAGS_BYTES); p += 8;
+    FlushInstructionCache(GetCurrentProcess(), t, (SIZE_T)(p - t));
+    long long rel = (long long)(t - (at + 5));
+    if (rel > 0x7FFFFFFFLL || rel < -0x80000000LL) return 0;
+    unsigned char patch[7];
+    patch[0] = 0xE9; *(int *)(patch + 1) = (int)rel; patch[5] = 0x90; patch[6] = 0x90;
+    HANDLE hs[1024];
+    int n = SuspendOthers(hs, 1024, at, at + sizeof patch);
+    if (n < 0) return 0;
+    DWORD old;
+    VirtualProtect(at, sizeof patch, PAGE_EXECUTE_READWRITE, &old);
+    memcpy(at, patch, sizeof patch);
+    VirtualProtect(at, sizeof patch, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), at, sizeof patch);
+    for (int i = 0; i < n; i++) { ResumeThread(hs[i]); CloseHandle(hs[i]); }
+    Log("death: dead-avatar motion hook installed at %p (trampoline %p)", at, t);
+    return 1;
+}
+
 static int __cdecl ConvAllowed(int convObj)
 {
     unsigned char *img = g_img;
@@ -715,7 +778,7 @@ static DWORD WINAPI Worker(LPVOID unused)
     if (FlagFile("tfcoop_noloop400.txt")) Log("loop: 0x400 sender disabled by flag file (old hand-copied path)");
     else g_loop400 = InstallLoopHook(img);
     if (FlagFile("tfcoop_nodeathgate.txt")) Log("death: EndMission gate disabled by flag file");
-    else InstallEndMissionGate(img);
+    else { InstallEndMissionGate(img); InstallGhostTagsHook(img); }
     if (FlagFile("tfcoop_nopickupgate.txt")) Log("pickup gate patch disabled by flag file");
     else PatchVerified(img + RVA_PICKUP_GATE, PICKUP_OLD, PICKUP_NEW, sizeof PICKUP_OLD, "pickup gate");
 
