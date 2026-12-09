@@ -526,6 +526,76 @@ function TfcMissionText()
     return (diff == "") ? title : title + ", " + diff;
 }
 
+// Test econ (coop_run econ test=econ): checks for each player having their own gold and shop.
+//  1. a loot pickup by the client (real frob, the harness right-clicks): where does the loot go on each
+//     copy, and do the loot and money values change on the client's own copy?
+//  2. quest variables set on one copy (campaign and mission): do they reach the other copy?
+// Then the host completes the mission (the client follows), so both get a debrief and the next shop.
+function TfcEconState(plr, tag)
+{
+    local s = "econ " + tag + ":";
+    foreach (q in ["DrSMoneyStart", "DrSMoneySpent", "DrSShopItems", "DrSLootTotal", "DrSCmLoot", "DrSCmLootTotal",
+                   "DrSCmMoneySpent", "TOTAL_LOOT", "tfc_qt_both", "tfc_qt_c", "tfc_qt_m", "tfc_qt_h"])
+        s += " " + q + "=" + (Quest.Exists(q) ? Quest.Get(q) + "" : "-");
+    TfcNetLog(s);
+    local holders = [[plr, "own player"]], pav = TfcPartnerAvatar();
+    if (pav) holders.append([pav, "partner avatar"]);
+    foreach (h in holders) {
+        local t = "", own = "-";
+        foreach (l in Link.GetAll("Contains", h[0])) {
+            local o = sLink(l).dest;
+            if (!Object.InheritsFrom(o, "IsLoot")) continue;
+            local v = "?";
+            try { v = Property.Get(o, "Loot", "Gold") + "/" + Property.Get(o, "Loot", "Gems") + "/" + Property.Get(o, "Loot", "Art"); } catch (e) {}
+            t += format(" %d %s (%s)", o, Object.GetName(Object.Archetype(o)), v);
+        }
+        try { if (Property.Possessed(h[0], "Loot")) own = Property.Get(h[0], "Loot", "Gold") + "/" + Property.Get(h[0], "Loot", "Gems") + "/" + Property.Get(h[0], "Loot", "Art"); } catch (e) {}
+        TfcNetLog("econ " + tag + " " + h[1] + " " + h[0] + ": Loot property " + own + "; loot carried:" + ((t == "") ? " none" : t));
+    }
+    if ("econItem" in ::TfcNet) {
+        local o = ::TfcNet.econItem, lk = Object.Exists(o) ? Link.GetOne("Contains", 0, o) : 0;
+        TfcNetLog("econ " + tag + " test loot: " + TfcDescribe(o) + (lk ? " held by " + sLink(lk).source : ""));
+    }
+}
+
+function TfcEconTick(plr)
+{
+    if (!("econT" in ::TfcNet)) {
+        if (::TfcNet.tick < 8 || Networking.NumPlayers() < 2) return;
+        ::TfcNet.econT <- 0;
+    }
+    local t = ::TfcNet.econT++, me = Networking.MyPlayerNum(), C = eQuestDataType.kQuestDataCampaign;
+    if (t == 0) {
+        Quest.Set("tfc_qt_both", 1, C);   // exists on both copies before the client changes it
+        // the test loot: the lowest-id loose hosted loot (the same object on both copies). Both players start
+        // on the same spot, so each copy puts it 2 ft in front of its own player, held in the air.
+        local o = 0;
+        for (local i = 1; i < 12000 && !o; i++)
+            if (Object.Exists(i) && Object.InheritsFrom(i, "IsLoot") && Object.HasMetaProperty(i, "TFC_NetHosted") && !Link.AnyExist("Contains", 0, i)) o = i;
+        ::TfcNet.econItem <- o;
+        if (o) {
+            Object.Teleport(o, Object.ObjectToWorld(plr, vector(2.0, 0, 2.3)), vector(0, 0, 0));
+            try { Physics.ControlCurrentPosition(o); } catch (e) { TfcNetLog("econ: ControlCurrentPosition " + e); }
+        }
+        TfcEconState(plr, "start");
+    } else if (t == 2) {
+        if (me == 2) {
+            Quest.Set("tfc_qt_both", 42, C); Quest.Set("tfc_qt_c", 7, C);
+            Quest.Set("tfc_qt_m", 9, eQuestDataType.kQuestDataMission);
+            TfcNetLog("econ: client set tfc_qt_both=42, tfc_qt_c=7 (campaign), tfc_qt_m=9 (mission)");
+        } else {
+            Quest.Set("tfc_qt_h", 5, C);
+            TfcNetLog("econ: host set tfc_qt_h=5 (campaign)");
+        }
+    } else if (t == 4) TfcEconState(plr, "qvars");
+    else if (t == 12) TfcEconState(plr, "after");
+    else if (t == 14 && me == 1) {
+        TfcNetLog("econ: host completes the mission");
+        Quest.Set("MISSION_COMPLETE", 1, eQuestDataType.kQuestDataMission);
+        DarkGame.EndMission();
+    }
+}
+
 class ZZCoopNet extends SqRootScript
 {
     function OnBeginScript()
@@ -608,8 +678,10 @@ class ZZCoopNet extends SqRootScript
                     // the mission and the client's mission must end as complete too
                     if (Networking.MyPlayerNum() == 2) { TfcNetLog("test: client quick save"); Debug.Command("quick_save", ""); }
                     else SetOneShotTimer("TfcTestWin", 8.0);
-                } else TfcPlaceTest(self, ::TFC_TEST);
+                } else if (::TFC_TEST != "econ") TfcPlaceTest(self, ::TFC_TEST);
             }
+            if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "econ")
+                try { TfcEconTick(self); } catch (e) { TfcNetLog("econ error " + e); }
             if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "guard" && Networking.MyPlayerNum() == 1 && ::TfcNet.tick >= 8) {
                 local av = Networking.PlayerNumToObj(2);
                 if (av) try { TfcGuardWatch(av); } catch (e) { TfcNetLog("guard watch error " + e); }

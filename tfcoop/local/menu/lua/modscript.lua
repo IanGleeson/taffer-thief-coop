@@ -135,6 +135,14 @@ if not tfcoop.wrapped and thief ~= nil then
         local on, st = tfcoop.in_session()
         if on and st.role == 2 and st.ingame ~= true then
             tfcoop.reopen_page = true
+            -- test only (coop_run econ writes local/tfcoop/test.lua): go on to our own briefing and shop;
+            -- End Game there returns to the Co-op page, which loads the host's mission
+            tfcoop_test = nil
+            pcall(dofile, "local/tfcoop/test.lua")
+            if tfcoop_test == "shoprun" then
+                kex.execute("tfcoop_log test: the client continues to its own briefing and shop")
+                return tfcoop.orig_continue(...)
+            end
             thief.end_game()
             return
         end

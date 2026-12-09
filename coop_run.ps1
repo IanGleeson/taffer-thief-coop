@@ -44,6 +44,8 @@ $QS = "$SG\saves\quick.sav"; $QSB = "$Q\quick.sav.$tag.bak"; Copy-Item $QS $QSB 
 # the tfcoop package (as build.py would put it in the kpf) + the co-op menu
 & python -I "$G\mods-src\build.py" stage _coop/tfcoop "$G\res" | Out-Null
 Copy-Item "$G\mods-src\_coop\tfcoop\local" "$G\local" -Recurse
+# econ: the client's debrief Continue goes on to its own briefing and shop (menu test flag local\tfcoop\test.lua)
+if ($args -contains 'econ') { New-Item -ItemType Directory -Force "$G\local\tfcoop" | Out-Null; [System.IO.File]::WriteAllText("$G\local\tfcoop\test.lua", "tfcoop_test = `"shoprun`"`r`n") }
 if ($probe) {
   Copy-Item "$G\mods-src\_coop\probe\dbmods\*" "$G\res\dbmods\" -Force
   Copy-Item "$G\mods-src\_coop\probe\sq_scripts\*" "$G\res\sq_scripts\" -Force
@@ -142,6 +144,35 @@ try {
   Start-Sleep -Seconds 3   # both copies settle (the partner appears) before the first shots
   if ($args -contains 'joinonly') {
     Shot $B 'client_end'; Shot $A 'host_end'
+  } elseif ($args -contains 'econ') {
+    # econ checks (with test=econ, see TfcEconTick): about 8 s after the load the script holds a loot item in front of
+    # both players (they start on the same spot), the client picks it up, the host completes the mission ~14 s later
+    Start-Sleep -Seconds 8
+    "--- econ: the client picks up the test loot (right click)"
+    Shot $B 'econ_client_before'
+    $r = TgP $B rhold 150; "  $r"
+    Start-Sleep -Seconds 2
+    Shot $B 'econ_client_after'; Shot $A 'econ_host_after'
+    "--- econ: waiting for the mission end"
+    Start-Sleep -Seconds 16
+    Shot $A 'econ_host_debrief'; Shot $B 'econ_client_debrief'
+    "--- Continue on both debriefs (the client's goes on to its own briefing and shop)"
+    foreach ($id in @($B, $A)) { KeyP $id right 2; KeyP $id enter; Start-Sleep -Milliseconds 800 }
+    "--- client: objectives screen, then the shop"; TgP $B toobj
+    Shot $B 'econ_client_obj'
+    KeyP $B enter; Start-Sleep -Milliseconds 1500; Shot $B 'econ_client_shop'
+    KeyP $B esc; Start-Sleep -Milliseconds 800
+    "--- host: objectives screen, the shop, then play"; TgP $A toobj
+    Shot $A 'econ_host_obj'
+    KeyP $A enter; Start-Sleep -Milliseconds 1500; Shot $A 'econ_host_shop'
+    KeyP $A esc; Start-Sleep -Milliseconds 800
+    TgP $A toplay
+    Start-Sleep -Seconds 3
+    Shot $B 'econ_client_obj2'; Shot $A 'econ_host_waiting'
+    "--- client: End Game on its objectives screen; the Co-op page loads the host's mission"; TgP $B menu
+    TgP $B waitplay 60
+    Start-Sleep -Seconds 3
+    Shot $A 'econ_host_play'; Shot $B 'econ_client_play'
   } elseif ($args -contains 'manual') {
     # hand over to the user: no input from here; wait until both windows are closed (or wait=N seconds)
     $limit = if ($wait -gt 0) { $wait } else { 900 }

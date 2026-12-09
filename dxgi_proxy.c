@@ -156,6 +156,24 @@ static int RelaySave(void)   // game thread
         return 1;
     } __except (EXCEPTION_EXECUTE_HANDLER) { Log("relay: the save faulted"); return 0; }
 }
+// Load a hidden co-op slot from anywhere, a running mission included (v11). quick_load's handler 0x43FB80 is
+// just 0x43FC00(0x4A2A10("quick.sav")): 0x43FC00 opens the save, reads its description and hands it to the
+// game's own save loader (kexThiefSaveLoader, loading.rml), -0x400 = couldn't open (it then shows the
+// "load failed" message). 0x4A2A10 and 0x2C2AC0 build the same kind of path (both feed 0x951AD0), so a slot
+// goes in the same way. Only slots 20-29: the player's own saves are never loaded from here.
+#define RVA_FN_LOADSAVE   0x43FC00u
+static int LoadSlot(int slot)   // game thread; returns the HRESULT (or -1 refused/faulted)
+{
+    if (slot < 20 || slot > 29) { Log("load: slot %d refused (only the co-op slots 20-29)", slot); return -1; }
+    __try {
+        void *path = ((void *(*)(int))(g_img + RVA_FN_SLOTPATH))(slot);
+        int hr = ((int (*)(void *))(g_img + RVA_FN_LOADSAVE))(path);
+        Log("load: slot %d -> %d", slot, hr);
+        return hr;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { Log("load: slot %d faulted", slot); return -1; }
+}
+static void CmdLoadSlot(const char *arg) { LoadSlot(arg ? atoi(arg) : -1); }
+
 static ULONGLONG g_playerSince;   // when the player object appeared (v7 delays StartSynch by 1.5 s)
 static volatile unsigned long g_hookCalls, g_flushes;
 #define RVA_FN_FLUSHPLAYER 0x4AAB10u  // void Flush(netman, playerQueueNode, guaranteed)
@@ -548,7 +566,7 @@ typedef struct { const char *name; int type; int pad; void *fn; const char *help
 
 #include "tfc_session.c"   // v9/v10: session control channel + the menu's commands
 
-static DarkCmd g_cmds[9] = {
+static DarkCmd g_cmds[10] = {
     { "tfcoop_hold_death", 5, 0, (void *)CmdHoldDeath, "Co-op: 1 keeps the mission going while the local player is dead", 0xFFFFFFFFull },
     { "tfcoop_revive",     0, 0, (void *)CmdRevive,    "Co-op: bring the dead local player back to standing", 0xFFFFFFFFull },
     { "tfcoop_unfade",     0, 0, (void *)CmdUnfade,    "Co-op: lift the death fade-out (dead player watching the other)", 0xFFFFFFFFull },
@@ -558,6 +576,7 @@ static DarkCmd g_cmds[9] = {
     { "tfcoop_start",      5, 0, (void *)CmdStart,     "Co-op menu (host): tfcoop_start save:<slot> | mission:<n>:<difficulty>:<loot>", 0xFFFFFFFFull },
     { "tfcoop_leave",      0, 0, (void *)CmdLeave,     "Co-op menu: end the session", 0xFFFFFFFFull },
     { "tfcoop_mission",    5, 0, (void *)CmdInfo,      "Co-op (mission script): the mission being played, shown on the Co-op pages", 0xFFFFFFFFull },
+    { "tfcoop_loadslot",   5, 0, (void *)CmdLoadSlot,  "Co-op: load hidden co-op slot 20-29 (also from inside a mission)", 0xFFFFFFFFull },
 };
 
 // The Kex console (kex.execute from the menu's Lua, the ~ console) has its own command list and doesn't
@@ -596,12 +615,14 @@ static void KexInfo(void)  { char a[200]; KexArgs(a, sizeof a); CmdInfo(a); }
 static void KexSet(void)   { char a[64]; KexArgs(a, sizeof a); CmdSet(a); }
 static void KexCopy(void)  { CmdCopy(); }
 static void KexScan(void)  { char a[8]; KexArgs(a, sizeof a); CmdScan(a); }
-#define KEX_CMDS 12
+static void KexLoadSlot(void) { char a[8]; KexArgs(a, sizeof a); CmdLoadSlot(a); }
+#define KEX_CMDS 13
 static KexCmd g_kexCmds[KEX_CMDS] = {
     { "tfcoop_ui", NULL, KexUi, NULL }, { "tfcoop_host", NULL, KexHost, NULL }, { "tfcoop_join", NULL, KexJoin, NULL },
     { "tfcoop_start", NULL, KexStart, NULL }, { "tfcoop_leave", NULL, KexLeave, NULL }, { "tfcoop_note", NULL, KexNote, NULL },
     { "tfcoop_log", NULL, KexLog, NULL }, { "tfcoop_page", NULL, KexPage, NULL }, { "tfcoop_info", NULL, KexInfo, NULL },
     { "tfcoop_set", NULL, KexSet, NULL }, { "tfcoop_copy", NULL, KexCopy, NULL }, { "tfcoop_scan", NULL, KexScan, NULL },
+    { "tfcoop_loadslot", NULL, KexLoadSlot, NULL },
 };
 static void RegisterKexCommands(void)   // game thread only, once
 {
@@ -1246,10 +1267,18 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
             InitializeCriticalSection(&g_sesCs);
             OpenLog();
             unsigned char *img = (unsigned char *)GetModuleHandleW(NULL);
-            Log("tfcoop proxy v9 loaded (%s), image base %p", viaMod ? "tfcoop mod enabled" : "-multiplayer", img);
+            Log("tfcoop proxy v11 loaded (%s), image base %p", viaMod ? "tfcoop mod enabled" : "-multiplayer", img);
             int ok = 1;
+            // the engine stops at start-up with an error dialog when it mounts a <game>\local that isn't there
+            // (seen 2026-12-09 in a one-copy test without the menu files): only mount it when it exists
+            char localDir[MAX_PATH]; DWORD n = GetModuleFileNameA(NULL, localDir, MAX_PATH);
+            char *slash = (n && n < MAX_PATH) ? strrchr(localDir, '\\') : NULL;
+            DWORD la = INVALID_FILE_ATTRIBUTES;
+            if (slash) { strcpy_s(slash + 1, MAX_PATH - (slash + 1 - localDir), "local"); la = GetFileAttributesA(localDir); }
+            int haveLocal = la != INVALID_FILE_ATTRIBUTES && (la & FILE_ATTRIBUTE_DIRECTORY);
             __try {
-                ok &= EarlyPatch(img + RVA_LOCAL_CHECK, LOCAL_OLD, LOCAL_NEW, sizeof LOCAL_OLD, "-local mount");
+                if (haveLocal) ok &= EarlyPatch(img + RVA_LOCAL_CHECK, LOCAL_OLD, LOCAL_NEW, sizeof LOCAL_OLD, "-local mount");
+                else Log("start-up: no local folder next to the exe - not mounting it (the Co-op menu pages are missing)");
                 ok &= EarlyPatch(img + RVA_NONET_CTOR, NONET_OLD, NONET_NEW, sizeof NONET_OLD, "no_network (constructor)");
                 ok &= EarlyPatch(img + RVA_NONET_INIT, NONET_OLD, NONET_NEW, sizeof NONET_OLD, "no_network (Init)");
                 ok &= EarlyPatch(img + RVA_MEDIA_DEFAULT, MEDIA_OLD, MEDIA_NEW, sizeof MEDIA_OLD, "net_media default lan");
