@@ -27,6 +27,7 @@ Copy-Item "$G\mods-src\_coop\dxgi.dll" "$G\dxgi.dll" -Force
 [System.IO.File]::WriteAllText("$G\steam_appid.txt", "4200960")
 Remove-Item "$SG\tfcoop_*.log" -ErrorAction SilentlyContinue
 Remove-Item "$SG\tfcoop_last.txt" -ErrorAction SilentlyContinue   # empty address field: the run types it
+$QS = "$SG\saves\quick.sav"; $QSB = "$Q\quick.sav.$tag.bak"; Copy-Item $QS $QSB -Force; $qsHash = (Get-FileHash $QS).Hash   # the test save must never change
 # the tfcoop package (as build.py would put it in the kpf) + the co-op menu
 & python -I "$G\mods-src\build.py" stage _coop/tfcoop "$G\res" | Out-Null
 Copy-Item "$G\mods-src\_coop\tfcoop\local" "$G\local" -Recurse
@@ -64,6 +65,14 @@ try {
     KeyP $B 0F 1; KeyP $B 1C            # Tab to Connect, Enter
     Start-Sleep -Seconds 5
     Shot $B 'client_joined'; Shot $A 'host_joined'
+    if ($args -contains 'newgame') {
+      "--- host: New Game > Start Mission (the picker's current mission)"
+      KeyP $A 150 1; KeyP $A 1C; Start-Sleep -Milliseconds 1500     # New Game (second button)
+      Shot $A 'host_newgame'
+      KeyP $A 1C                                                    # Start Mission (focused)
+      "--- host to play"; TgP $A toplay
+      "--- client: loads the relayed save"; TgP $B waitplay 60
+    } else {
     "--- host: Load Game > Quick Save"
     KeyP $A 1C; Start-Sleep -Milliseconds 800     # Load Game (first button)
     TgP $A listload
@@ -72,6 +81,7 @@ try {
     "--- both loading"
     TgP $A waitplay 60
     TgP $B waitplay 30
+    }
   } else {
     & powershell -NoProfile -File $M console $B; & powershell -NoProfile -File $M cmd $B "net_client 127.0.0.1:5069"; & powershell -NoProfile -File $M console $B
     Start-Sleep -Seconds 3
@@ -146,6 +156,19 @@ try {
     if ($alive.Count -lt 2) { break }
   }
   }
+  # next: after a completed mission (test=win), both press Continue on the debrief and play the next mission
+  if ($args -contains 'next') {
+    "--- next mission: Continue on both debriefs"
+    foreach ($id in @($B, $A)) { KeyP $id 14D 2; KeyP $id 1C; Start-Sleep -Milliseconds 800 }
+    Shot $B 'next_client0'; Shot $A 'next_host0'
+    "--- host to play (its fresh start is relayed to the client)"; TgP $A toplay
+    "--- client: waits on the Co-op page, loads the relayed save"; TgP $B waitplay 60
+    Start-Sleep -Seconds 6
+    Shot $A 'next_host1'; Shot $B 'next_client1'
+    "--- host walks"; & powershell -NoProfile -File $M front $A | Out-Null; TgP $A hold 11 2000 | Out-Null
+    Start-Sleep -Seconds 2
+    Shot $B 'next_client2'; Shot $A 'next_host2'
+  }
   & powershell -NoProfile -File $M list
   "=== tfcoop host ($A):"; CoopLog $A
   "=== tfcoop client ($B):"; CoopLog $B
@@ -155,6 +178,7 @@ try {
   Start-Sleep -Seconds 1
   Remove-Item "$G\steam_appid.txt", "$G\dxgi.dll", "$SG\tfcoop_nopause.txt", "$SG\tfcoop_aighost.txt" -Force -ErrorAction SilentlyContinue
   Remove-Item "$G\res", "$G\local" -Recurse -Force -ErrorAction SilentlyContinue
-  Remove-Item "$SG\saves\game0020.sav" -Force -ErrorAction SilentlyContinue   # the client's hidden co-op slot
+  Remove-Item "$SG\saves\game0020.sav", "$SG\saves\game0021.sav" -Force -ErrorAction SilentlyContinue   # hidden co-op slots (client's copy, host's relay)
+  if ((Get-FileHash $QS).Hash -ne $qsHash) { Copy-Item $QSB $QS -Force; "WARNING: quick.sav CHANGED during the run - restored from $QSB" } else { "quick.sav unchanged" }
   "cleanup: dxgi.dll=$(Test-Path "$G\dxgi.dll") steam_appid.txt=$(Test-Path "$G\steam_appid.txt") res=$(Test-Path "$G\res") local=$(Test-Path "$G\local")"
 }

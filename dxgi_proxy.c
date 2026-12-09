@@ -112,6 +112,32 @@ static ULONGLONG g_nudgedAt;   // v9: when this mission's synch nudge ran (Partn
 // v9: set when EndMission goes through (End Game, mission over, death, a load from the menu); cleared by the
 // next mission's synch. The player object id stays set after End Game (run c11), so it can't tell.
 static volatile int g_missionEnded;
+static volatile int g_rearm;   // v9: set by EndMission, TfcHook re-arms the per-mission synch
+// v9 relay (tfc_session.c): a fresh co-op mission start on the host is saved and sent to the client, because
+// two copies that each start a mission themselves give the players different object ids (run c16: the
+// client's Garrett was 1342, the host's 1) and the client crashed in the ghost code 2 s after the synch.
+static int SesRole(void);
+static int SesPeer(void);
+static void SesRequestRelay(void);
+static volatile int g_expectSaveLoad;
+#define RVA_FN_SLOTPATH   0x2C2AC0u   // (slot) -> path object (thief.save_game's lambda 0x2C4F90)
+#define RVA_FN_OPENSAVE   0x951AD0u   // (path, 1) -> write stream, vtable slot 2 = close
+#define RVA_FN_SAVEGAME   0x43EC60u   // (description, stream) -> HRESULT
+#define TFC_RELAY_SLOT_N  21
+static int RelaySave(void)   // game thread
+{
+    __try {
+        void *path = ((void *(*)(int))(g_img + RVA_FN_SLOTPATH))(TFC_RELAY_SLOT_N);
+        void *st = ((void *(*)(void *, int))(g_img + RVA_FN_OPENSAVE))(path, 1);
+        if (!st) { Log("relay: couldn't open slot %d for writing", TFC_RELAY_SLOT_N); return 0; }
+        int hr = ((int (*)(const char *, void *))(g_img + RVA_FN_SAVEGAME))("Co-op", st);
+        (*(void (***)(void *))st)[2](st);
+        Log("relay: new mission saved to slot %d (hr %08X)", TFC_RELAY_SLOT_N, hr);
+        if (hr < 0) return 0;
+        SesRequestRelay();
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { Log("relay: the save faulted"); return 0; }
+}
 static ULONGLONG g_playerSince;   // when the player object appeared (v7 delays StartSynch by 1.5 s)
 static volatile unsigned long g_hookCalls, g_flushes;
 #define RVA_FN_FLUSHPLAYER 0x4AAB10u  // void Flush(netman, playerQueueNode, guaranteed)
@@ -172,20 +198,31 @@ void TfcHook(void *netFromRdi)
     int synching = *(volatile int *)(img + RVA_SYNCHING);
     int done = *(volatile int *)(img + RVA_SYNCH_DONE);
     if (g_hookCalls == 1) Log("hook: first call on the game thread (rdi %p, netman %p)", netFromRdi, net);
+    if (g_rearm) {   // v9: EndMission went through; the player object id can stay set (End Game, run c20)
+        g_rearm = 0;
+        if (!g_armed) Log("hook: mission ended -> re-armed for the next mission (synchDone %d)", done);
+        g_armed = 1; g_nudged = 0; g_aiGhosted = 0; g_playerSince = 0;
+    }
     if (!playerObj) {
         if (!g_armed) Log("hook: no player object -> re-armed for the next mission");
         g_armed = 1; g_nudged = 0; g_aiGhosted = 0; g_playerSince = 0;
     } else if (!g_playerSince) {
-        g_playerSince = GetTickCount64();   // v7: give mission scripts 1.5 s (net marking) before the synch
+        // v7: give mission scripts 1.5 s (net marking) before the synch; v9: counted from game mode, so a
+        // stale player id at the menu after End Game starts nothing
+        if (*(volatile int *)(img + RVA_LOCAL_INGAME)) g_playerSince = GetTickCount64();
     } else if (net && g_armed && !synching && !done && GetTickCount64() - g_playerSince >= 1500) {
         g_armed = 0;
+        if (SesRole() == 1 && SesPeer()) {
+            if (!g_expectSaveLoad) RelaySave();   // a fresh mission: the client gets it as a save
+            g_expectSaveLoad = 0;
+        }
         Log("hook: calling StartSynch(netman %p)", net);
         ((void (*)(void *))(img + RVA_FN_STARTSYNCH))(net);
         Log("hook: StartSynch returned, synching=%d gameModeOk=%d", *(volatile int *)(img + RVA_SYNCHING),
             *(volatile int *)(img + RVA_GAMEMODE_OK));
     }
     done = *(volatile int *)(img + RVA_SYNCH_DONE);
-    if (done && !g_nudged && net && playerObj) {
+    if (done && !g_nudged && !g_armed && net && playerObj) {   // v9: only after our own StartSynch for this mission
         int players = *(volatile int *)((unsigned char *)net + 0x1CC);
         int remote = *(volatile int *)(img + RVA_REMOTE_INGAME);
         g_nudged = 1; g_nudgedAt = GetTickCount64(); g_missionEnded = 0;
@@ -444,12 +481,12 @@ static int __cdecl EndMissionAllowed(void *ret)
         }
         Log("death: EndMission allowed under hold: MISSION_COMPLETE is set");
         if (synched && peer && role == 1) SesRequestEnd(2);   // the client's mission ends too
-        g_missionEnded = 1;
+        g_missionEnded = 1; g_rearm = 1;
         return 1;
     }
     Log("death: EndMission allowed (player mode %d, hold %d), caller %p; trace%s", mode, g_holdDeath, ret, trace);
     if (synched && peer && role == 1) SesRequestEnd(MissionComplete() ? 2 : 1);   // the client's mission ends too
-    g_missionEnded = 1;
+    g_missionEnded = 1; g_rearm = 1;
     return 1;
 }
 
@@ -533,10 +570,13 @@ static void KexNote(void)
     char a[64]; KexArgs(a, sizeof a);
     if (strcmp(a, "nosave") == 0 || strcmp(a, "noload") == 0) LinkWrite(a);
 }
-#define KEX_CMDS 6
+// tfcoop_log <text>: the menu's Lua writes into this copy's proxy log (a second copy's kexengine.log is lost)
+static void KexLog(void) { char a[300]; KexArgs(a, sizeof a); Log("menu: %s", a); }
+#define KEX_CMDS 7
 static KexCmd g_kexCmds[KEX_CMDS] = {
     { "tfcoop_ui", NULL, KexUi, NULL }, { "tfcoop_host", NULL, KexHost, NULL }, { "tfcoop_join", NULL, KexJoin, NULL },
     { "tfcoop_start", NULL, KexStart, NULL }, { "tfcoop_leave", NULL, KexLeave, NULL }, { "tfcoop_note", NULL, KexNote, NULL },
+    { "tfcoop_log", NULL, KexLog, NULL },
 };
 static void RegisterKexCommands(void)   // game thread only, once
 {
@@ -850,6 +890,48 @@ static int InstallLoopHook(unsigned char *img)
     return 1;
 }
 
+// --- physics null guard (v9) ---------------------------------------------------------------------------
+// Runs c16 and c22 (Cragscleft, client, 2 s after the synch): the ghost code (0x1927D0) moves a remote object
+// (id 0x43E both times) through 0x516C60, which for physics models with flag 0x10000000 reads a float through
+// the pointer at model+0x248 - null on the client's network copy of that object (the host's local one has it).
+// Detour at 0x516D27: when the pointer is null, take the routine's other branch (per-submodel positions,
+// 0x516D66) instead of reading through it.
+#define RVA_PHYS_SITE   0x516D27u
+#define RVA_PHYS_ALT    0x516D66u
+#define RVA_PHYS_RESUME 0x516D37u
+static const unsigned char PHYS_BYTES[16] = { 0xF7, 0x43, 0x30, 0x00, 0x00, 0x00, 0x10, 0x74, 0x36, 0x48, 0x8B, 0x83, 0x48, 0x02, 0x00, 0x00 };
+static int InstallPhysGuard(unsigned char *img)
+{
+    unsigned char *at = img + RVA_PHYS_SITE;
+    if (memcmp(at, PHYS_BYTES, sizeof PHYS_BYTES) != 0) { Log("phys: original bytes differ - guard not installed"); return 0; }
+    unsigned char *t = (unsigned char *)AllocNear(at);
+    if (!t) { Log("phys: no memory near the exe - guard not installed"); return 0; }
+    unsigned char *p = t;
+    memcpy(p, PHYS_BYTES, 7); p += 7;                                   // test dword [rbx+30h],10000000h
+    *p++ = 0x0F; *p++ = 0x84; *(int *)p = (int)((img + RVA_PHYS_ALT) - (p + 4)); p += 4;      // je alt
+    memcpy(p, PHYS_BYTES + 9, 7); p += 7;                               // mov rax,[rbx+248h]
+    *p++ = 0x48; *p++ = 0x85; *p++ = 0xC0;                              // test rax,rax
+    *p++ = 0x0F; *p++ = 0x84; *(int *)p = (int)((img + RVA_PHYS_ALT) - (p + 4)); p += 4;      // je alt (null)
+    *p++ = 0xE9; *(int *)p = (int)((img + RVA_PHYS_RESUME) - (p + 4)); p += 4;                // jmp resume
+    FlushInstructionCache(GetCurrentProcess(), t, (SIZE_T)(p - t));
+    long long rel = (long long)(t - (at + 5));
+    if (rel > 0x7FFFFFFFLL || rel < -0x80000000LL) { Log("phys: trampoline out of range"); return 0; }
+    unsigned char patch[16];
+    patch[0] = 0xE9; *(int *)(patch + 1) = (int)rel;
+    for (int i = 5; i < 16; i++) patch[i] = 0x90;
+    HANDLE hs[1024];
+    int n = SuspendOthers(hs, 1024, at, at + sizeof patch);
+    if (n < 0) { Log("phys: could not pause the game threads - not installing"); return 0; }
+    DWORD old;
+    VirtualProtect(at, sizeof patch, PAGE_EXECUTE_READWRITE, &old);
+    memcpy(at, patch, sizeof patch);
+    VirtualProtect(at, sizeof patch, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), at, sizeof patch);
+    for (int i = 0; i < n; i++) { ResumeThread(hs[i]); CloseHandle(hs[i]); }
+    Log("phys: null guard installed at %p (trampoline %p)", at, t);
+    return 1;
+}
+
 static int InstallConvHook(unsigned char *img)
 {
     unsigned char *at = img + RVA_CONV_START;
@@ -915,6 +997,7 @@ static DWORD WINAPI Worker(LPVOID unused)
     if (g_noGhostSend) Log("ghost send pass disabled by flag file");
     InstallHook(img);
     InstallConvHook(img);
+    InstallPhysGuard(img);
     if (FlagFile("tfcoop_noloop400.txt")) Log("loop: 0x400 sender disabled by flag file (old hand-copied path)");
     else g_loop400 = InstallLoopHook(img);
     if (FlagFile("tfcoop_nodeathgate.txt")) Log("death: EndMission gate disabled by flag file");

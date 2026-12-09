@@ -578,6 +578,11 @@ class ZZCoopNet extends SqRootScript
                     } else if (::TFC_TEST != "die_body") { ::TfcNet.walkStep <- 0; SetOneShotTimer("TfcWalk", 0.05); }   // the host walks (a trail to respawn on, something to watch)
                 } else if (::TFC_TEST == "guard") {
                     if (Networking.MyPlayerNum() == 2) TfcGuardTest(self);
+                } else if (::TFC_TEST == "win") {
+                    // session test: the client tries a quick save (must be refused), then the host completes
+                    // the mission and the client's mission must end as complete too
+                    if (Networking.MyPlayerNum() == 2) { TfcNetLog("test: client quick save"); Debug.Command("quick_save", ""); }
+                    else SetOneShotTimer("TfcTestWin", 8.0);
                 } else TfcPlaceTest(self, ::TFC_TEST);
             }
             if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "guard" && Networking.MyPlayerNum() == 1 && ::TfcNet.tick >= 8) {
@@ -589,6 +594,10 @@ class ZZCoopNet extends SqRootScript
             local p = Object.Position(self);
             TfcNetLog(format("die t+%.1f: hp %s z %.2f%s", ::TfcNet.dieT * 0.5, Property.Get(self, "HitPoints") + "", p.z, Camera.IsRemote() ? " (watching)" : ""));
             if (++::TfcNet.dieT < 40) SetOneShotTimer("TfcDieWatch", 0.5);
+        } else if (n == "TfcTestWin") {
+            TfcNetLog("test: host completes the mission");
+            Quest.Set("MISSION_COMPLETE", 1, eQuestDataType.kQuestDataMission);
+            DarkGame.EndMission();
         } else if (n == "TfcKill") {
             TfcNetLog("test: killing " + ((Networking.MyPlayerNum() == 1) ? "the host" : "the client"));
             ::TfcNet.dieT <- 0; SetOneShotTimer("TfcDieWatch", 0.5);

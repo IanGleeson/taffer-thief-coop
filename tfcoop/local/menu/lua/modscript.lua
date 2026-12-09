@@ -96,17 +96,38 @@ if not tfcoop.wrapped and thief ~= nil then
         return tfcoop.orig_load(slot)
     end
 
+    -- Host: a new mission starts on the host only; when it begins, the proxy saves it and sends it to
+    -- the client, which loads that save (two copies starting a mission each would give the players
+    -- different object ids).
     thief.start_game = function(mission, diff, loot)
         local on, st = tfcoop.in_session()
         if on then
             if st.role == 1 and st.ingame ~= true then
-                tfcoop.host_start("mission:" .. tostring(mission) .. ":" .. tostring(diff) .. ":" .. tostring(tonumber(loot) or 0), "mission")
-            else
-                tfcoop.refuse("In a co-op session the host chooses what to play.")
+                if st.players == nil or st.players < 2 then
+                    tfcoop.refuse("The other player hasn't joined the game session yet. Try again in a moment.")
+                    return
+                end
+                kex.execute("tfcoop_start fresh")
+                return tfcoop.orig_start(mission, diff, loot)
             end
+            tfcoop.refuse("In a co-op session the host chooses what to play.")
             return
         end
         return tfcoop.orig_start(mission, diff, loot)
+    end
+
+    -- Client, on the debrief: the next mission comes from the host (as a save). The game ignores loads
+    -- from a completed mission's debrief (run c18), so Continue ends the campaign like End Game does; the
+    -- main menu then opens the Co-op page, which loads the host's mission when it arrives.
+    tfcoop.orig_continue = thief.continue
+    thief.continue = function(...)
+        local on, st = tfcoop.in_session()
+        if on and st.role == 2 and st.ingame ~= true then
+            tfcoop.reopen_page = true
+            thief.end_game()
+            return
+        end
+        return tfcoop.orig_continue(...)
     end
 
     -- In a co-op session only the host saves: the client's mission is a copy of the host's save and would
@@ -156,5 +177,19 @@ if main ~= nil and main.on_load ~= nil and main.tfcoop_wrapped == nil then
         end
         link.inner_rml = "<span>Co-op</span>"
         link:SetAttribute("onclick", "kex.push_menu('coop.rml')")
+
+    end
+
+    -- Back from a co-op mission's debrief (client): straight to the Co-op page. on_show, not on_load: during
+    -- on_load the main menu isn't on the stack yet and the page would end up underneath it (run c19).
+    local orig_on_show = main.on_show
+    main.on_show = function(doc)
+        if orig_on_show ~= nil then
+            orig_on_show(doc)
+        end
+        if tfcoop.reopen_page then
+            tfcoop.reopen_page = nil
+            kex.push_menu("coop.rml")
+        end
     end
 end

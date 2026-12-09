@@ -31,7 +31,8 @@
 #define TFC_COOP_SLOT    20
 #define TFC_MAX_MSG      (64u << 20)   // a save is about 2.5 MB; refuse anything absurd
 
-enum { M_HELLO = 1, M_START_SAVE = 2, M_START_MISSION = 3, M_READY = 4, M_BYE = 5, M_PING = 6, M_END = 7, M_STATE = 8 };
+enum { M_HELLO = 1, M_START_SAVE = 2, M_START_MISSION = 3, M_READY = 4, M_BYE = 5, M_PING = 6, M_END = 7, M_STATE = 8, M_NOTE = 9 };
+#define TFC_RELAY_SLOT 21   // host: a freshly started co-op mission, saved for the client (saves\game0021.sav)
 enum { R_NONE = 0, R_HOST = 1, R_CLIENT = 2 };
 
 static CRITICAL_SECTION g_sesCs;
@@ -85,10 +86,18 @@ static void SesSet(const char *phase, const char *fmt, ...)   // call with the l
 static volatile LONG g_linkSeq;
 static volatile int g_hostEnd;   // client: the host ended its mission (1 fail, 2 complete) - lets EndMission through
 static void WriteWholeFileA(const char *path, const char *data, DWORD size);
+static char g_linkLast[32];
+static ULONGLONG g_linkLastAt;
 static void LinkWrite(const char *state)
 {
     int role; SesLock(); role = S.role; SesUnlock();
     if (role == R_NONE || !g_savedGames[0]) return;
+    // the script reads only the newest line (once a second): a note must not hide a recent end/gone/out
+    int major = strncmp(state, "end", 3) == 0 || strcmp(state, "gone") == 0 || strcmp(state, "out") == 0;
+    int lastMajor = strncmp(g_linkLast, "end", 3) == 0 || strcmp(g_linkLast, "gone") == 0 || strcmp(g_linkLast, "out") == 0;
+    if (!major && lastMajor && GetTickCount64() - g_linkLastAt < 3000) { Log("link: %s skipped (keeps %s)", state, g_linkLast); return; }
+    strncpy_s(g_linkLast, sizeof g_linkLast, state, _TRUNCATE);
+    g_linkLastAt = GetTickCount64();
     char path[MAX_PATH], body[64];
     _snprintf_s(path, sizeof path, _TRUNCATE, "%s\\tfcoop_link_p%d.txt", g_savedGames, role == R_HOST ? 1 : 2);
     _snprintf_s(body, sizeof body, _TRUNCATE, "%ld %s\n", InterlockedIncrement(&g_linkSeq), state);
@@ -260,7 +269,8 @@ static SOCKET g_listen = INVALID_SOCKET, g_conn = INVALID_SOCKET;
 static char *g_rx; static size_t g_rxLen, g_rxCap;
 static ULONGLONG g_lastRx, g_lastTx;
 static char g_myHello[1400];
-static int g_sentKind;   // host: what the last start was (for the go command)
+static int g_sentKind;   // host: what the last start was (1 save, 2 mission, 3 relay of a fresh mission)
+static volatile int g_expectSaveLoad;   // host: the next mission start is a co-op save load (no relay)
 static int g_goSlot, g_goMission, g_goDiff, g_goLoot;
 
 static int SendAll(SOCKET s, const char *p, int n)
@@ -476,6 +486,11 @@ static void HandleMsg(int type, const char *p, unsigned len)
     }
     if (type == M_READY) {
         SesLock();
+        if (g_sentKind == 3) {   // relay: the host is already in the mission; the client is loading it
+            SesSet("loading", "The other player is loading the mission.");
+            SesUnlock();
+            return;
+        }
         if (g_sentKind == 1) { strcpy_s(S.cmd, sizeof S.cmd, "load"); S.slot = g_goSlot; }
         else { strcpy_s(S.cmd, sizeof S.cmd, "start"); S.mission = g_goMission; S.diff = g_goDiff; S.loot = g_goLoot; }
         S.cmdSeq++;
@@ -494,6 +509,12 @@ static void HandleMsg(int type, const char *p, unsigned len)
             if (!(role == R_CLIENT && g_hostEnd)) LinkWrite("out");
         } else if (role == R_CLIENT && prev == 1 && st == 2) LinkWrite("hostmenu");
         else if (role == R_CLIENT && prev == 2 && st == 1) LinkWrite("hostback");
+        return;
+    }
+    if (type == M_NOTE) {   // client: a status line from the host (e.g. it is starting a new mission)
+        char t[200]; unsigned m = len < sizeof t - 1 ? len : (unsigned)sizeof t - 1;
+        memcpy(t, p, m); t[m] = 0;
+        SesLock(); SesSet("waiting", "%s", t); SesUnlock();
         return;
     }
     if (type == M_END && len >= 4) {   // client: the host's mission ended
@@ -542,7 +563,7 @@ static void DoStart(const char *spec)
         char *msg = (char *)malloc(size + 4);
         if (!msg) { free(data); return; }
         memcpy(msg, &slot, 4); memcpy(msg + 4, data, size); free(data);
-        g_sentKind = 1; g_goSlot = slot;
+        g_sentKind = 1; g_goSlot = slot; g_expectSaveLoad = 1;
         SesLock(); SesSet("sending", "Sending the save to the other player..."); SesUnlock();
         WriteState();
         int ok = SendMsg(M_START_SAVE, msg, size + 4);
@@ -557,9 +578,33 @@ static void DoStart(const char *spec)
         Log("session: sent mission %d difficulty %d loot %d: %s", m, d, l, ok ? "ok" : "FAILED");
         SesLock(); if (ok) SesSet("waiting", "Waiting for the other player..."); SesUnlock();
         if (!ok) PartnerGone("The connection to the other player was lost.");
+    } else if (strcmp(spec, "fresh") == 0) {   // the host starts a new mission itself; its start is relayed
+        g_expectSaveLoad = 0;
+        const char *note = "The host is starting a new mission. Stay on this page; it loads by itself.";
+        SendMsg(M_NOTE, note, (unsigned)strlen(note));
+        SesLock(); SesSet("ready", "Starting the mission. The other player joins when it begins."); SesUnlock();
+    } else if (strcmp(spec, "relay") == 0) {   // the host's fresh mission was saved to the relay slot: send it
+        char path[MAX_PATH]; char *data = NULL; DWORD size = 0;
+        SaveSlotPath(TFC_RELAY_SLOT, path, sizeof path);
+        if (!ReadWholeFile(path, &data, &size)) { Log("session: relay save missing (%s)", path); return; }
+        char *msg = (char *)malloc(size + 4);
+        if (!msg) { free(data); return; }
+        int slot = TFC_RELAY_SLOT;
+        memcpy(msg, &slot, 4); memcpy(msg + 4, data, size); free(data);
+        g_sentKind = 3;
+        int ok = SendMsg(M_START_SAVE, msg, size + 4);
+        free(msg);
+        Log("session: relayed the new mission (%lu bytes): %s", size, ok ? "ok" : "FAILED");
+        SesLock(); if (ok) SesSet("waiting", "Waiting for the other player to load the mission..."); SesUnlock();
+        if (!ok) PartnerGone("The connection to the other player was lost.");
     } else {
         Log("session: bad start spec \"%s\"", spec);
     }
+}
+
+static void SesRequestRelay(void)   // game thread: the relay save is written
+{
+    SesLock(); strcpy_s(S.startSpec, sizeof S.startSpec, "relay"); S.reqStart = 1; SesUnlock();
 }
 
 static DWORD WINAPI SessionThread(LPVOID unused)
@@ -680,7 +725,12 @@ static DWORD WINAPI SessionThread(LPVOID unused)
         }
         SesLock();
         if (players != S.players) { S.players = players; S.dirty = 1; }
-        if (ingame != S.ingame) { S.ingame = ingame; S.dirty = 1; }
+        if (ingame != S.ingame) {
+            S.ingame = ingame; S.dirty = 1;
+            if (S.peer && ingame) SesSet("playing", "In a co-op mission.");
+            else if (S.peer && !ingame && strcmp(S.phase, "playing") == 0)
+                SesSet("ready", S.role == R_HOST ? "Back from the mission." : "Waiting for the host to start the next mission.");
+        }
         int dirty = S.dirty;
         SesUnlock();
         if (dirty || now - lastWrite > 1000) { WriteState(); lastWrite = now; }   // the page also sees we're alive

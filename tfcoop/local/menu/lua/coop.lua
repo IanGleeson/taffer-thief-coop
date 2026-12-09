@@ -154,12 +154,22 @@ function coop.leave()
     coop.refresh()
 end
 
+-- Close the page. Opened from a debrief (client between missions) it is the only page: then Back asks
+-- "End Game?" like the debrief's own Esc does.
+function coop.close_page()
+    if kex.get_document_stack_depth() <= 1 then
+        kex.open_dialog("dialog_end.rml")
+    else
+        kex.pop_menu()
+    end
+end
+
 -- Esc / Back: inside Host or Join, leave the session and go back to the choice; otherwise close the page.
 function coop.back()
     if coop.mode ~= "choose" then
         coop.leave()
     else
-        kex.pop_menu()
+        coop.close_page()
     end
 end
 
@@ -174,6 +184,7 @@ function coop.on_load(doc)
         tfcoop.key = string.gsub(tostring({}), "[^%w]", "")
     end
     kex.execute("tfcoop_ui " .. tfcoop.key)
+    kex.execute("tfcoop_log page opened (depth " .. tostring(kex.get_document_stack_depth()) .. ", seen " .. tostring(tfcoop.seen_cmd) .. ")")
 
     -- coming back after a mission: keep showing the session we're in
     local st = tfcoop.read_state()
@@ -183,15 +194,24 @@ function coop.on_load(doc)
         coop.mode = "join"
         coop.joined_net = true
     end
-    -- a command the proxy reported before the page opened has already been handled
+    -- A command the proxy reported before the page opened: still to do if the proxy says "loading" and no
+    -- mission is running (e.g. the host's next mission arrived while this player was on the debrief);
+    -- otherwise it was handled already.
     if st ~= nil and tfcoop.seen_cmd == nil then
-        tfcoop.seen_cmd = st.cmdseq
+        if st.phase == "loading" and st.ingame ~= true then
+            tfcoop.seen_cmd = -1
+        else
+            tfcoop.seen_cmd = st.cmdseq
+        end
     end
     coop.refresh()
 end
 
 function coop.tick(ele)
     coop.ticks = coop.ticks + 1
+    if coop.ticks % 40 == 0 and tfcoop.state ~= nil then
+        kex.execute("tfcoop_log page tick " .. tostring(coop.ticks) .. " phase " .. tostring(tfcoop.state.phase) .. " cmd " .. tostring(tfcoop.state.cmdseq) .. " seen " .. tostring(tfcoop.seen_cmd))
+    end
     if ele:IsClassSet("a") then
         ele:SetClass("a", false)
         ele:SetClass("b", true)
@@ -213,11 +233,17 @@ local function run_command(st)
     end
     tfcoop.seen_cmd = st.cmdseq
     tfcoop.starting = nil
+    kex.execute("tfcoop_log page runs " .. tostring(st.cmd) .. " " .. tostring(st.slot) .. " (cmd " .. tostring(st.cmdseq) .. ")")
+    local ok, err = true, nil
     if st.cmd == "load" then
         thief.refresh_save_slots()
-        tfcoop.orig_load(st.slot)
+        ok, err = pcall(tfcoop.orig_load, st.slot)
     elseif st.cmd == "start" then
-        tfcoop.orig_start(st.mission, st.diff, st.loot)
+        ok, err = pcall(tfcoop.orig_start, st.mission, st.diff, st.loot)
+    end
+    if not ok then
+        kex.execute("tfcoop_log page: " .. tostring(st.cmd) .. " failed: " .. tostring(err))
+        tfcoop.notice = "Loading failed: " .. tostring(err)
     end
 end
 
@@ -238,7 +264,7 @@ function coop.refresh()
             set_html(doc, "coop_info", "")
         end
         show(doc, "coop_join", false)
-        set_buttons(doc, { { "Back", "kex.pop_menu()" } })
+        set_buttons(doc, { { "Back", "coop.close_page()" } })
         return
     end
 
@@ -256,7 +282,7 @@ function coop.refresh()
         set_buttons(doc, {
             { "Host", "coop.host()" },
             { "Join", "coop.join_form()" },
-            { "Back", "kex.pop_menu()" },
+            { "Back", "coop.close_page()" },
         })
 
     elseif coop.mode == "host" then
@@ -289,7 +315,7 @@ function coop.refresh()
         end
 
     elseif coop.mode == "join" then
-        local connected = st.role == 2 and (st.phase == "ready" or st.phase == "loading")
+        local connected = st.role == 2 and (st.phase == "ready" or st.phase == "loading" or st.phase == "waiting" or st.phase == "playing")
         local busy = st.role == 2 and (st.phase == "connecting" or st.phase == "handshake")
         show(doc, "coop_join", not connected and not busy)
 
@@ -308,8 +334,8 @@ function coop.refresh()
         else
             set_html(doc, "coop_status", esc(st.msg))
             local info = ""
-            if connected then
-                info = "Waiting for the host to choose a save or mission. Stay on this page; it loads by itself."
+            if connected or st.phase == "waiting" then
+                info = "Stay on this page: the host's choice loads by itself."
             end
             set_html(doc, "coop_info", info .. notice)
         end
