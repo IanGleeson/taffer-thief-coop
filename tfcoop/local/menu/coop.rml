@@ -8,20 +8,35 @@
     </head>
     <body template="menu"
           shock2-ambient="main"
-          onload="coop.on_load(document)">
+          onload="coop.on_load(document)"
+          onshow="coop.on_show(document)"
+          onhide="coop.on_hide()"
+          onunload="coop.on_hide()">
         <kex_movie src="/menu/movies/menu_bg_main.webm" looping="1" />
-        <main_logo>
-            <main_image/>
-        </main_logo>
         <coop_panel>
             <coop_title>Co-op</coop_title>
             <coop_status id="coop_status">Starting...</coop_status>
+            <coop_players id="coop_players"></coop_players>
             <coop_info id="coop_info"></coop_info>
+            <coop_now id="coop_now" class="hidden">
+                <coop_thumb><thief_saveimg id="coop_thumb" slot="15" /></coop_thumb>
+                <coop_now_text>
+                    <coop_now_title id="coop_now_title"></coop_now_title>
+                    <coop_now_sub id="coop_now_sub"></coop_now_sub>
+                    <coop_bar id="coop_bar" class="hidden"><coop_fill id="coop_fill" /></coop_bar>
+                </coop_now_text>
+            </coop_now>
             <coop_join id="coop_join" class="hidden">
                 <coop_label>Host address</coop_label>
                 <input type="text" id="coop_addr" maxlength="100" value="" />
             </coop_join>
+            <coop_lists id="coop_lists"></coop_lists>
+            <coop_extra id="coop_extra"></coop_extra>
         </coop_panel>
+        <!-- the game's save list, bound so the page can name the save the host picks (hidden) -->
+        <coop_slots data-model="thief_save">
+            <coop_slot data-for="slots" data-attr-slot="it.slot" data-attr-mission="it.mission" data-attr-diff="it.difficulty" />
+        </coop_slots>
         <menu_container>
             <main_items id="coop_items"></main_items>
         </menu_container>

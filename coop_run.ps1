@@ -26,7 +26,8 @@ if (Test-Path "$G\local") { "local\ already exists - abort (the run installs the
 Copy-Item "$G\mods-src\_coop\dxgi.dll" "$G\dxgi.dll" -Force
 [System.IO.File]::WriteAllText("$G\steam_appid.txt", "4200960")
 Remove-Item "$SG\tfcoop_*.log" -ErrorAction SilentlyContinue
-Remove-Item "$SG\tfcoop_last.txt" -ErrorAction SilentlyContinue   # empty address field: the run types it
+Remove-Item "$SG\tfcoop_last.txt", "$SG\tfcoop_recent.txt" -ErrorAction SilentlyContinue   # empty address field: the run types it
+$CFG = "$SG\tp_coop.json"; $CFGB = "$Q\tp_coop.json.$tag.bak"; $hadCfg = Test-Path $CFG; if ($hadCfg) { Copy-Item $CFG $CFGB -Force }   # the Settings page writes it
 $QS = "$SG\saves\quick.sav"; $QSB = "$Q\quick.sav.$tag.bak"; Copy-Item $QS $QSB -Force; $qsHash = (Get-FileHash $QS).Hash   # the test save must never change
 # the tfcoop package (as build.py would put it in the kpf) + the co-op menu
 & python -I "$G\mods-src\build.py" stage _coop/tfcoop "$G\res" | Out-Null
@@ -38,6 +39,7 @@ if ($probe) {
 }
 # test=<name>: tell the scripts which driven test to run (::TFC_TEST)
 foreach ($opt in $args) { if ("$opt" -match '^test=(\w+)$') { [System.IO.File]::WriteAllText("$G\res\sq_scripts\zz_coop_testcfg.nut", "::TFC_TEST <- `"$($Matches[1])`";`r`n"); "test: $($Matches[1])" } }
+if ($args -contains 'slow') { [System.IO.File]::WriteAllText("$SG\tfcoop_slowsend.txt", "test") } else { Remove-Item "$SG\tfcoop_slowsend.txt" -ErrorAction SilentlyContinue }   # slow: visible save transfer
 if ($nopause) { [System.IO.File]::WriteAllText("$SG\tfcoop_nopause.txt", "test") } else { Remove-Item "$SG\tfcoop_nopause.txt" -ErrorAction SilentlyContinue }
 # aighost: the proxy registers every AI with the ghost system after the synch (v5)
 if ($args -contains 'aighost') { [System.IO.File]::WriteAllText("$SG\tfcoop_aighost.txt", "test") } else { Remove-Item "$SG\tfcoop_aighost.txt" -ErrorAction SilentlyContinue }
@@ -54,8 +56,9 @@ try {
   }
   # fakemods: the client's proxy adds a mod to its handshake (mismatch test; environment of the 2nd copy only)
   if ($args -contains 'fakemods') { $env:TFCOOP_FAKEMODS = '1' }
+  $env:TFCOOP_NAME = 'Player Two'   # both copies share one Steam account: give the 2nd its own name
   & powershell -NoProfile -File $M launchB | Out-Null
-  $env:TFCOOP_FAKEMODS = $null
+  $env:TFCOOP_FAKEMODS = $null; $env:TFCOOP_NAME = $null
   $t0 = Get-Date; while (((Get-Date) - $t0).TotalSeconds -lt 40) { $ps = @(Get-Process -Name Thief1Remastered -ErrorAction SilentlyContinue | Sort-Object StartTime); if ($ps.Count -ge 2 -and $ps[-1].MainWindowHandle -ne 0) { break }; Start-Sleep -Milliseconds 500 }
   Start-Sleep -Seconds 6
   $B = (Get-Process -Name Thief1Remastered | Sort-Object StartTime | Select-Object -Last 1).Id; "client B pid $B"
@@ -69,6 +72,29 @@ try {
     KeyP $B 0F 1; KeyP $B 1C            # Tab to Connect, Enter
     Start-Sleep -Seconds 7
     Shot $B 'client_joined'; Shot $A 'host_joined'
+    if ($args -contains 'pages') {
+      "--- host: Settings, change the first line, back"
+      KeyP $A 150 2; KeyP $A 1C; Start-Sleep -Seconds 1          # Load Game, New Game, Settings
+      Shot $A 'host_settings'
+      KeyP $A 0F 1; KeyP $A 1C; Start-Sleep -Milliseconds 800     # Tab to the first line, Enter cycles it
+      Shot $A 'host_settings2'
+      KeyP $A 01; Start-Sleep -Seconds 1                           # Esc: back to the host view
+      Shot $B 'client_settings_seen'
+    }
+    if ($args -contains 'copy') {   # leaves the focus on the Copy link: use with joinonly
+      "--- host: Copy (Tab past the buttons to the Copy link)"
+      Set-Clipboard -Value 'nothing yet'
+      KeyP $A 0F 4; KeyP $A 1C; Start-Sleep -Milliseconds 600
+      "clipboard: " + (Get-Clipboard)
+      Shot $A 'host_copied'
+    }
+    if ($args -contains 'leavetest') {   # the host leaves (Esc on its page): both run net_leave; no assertion dialog
+      "--- host: Esc (Leave)"
+      KeyP $A 01; Start-Sleep -Seconds 4
+      Shot $A 'host_left'; Shot $B 'client_left'
+      $asserts = @(Get-ChildItem $G -Filter 'assert_*.txt' -ErrorAction SilentlyContinue)
+      "assert files: $($asserts.Count)"
+    }
     if ($args -contains 'joinonly') {
       "--- join only: no mission"
     } elseif ($args -contains 'newgame') {
@@ -82,6 +108,7 @@ try {
     "--- host: Load Game > Quick Save"
     KeyP $A 1C; Start-Sleep -Milliseconds 800     # Load Game (first button)
     TgP $A listload
+    if ($args -contains 'slow') { Shot $B 'client_xfer'; Shot $A 'host_xfer' }
     Start-Sleep -Seconds 1
     Shot $A 'host_wait'
     "--- both loading"
@@ -187,6 +214,9 @@ try {
   Remove-Item "$G\steam_appid.txt", "$G\dxgi.dll", "$SG\tfcoop_nopause.txt", "$SG\tfcoop_aighost.txt" -Force -ErrorAction SilentlyContinue
   Remove-Item "$G\res", "$G\local" -Recurse -Force -ErrorAction SilentlyContinue
   Remove-Item "$SG\saves\game0020.sav", "$SG\saves\game0021.sav" -Force -ErrorAction SilentlyContinue   # hidden co-op slots (client's copy, host's relay)
+  Remove-Item "$SG\tfcoop_slowsend.txt" -Force -ErrorAction SilentlyContinue
+  if ($hadCfg) { Copy-Item $CFGB $CFG -Force } else { Remove-Item $CFG -Force -ErrorAction SilentlyContinue }
+  Remove-Item "$SG\tfcoop_recent.txt" -Force -ErrorAction SilentlyContinue   # test hosts only
   if ((Get-FileHash $QS).Hash -ne $qsHash) { Copy-Item $QSB $QS -Force; "WARNING: quick.sav CHANGED during the run - restored from $QSB" } else { "quick.sav unchanged" }
   "cleanup: dxgi.dll=$(Test-Path "$G\dxgi.dll") steam_appid.txt=$(Test-Path "$G\steam_appid.txt") res=$(Test-Path "$G\res") local=$(Test-Path "$G\local")"
 }

@@ -506,11 +506,36 @@ function TfcLinkPoll(plr)
     else if (st == "noload") DarkUI.TextMessage("Loading isn't possible during a co-op mission.", 0, 4000);
 }
 
+// The mission being played, as the Co-op pages show it: "Lord Bafford's Manor, Expert".
+function TfcMissionText()
+{
+    local n = -1, title = "";
+    try {
+        local s = string(); Version.GetMap(s);
+        local map = s.tostring().tolower(), i = map.find("miss");
+        if (i != null) {
+            local digits = "";
+            for (local j = i + 4; j < map.len() && map[j] >= '0' && map[j] <= '9'; j++) digits += map[j].tochar();
+            if (digits.len()) n = digits.tointeger();
+        }
+    } catch (e) {}
+    if (n > 0) try { title = Data.GetString("titles", "title_" + n, "", "strings"); } catch (e) { title = ""; }
+    if (title == "" && n > 0) title = "Mission " + n;
+    local diff = "";
+    try { diff = ["Normal", "Hard", "Expert"][Quest.Get("difficulty")]; } catch (e) {}
+    return (diff == "") ? title : title + ", " + diff;
+}
+
 class ZZCoopNet extends SqRootScript
 {
     function OnBeginScript()
     {
         ::TfcNet.player = self;
+        // the host tells the proxy what is being played (sent to the other player with a relayed mission)
+        if (Networking.IsMultiplayer() && Networking.MyPlayerNum() == 1) {
+            local t = TfcMissionText();
+            if (t != "") try { Debug.Command("tfcoop_mission", t); } catch (e) {}
+        }
         if (Networking.IsMultiplayer()) SetOneShotTimer("TfcNetStart", 0.05);
     }
 

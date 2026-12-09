@@ -546,9 +546,9 @@ static void __cdecl CmdUnfade(void)   // a dead player who watches the other one
 // function, help text, flags (ANDed with a global mask at dispatch: 0 = never runs; the engine uses -1).
 typedef struct { const char *name; int type; int pad; void *fn; const char *help; unsigned long long flags; } DarkCmd;
 
-#include "tfc_session.c"   // v9: session control channel + the menu's commands
+#include "tfc_session.c"   // v9/v10: session control channel + the menu's commands
 
-static DarkCmd g_cmds[8] = {
+static DarkCmd g_cmds[9] = {
     { "tfcoop_hold_death", 5, 0, (void *)CmdHoldDeath, "Co-op: 1 keeps the mission going while the local player is dead", 0xFFFFFFFFull },
     { "tfcoop_revive",     0, 0, (void *)CmdRevive,    "Co-op: bring the dead local player back to standing", 0xFFFFFFFFull },
     { "tfcoop_unfade",     0, 0, (void *)CmdUnfade,    "Co-op: lift the death fade-out (dead player watching the other)", 0xFFFFFFFFull },
@@ -557,6 +557,7 @@ static DarkCmd g_cmds[8] = {
     { "tfcoop_join",       5, 0, (void *)CmdJoin,      "Co-op menu: connect to a host: tfcoop_join <address[:port]>", 0xFFFFFFFFull },
     { "tfcoop_start",      5, 0, (void *)CmdStart,     "Co-op menu (host): tfcoop_start save:<slot> | mission:<n>:<difficulty>:<loot>", 0xFFFFFFFFull },
     { "tfcoop_leave",      0, 0, (void *)CmdLeave,     "Co-op menu: end the session", 0xFFFFFFFFull },
+    { "tfcoop_mission",    5, 0, (void *)CmdInfo,      "Co-op (mission script): the mission being played, shown on the Co-op pages", 0xFFFFFFFFull },
 };
 
 // The Kex console (kex.execute from the menu's Lua, the ~ console) has its own command list and doesn't
@@ -590,11 +591,17 @@ static void KexNote(void)
 }
 // tfcoop_log <text>: the menu's Lua writes into this copy's proxy log (a second copy's kexengine.log is lost)
 static void KexLog(void) { char a[300]; KexArgs(a, sizeof a); Log("menu: %s", a); }
-#define KEX_CMDS 7
+static void KexPage(void)  { char a[8]; KexArgs(a, sizeof a); CmdPage(a); }
+static void KexInfo(void)  { char a[200]; KexArgs(a, sizeof a); CmdInfo(a); }
+static void KexSet(void)   { char a[64]; KexArgs(a, sizeof a); CmdSet(a); }
+static void KexCopy(void)  { CmdCopy(); }
+static void KexScan(void)  { char a[8]; KexArgs(a, sizeof a); CmdScan(a); }
+#define KEX_CMDS 12
 static KexCmd g_kexCmds[KEX_CMDS] = {
     { "tfcoop_ui", NULL, KexUi, NULL }, { "tfcoop_host", NULL, KexHost, NULL }, { "tfcoop_join", NULL, KexJoin, NULL },
     { "tfcoop_start", NULL, KexStart, NULL }, { "tfcoop_leave", NULL, KexLeave, NULL }, { "tfcoop_note", NULL, KexNote, NULL },
-    { "tfcoop_log", NULL, KexLog, NULL },
+    { "tfcoop_log", NULL, KexLog, NULL }, { "tfcoop_page", NULL, KexPage, NULL }, { "tfcoop_info", NULL, KexInfo, NULL },
+    { "tfcoop_set", NULL, KexSet, NULL }, { "tfcoop_copy", NULL, KexCopy, NULL }, { "tfcoop_scan", NULL, KexScan, NULL },
 };
 static void RegisterKexCommands(void)   // game thread only, once
 {
@@ -1133,6 +1140,12 @@ static DWORD WINAPI Worker(LPVOID unused)
 #define RVA_MEDIA_DEFAULT 0x4A98D5u   // netman Init: movsd xmm0,[rip+X] loads the default "internet"
 static const unsigned char LOCAL_OLD[6] = { 0x0F, 0x84, 0x7D, 0x01, 0x00, 0x00 }, LOCAL_NEW[6] = { 0x66, 0x0F, 0x1F, 0x44, 0x00, 0x00 };
 static const unsigned char NONET_OLD[2] = { 0x74, 0x1A }, NONET_NEW[2] = { 0xEB, 0x1A };
+// v10: after net_leave (Leave on the Co-op page, or the partner leaving) the game's per-frame network step
+// (loop 0x40/0x10 -> netman vtable+0x190 -> 0x166700) still checks IsValidDPID(m_CachedLocalDPID)
+// (darkNetwork.cpp line 2153) and shows a "Kex Assertion Failure" dialog (run c30, assert_0000.txt). After
+// the dialog's Continue the code goes on at 0x166799, as it does when the check passes. Jump there directly.
+#define RVA_DPID_ASSERT   0x166746u   // mov r9d,869h (line 2153) ... call 0x13D6F0 (the assertion dialog)
+static const unsigned char DPID_OLD[6] = { 0x41, 0xB9, 0x69, 0x08, 0x00, 0x00 }, DPID_NEW[6] = { 0xEB, 0x51, 0x90, 0x90, 0x90, 0x90 };
 // same instruction, displacement moved to the exe's own "lan" string at RVA 0xC2A1BC (a set net_media still wins)
 static const unsigned char MEDIA_OLD[8] = { 0xF2, 0x0F, 0x10, 0x05, 0x5B, 0x64, 0x82, 0x00 }, MEDIA_NEW[8] = { 0xF2, 0x0F, 0x10, 0x05, 0xDF, 0x08, 0x78, 0x00 };
 
@@ -1185,6 +1198,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
                 ok &= EarlyPatch(img + RVA_NONET_CTOR, NONET_OLD, NONET_NEW, sizeof NONET_OLD, "no_network (constructor)");
                 ok &= EarlyPatch(img + RVA_NONET_INIT, NONET_OLD, NONET_NEW, sizeof NONET_OLD, "no_network (Init)");
                 ok &= EarlyPatch(img + RVA_MEDIA_DEFAULT, MEDIA_OLD, MEDIA_NEW, sizeof MEDIA_OLD, "net_media default lan");
+                ok &= EarlyPatch(img + RVA_DPID_ASSERT, DPID_OLD, DPID_NEW, sizeof DPID_OLD, "DPID assertion after leaving (skip the dialog)");
             } __except (EXCEPTION_EXECUTE_HANDLER) { ok = 0; Log("start-up: code not readable yet - patches skipped"); }
             if (!ok) Log("start-up: not every patch applied (different exe build?) - launch options may still be needed");
             HANDLE h = CreateThread(NULL, 0, Worker, NULL, 0, NULL);

@@ -38,7 +38,7 @@ end
 -- The host picks a save or a mission with the game's own screens. While hosting with a partner,
 -- loading or starting goes to the partner first; both copies load once the partner is ready
 -- (coop.lua runs the command when the proxy reports it).
-function tfcoop.host_start(spec, describe)
+function tfcoop.host_start(spec, describe, slot)
     local st = tfcoop.state
     if st.players == nil or st.players < 2 then
         tfcoop.refuse("The other player hasn't joined the game session yet. Try again in a moment.")
@@ -46,6 +46,14 @@ function tfcoop.host_start(spec, describe)
     end
     tfcoop.notice = nil
     tfcoop.starting = describe
+    -- name the save for both pages (the Co-op page reads the game's save list)
+    tfcoop.chosen_slot = slot
+    if slot ~= nil and coop ~= nil and coop.slot_info ~= nil then
+        local info = coop.slot_info(slot)
+        if info ~= nil then
+            kex.execute("tfcoop_info " .. info)
+        end
+    end
     kex.execute("tfcoop_start " .. spec)
     tfcoop.back_to_page()
     if kex.get_document_path() ~= "menu/coop.rml" then
@@ -85,7 +93,7 @@ if not tfcoop.wrapped and thief ~= nil then
         local on, st = tfcoop.in_session()
         if on then
             if st.role == 1 and st.ingame ~= true then
-                tfcoop.host_start("save:" .. tostring(slot), "save")
+                tfcoop.host_start("save:" .. tostring(slot), "save", slot)
             elseif st.ingame == true then
                 tfcoop.refuse("Loading isn't possible during a co-op mission.")
             else
@@ -107,6 +115,9 @@ if not tfcoop.wrapped and thief ~= nil then
                     tfcoop.refuse("The other player hasn't joined the game session yet. Try again in a moment.")
                     return
                 end
+                -- the mission script names it when it begins; the picture is the relay save (slot 21)
+                tfcoop.chosen_slot = 21
+                kex.execute("tfcoop_info A new mission")
                 kex.execute("tfcoop_start fresh")
                 return tfcoop.orig_start(mission, diff, loot)
             end

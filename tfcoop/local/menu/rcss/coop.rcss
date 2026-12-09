@@ -3,28 +3,95 @@
 
 coop_panel {
     position: absolute;
-    left: 120dp;
-    top: 300dp;
+    left: 90dp;
+    top: 60dp;
     display: block;
-    width: 1020dp;
-    padding: 36dp 44dp 40dp 44dp;
-    background-color: #000000c8;
+    width: 1090dp;
+    padding: 30dp 40dp 34dp 40dp;
+    background-color: #000000d0;
     border: 2dp #6b5a33;
+}
+
+.hidden {
+    display: none;
 }
 
 coop_title {
     display: block;
     font-size: 44dp;
     color: var(--button-focus-color);
-    margin-bottom: 18dp;
+    margin-bottom: 10dp;
 }
 
 coop_status {
     display: block;
     font-size: 30dp;
     color: #e8dcc0;
+    margin-bottom: 16dp;
+}
+
+/* players */
+
+coop_players {
+    display: block;
     margin-bottom: 14dp;
 }
+
+coop_player {
+    display: block;
+    height: 46dp;
+    line-height: 46dp;
+    font-size: 27dp;
+    color: #e8dcc0;
+    border-bottom: 1dp #3a3020;
+}
+
+coop_player img {
+    width: 30dp;
+    height: 30dp;
+    margin-right: 12dp;
+    vertical-align: middle;
+}
+
+coop_pname {
+    display: inline-block;
+    width: 380dp;
+    color: #ffffff;
+}
+
+coop_prole {
+    display: inline-block;
+    width: 110dp;
+    font-size: 22dp;
+    color: #b8ab8c;
+}
+
+coop_pstate {
+    display: inline-block;
+    width: 290dp;
+    font-size: 22dp;
+    color: #b8ab8c;
+}
+
+coop_pping {
+    display: inline-block;
+    width: 160dp;
+    font-size: 22dp;
+    text-align: right;
+}
+
+coop_pping img {
+    width: 26dp;
+    height: 26dp;
+    margin-left: 8dp;
+    margin-right: 0dp;
+}
+
+.good { color: #8fd66a; }
+.fair { color: #e0c050; }
+.poor { color: #e07040; }
+
+/* info lines */
 
 coop_info {
     display: block;
@@ -41,13 +108,157 @@ coop_notice {
     color: #f0b040;
 }
 
-coop_join {
-    display: block;
-    margin-top: 26dp;
+coop_ok {
+    color: #8fd66a;
 }
 
-coop_join.hidden {
-    display: none;
+/* clickable bits: Copy, recent hosts, hosts on the network, settings rows */
+
+coop_link {
+    nav: auto;
+    tab-index: auto;
+    display: inline-block;
+    padding: 0dp 12dp;
+    margin-left: 12dp;
+    border: 1dp #6b5a33;
+    color: var(--button-color);
+    cursor: pointer;
+}
+
+coop_link:hover, coop_link:focus {
+    color: var(--button-focus-color);
+    border-color: var(--button-focus-color);
+}
+
+coop_row {
+    nav: auto;
+    tab-index: auto;
+    display: block;
+    height: 42dp;
+    line-height: 42dp;
+    padding: 0dp 12dp;
+    font-size: 25dp;
+    color: var(--button-color);
+    border: 1dp #2a2418;
+    margin-bottom: 4dp;
+    cursor: pointer;
+}
+
+coop_row:hover, coop_row:focus {
+    color: var(--button-focus-color);
+    border-color: var(--button-focus-color);
+    background-color: #1a1610;
+}
+
+coop_rowval {
+    display: inline-block;
+    float: right;
+    color: #ffffff;
+}
+
+coop_heading {
+    display: block;
+    margin-top: 18dp;
+    margin-bottom: 6dp;
+    font-size: 24dp;
+    color: #e8dcc0;
+}
+
+coop_lists, coop_extra {
+    display: block;
+}
+
+coop_help {
+    display: block;
+    margin-top: 14dp;
+    font-size: 22dp;
+    line-height: 32dp;
+    color: #b8ab8c;
+}
+
+/* what is being played: the save's picture, its name, the transfer */
+
+coop_now {
+    display: block;
+    margin-top: 16dp;
+    height: 150dp;
+}
+
+coop_thumb {
+    display: block;
+    float: left;
+    width: 200dp;
+    height: 150dp;
+    margin-right: 22dp;
+    border: 1dp #6b5a33;
+}
+
+coop_thumb thief_saveimg {
+    display: block;
+    width: 200dp;
+    height: 150dp;
+}
+
+coop_now_text {
+    display: block;
+    padding-top: 22dp;
+}
+
+coop_now_title {
+    display: block;
+    font-size: 30dp;
+    color: #ffffff;
+}
+
+coop_now_sub {
+    display: block;
+    font-size: 23dp;
+    color: #b8ab8c;
+    margin-top: 6dp;
+}
+
+coop_bar {
+    display: block;
+    width: 560dp;
+    height: 16dp;
+    margin-top: 14dp;
+    border: 1dp #6b5a33;
+    background-color: #1a1610;
+}
+
+coop_fill {
+    display: block;
+    width: 0%;
+    height: 100%;
+    background-color: var(--button-color);
+}
+
+/* the mod lists side by side (mismatch) */
+
+coop_modtable {
+    display: block;
+    margin-top: 10dp;
+    font-size: 21dp;
+    line-height: 30dp;
+}
+
+coop_modrow {
+    display: block;
+    color: #b8ab8c;
+}
+
+coop_modrow.diff {
+    color: #f0b040;
+}
+
+coop_mcell {
+    display: inline-block;
+    width: 330dp;
+}
+
+coop_join {
+    display: block;
+    margin-top: 16dp;
 }
 
 coop_label {
@@ -62,7 +273,7 @@ coop_join input {
     tab-index: auto;
     display: block;
     width: 640dp;
-    height: 56dp;
+    height: 54dp;
     padding: 8dp 14dp;
     font-size: 30dp;
     color: #ffffff;
@@ -73,6 +284,11 @@ coop_join input {
 
 coop_join input:focus {
     border-color: var(--button-focus-color);
+}
+
+/* the game's save list, only read by the page */
+coop_slots {
+    display: none;
 }
 
 /* Lua has no timers: two animations taking turns call coop.tick() about four times a second. */

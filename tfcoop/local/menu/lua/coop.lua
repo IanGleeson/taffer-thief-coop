@@ -7,18 +7,25 @@
 
 coop = {}
 
--- page mode: "choose", "host", "join"
+-- page mode: "choose", "host", "join", "settings"
 coop.mode = "choose"
+coop.back_mode = "choose"   -- where Settings returns to
 coop.doc = nil
 coop.ticks = 0
 coop.last_buttons = nil
 coop.joined_net = false
+coop.scanning = false
+coop.toast = nil
+coop.toast_until = 0
+
+local DIFFS = { [0] = "Normal", [1] = "Hard", [2] = "Expert" }
 
 local function esc(s)
     s = tostring(s or "")
     s = string.gsub(s, "&", "&amp;")
     s = string.gsub(s, "<", "&lt;")
     s = string.gsub(s, ">", "&gt;")
+    s = string.gsub(s, "\"", "&quot;")
     return s
 end
 
@@ -40,6 +47,18 @@ local function show(doc, id, visible)
     local el = doc:GetElementById(id)
     if el ~= nil then
         el:SetClass("hidden", not visible)
+    end
+end
+
+local function set_attr(doc, id, name, value)
+    local key = id .. "." .. name
+    if coop.shown[key] == value then
+        return
+    end
+    local el = doc:GetElementById(id)
+    if el ~= nil then
+        el:SetAttribute(name, value)
+        coop.shown[key] = value
     end
 end
 
@@ -72,7 +91,7 @@ local function set_buttons(doc, list)
     end
     items.inner_rml = html
     local first = items.first_child
-    if first ~= nil then
+    if first ~= nil and not coop.form_open then   -- keep the address field's focus while the form is open
         first:Focus()
     end
 end
@@ -85,6 +104,31 @@ local function split_addr(addr)
         port = nil
     end
     return host, port
+end
+
+local function toast(text)
+    coop.toast = text
+    coop.toast_until = coop.ticks + 16   -- about four seconds
+end
+
+-- The save the host picked, as the game's save list names it (bound in coop.rml).
+function coop.slot_info(slot)
+    if coop.doc == nil then
+        return nil
+    end
+    local el = coop.doc:QuerySelector('coop_slot[slot="' .. tostring(slot) .. '"]')
+    if el == nil then
+        return nil
+    end
+    local mission = el:GetAttribute("mission") or ""
+    local diff = DIFFS[tonumber(el:GetAttribute("diff") or "")] or ""
+    if mission == "" then
+        return nil
+    end
+    if diff ~= "" then
+        return mission .. ", " .. diff
+    end
+    return mission
 end
 
 -- Buttons ----------------------------------------------------------------------------------------------
@@ -114,6 +158,14 @@ function coop.join_form()
     end
 end
 
+function coop.join_to(addr)
+    local input = coop.doc:GetElementById("coop_addr")
+    if input ~= nil then
+        input:SetAttribute("value", addr)
+    end
+    coop.connect()
+end
+
 function coop.connect()
     local input = coop.doc:GetElementById("coop_addr")
     local addr = ""
@@ -122,7 +174,7 @@ function coop.connect()
     end
     local host = split_addr(addr)
     if host == nil then
-        tfcoop.notice = "Type the host's address first (for example 192.168.1.20)."
+        tfcoop.notice = "Type the host's address first (for example 192.168.1.20), or pick a host below."
         coop.refresh()
         return
     end
@@ -133,12 +185,65 @@ function coop.connect()
     coop.refresh()
 end
 
+function coop.copy()
+    kex.execute("tfcoop_copy")
+    local st = tfcoop.state
+    if st ~= nil then
+        local first = string.match(st.addrs or "", "^[^,]+") or ""
+        toast("Copied " .. first .. ":" .. tostring(st.port) .. " to the clipboard.")
+    end
+end
+
 function coop.load_game()
     kex.push_menu("load_game.rml")
 end
 
 function coop.new_game()
     kex.push_menu("mission_new.rml")
+end
+
+function coop.settings()
+    coop.back_mode = coop.mode
+    coop.mode = "settings"
+    coop.refresh()
+end
+
+function coop.settings_done()
+    coop.mode = coop.back_mode
+    coop.refresh()
+end
+
+-- Settings rows cycle through their values.
+local CHOICES = {
+    onDeath = { { "respawn", "come back after a while" }, { "watch", "watch the other player" }, { "endMission", "the mission ends" } },
+    respawnDelay = { { "5", "5 seconds" }, { "10", "10 seconds" }, { "20", "20 seconds" }, { "30", "30 seconds" }, { "60", "60 seconds" } },
+    respawnAt = { { "partner", "near the other player" }, { "start", "where the mission started" }, { "deathSpot", "where they fell" } },
+    watchView = { { "thirdPerson", "from behind them" }, { "firstPerson", "through their eyes" } },
+}
+
+local function choice_label(key, value)
+    for _, c in ipairs(CHOICES[key]) do
+        if c[1] == tostring(value) then
+            return c[2]
+        end
+    end
+    return tostring(value)
+end
+
+function coop.cycle(key)
+    local st = tfcoop.state
+    if st == nil then
+        return
+    end
+    local list = CHOICES[key]
+    local cur = tostring(st[key])
+    local nxt = list[1][1]
+    for i, c in ipairs(list) do
+        if c[1] == cur then
+            nxt = list[(i % #list) + 1][1]
+        end
+    end
+    kex.execute("tfcoop_set " .. key .. "=" .. nxt)
 end
 
 function coop.leave()
@@ -151,6 +256,7 @@ function coop.leave()
     coop.joined_net = false
     tfcoop.notice = nil
     tfcoop.starting = nil
+    tfcoop.chosen_slot = nil
     coop.refresh()
 end
 
@@ -164,9 +270,11 @@ function coop.close_page()
     end
 end
 
--- Esc / Back: inside Host or Join, leave the session and go back to the choice; otherwise close the page.
+-- Esc / Back: Settings goes back; inside Host or Join, leave the session; otherwise close the page.
 function coop.back()
-    if coop.mode ~= "choose" then
+    if coop.mode == "settings" then
+        coop.settings_done()
+    elseif coop.mode ~= "choose" then
         coop.leave()
     else
         coop.close_page()
@@ -185,6 +293,7 @@ function coop.on_load(doc)
     end
     kex.execute("tfcoop_ui " .. tfcoop.key)
     kex.execute("tfcoop_log page opened (depth " .. tostring(kex.get_document_stack_depth()) .. ", seen " .. tostring(tfcoop.seen_cmd) .. ")")
+    thief.refresh_save_slots()   -- the bound save list (names the host's choice)
 
     -- coming back after a mission: keep showing the session we're in
     local st = tfcoop.read_state()
@@ -205,6 +314,20 @@ function coop.on_load(doc)
         end
     end
     coop.refresh()
+end
+
+function coop.on_show(doc)
+    kex.execute("tfcoop_page 1")
+    coop.last_buttons = nil
+    coop.refresh()
+end
+
+function coop.on_hide()
+    kex.execute("tfcoop_page 0")
+    if coop.scanning then
+        coop.scanning = false
+        kex.execute("tfcoop_scan 0")
+    end
 end
 
 function coop.tick(ele)
@@ -244,6 +367,180 @@ local function run_command(st)
     end
 end
 
+-- Pieces ------------------------------------------------------------------------------------------------
+
+-- What the partner is doing, from their reported state.
+local function partner_state_text(st)
+    if not st.peer then
+        return ""
+    end
+    if st.pstate == 1 then
+        return "in the mission"
+    elseif st.pstate == 2 then
+        return "in the game menu"
+    elseif st.phase == "loading" or st.phase == "waiting" then
+        return "loading"
+    elseif st.ppage then
+        return "on the Co-op page"
+    end
+    return "in the menus"
+end
+
+local function ping_html(st)
+    if not st.peer then
+        return ""
+    end
+    local ms = st.ping or -1
+    if ms < 0 then
+        return '<span class="fair">...</span>'
+    elseif ms < 100 then
+        return '<span class="good">' .. ms .. ' ms</span>'
+    elseif ms < 250 then
+        return '<span class="fair">' .. ms .. ' ms</span><img src="/gfx/medium_latency.png" />'
+    end
+    return '<span class="poor">' .. ms .. ' ms</span><img src="/gfx/high_latency.png" />'
+end
+
+-- Both players: icon, name, role, what they are doing, latency.
+local function players_html(st)
+    local me = st.myname
+    if me == nil or me == "" then
+        me = "You"
+    end
+    local host_icon = '<img src="/gfx/player-host.png" />'
+    local peer_icon = '<img src="/gfx/player-hostpeer.png" />'
+    local rows = ""
+    local my_icon = peer_icon
+    local my_role = "joined"
+    if st.role == 1 then
+        my_icon, my_role = host_icon, "host"
+    end
+    rows = rows .. '<coop_player>' .. my_icon .. '<coop_pname>' .. esc(me) .. ' (you)</coop_pname><coop_prole>'
+        .. my_role .. '</coop_prole><coop_pstate>on the Co-op page</coop_pstate><coop_pping></coop_pping></coop_player>'
+    if st.peer then
+        local icon, role = peer_icon, "joined"
+        if st.role == 2 then
+            icon, role = host_icon, "host"
+        end
+        rows = rows .. '<coop_player>' .. icon .. '<coop_pname>' .. esc(st.peername) .. '</coop_pname><coop_prole>' .. role
+            .. '</coop_prole><coop_pstate>' .. partner_state_text(st) .. '</coop_pstate><coop_pping>' .. ping_html(st)
+            .. '</coop_pping></coop_player>'
+    elseif st.role == 1 then
+        rows = rows .. '<coop_player><img src="/gfx/disconnect.png" /><coop_pname>waiting for a player</coop_pname></coop_player>'
+    end
+    return rows
+end
+
+-- "name:bytes,name:bytes" -> list of { name, bytes }
+local function parse_mods(s)
+    local list = {}
+    for item in string.gmatch(s or "", "[^,]+") do
+        local name, bytes = string.match(item, "^(.-):(%d+)$")
+        if name ~= nil then
+            table.insert(list, { name, tonumber(bytes) })
+        end
+    end
+    return list
+end
+
+local function mb(bytes)
+    if bytes == nil then
+        return "not enabled"
+    elseif bytes < 1048576 then
+        return string.format("%d KB", math.floor(bytes / 1024 + 0.5))
+    end
+    return string.format("%.1f MB", bytes / 1048576)
+end
+
+-- Both mod lists side by side, differences marked.
+local function mod_table_html(st)
+    local mine, theirs = parse_mods(st.mods), parse_mods(st.peermods)
+    local tmine, ttheirs, order = {}, {}, {}
+    for i, m in ipairs(mine) do
+        tmine[m[1]] = m[2]; table.insert(order, m[1])
+    end
+    for i, m in ipairs(theirs) do
+        ttheirs[m[1]] = m[2]
+        if tmine[m[1]] == nil then
+            table.insert(order, m[1])
+        end
+    end
+    local html = '<coop_modtable><coop_modrow><coop_mcell>Mod</coop_mcell><coop_mcell>This PC</coop_mcell><coop_mcell>'
+        .. esc(st.peername ~= "" and st.peername or "Other PC") .. '</coop_mcell></coop_modrow>'
+    for i, name in ipairs(order) do
+        local a, b = tmine[name], ttheirs[name]
+        local cls = ""
+        -- a different size, a missing entry, or a different place in the list
+        if a ~= b or (mine[i] or {})[1] ~= (theirs[i] or {})[1] then
+            cls = ' class="diff"'
+        end
+        html = html .. '<coop_modrow' .. cls .. '><coop_mcell>' .. esc(string.upper(name)) .. '</coop_mcell><coop_mcell>'
+            .. mb(a) .. '</coop_mcell><coop_mcell>' .. mb(b) .. '</coop_mcell></coop_modrow>'
+    end
+    return html .. '</coop_modtable>'
+end
+
+-- "When a player dies, ..." (the host's rule)
+local function settings_summary(onDeath, delay, at)
+    if onDeath == "respawn" then
+        return "When a player dies, they come back after " .. tostring(delay) .. " seconds, " .. choice_label("respawnAt", at) .. "."
+    elseif onDeath == "watch" then
+        return "When a player dies, they watch the other one until the mission ends."
+    end
+    return "When a player dies, the mission ends for both."
+end
+
+-- What is being played: picture of the save, its name, the transfer.
+local function now_playing(doc, st)
+    local slot = nil
+    if st.role == 1 then
+        slot = tfcoop.chosen_slot
+    elseif st.cmd == "load" and st.cmdseq > 0 then
+        slot = st.slot
+    end
+    local title = st.info or ""
+    local sub = ""
+    if st.xfer == 1 then
+        sub = string.format("Sending the save: %.1f of %.1f MB", st.xdone / 1048576, st.xtotal / 1048576)
+    elseif st.xfer == 2 then
+        sub = string.format("Receiving the save: %.1f of %.1f MB", st.xdone / 1048576, st.xtotal / 1048576)
+    elseif st.phase == "loading" then
+        sub = "Loading..."
+    elseif st.phase == "playing" then
+        sub = "Being played now."
+    elseif st.ingame ~= true and st.phase == "ready" and title ~= "" then
+        sub = "Last played."
+    end
+    local visible = title ~= "" or st.xfer ~= 0
+    show(doc, "coop_now", visible)
+    if not visible then
+        return
+    end
+    if slot ~= nil then
+        set_attr(doc, "coop_thumb", "slot", tostring(slot))
+    end
+    set_html(doc, "coop_now_title", esc(title ~= "" and title or "The host's save"))
+    set_html(doc, "coop_now_sub", esc(sub))
+    show(doc, "coop_bar", st.xfer ~= 0)
+    if st.xfer ~= 0 and st.xtotal > 0 then
+        local pct = math.floor(st.xdone * 100 / st.xtotal)
+        set_attr(doc, "coop_fill", "style", "width: " .. tostring(pct) .. "%;")
+    end
+end
+
+local function notice_html()
+    local html = ""
+    if tfcoop.notice ~= nil then
+        html = html .. '<br/><coop_notice>' .. esc(tfcoop.notice) .. '</coop_notice>'
+    end
+    if coop.toast ~= nil and coop.ticks < coop.toast_until then
+        html = html .. '<br/><coop_ok>' .. esc(coop.toast) .. '</coop_ok>'
+    end
+    return html
+end
+
+-- Main refresh ------------------------------------------------------------------------------------------
+
 function coop.refresh()
     local doc = coop.doc
     if doc == nil then
@@ -260,22 +557,38 @@ function coop.refresh()
             set_html(doc, "coop_status", "Starting...")
             set_html(doc, "coop_info", "")
         end
+        set_html(doc, "coop_players", "")
+        set_html(doc, "coop_lists", "")
+        set_html(doc, "coop_extra", "")
         show(doc, "coop_join", false)
+        show(doc, "coop_now", false)
         set_buttons(doc, { { "Back", "coop.close_page()" } })
         return
     end
 
     run_command(st)
+    coop.form_open = false
 
-    local notice = ""
-    if tfcoop.notice ~= nil then
-        notice = '<br/><coop_notice>' .. esc(tfcoop.notice) .. '</coop_notice>'
+    -- LAN search runs while the join form is open
+    local want_scan = coop.mode == "join" and st.role ~= 2 or (coop.mode == "join" and (st.phase == "failed" or st.phase == "mismatch" or st.phase == "left"))
+    if want_scan ~= coop.scanning then
+        coop.scanning = want_scan
+        kex.execute("tfcoop_scan " .. (want_scan and "1" or "0"))
+    end
+
+    if coop.mode == "settings" then
+        coop.refresh_settings(doc, st)
+        return
     end
 
     if coop.mode == "choose" then
         set_html(doc, "coop_status", "Play a mission together with a second player.")
-        set_html(doc, "coop_info", "One player hosts and picks the save or mission. The other joins with the host's address. Both need the same game version and the same mods." .. notice)
+        set_html(doc, "coop_players", "")
+        set_html(doc, "coop_info", "One player hosts and picks the save or mission. The other joins with the host's address. Both need the same game version and the same mods." .. notice_html())
+        set_html(doc, "coop_lists", "")
+        set_html(doc, "coop_extra", "")
         show(doc, "coop_join", false)
+        show(doc, "coop_now", false)
         set_buttons(doc, {
             { "Host", "coop.host()" },
             { "Join", "coop.join_form()" },
@@ -284,37 +597,51 @@ function coop.refresh()
 
     elseif coop.mode == "host" then
         show(doc, "coop_join", false)
+        set_html(doc, "coop_status", esc(st.msg))
+        set_html(doc, "coop_players", players_html(st))
         local addrs = st.addrs
         if addrs == nil or addrs == "" then
             addrs = "(unknown)"
         end
-        local info = "Your address: <coop_addr_text>" .. esc(addrs) .. "</coop_addr_text> (port " .. tostring(st.port) .. ")<br/>"
-        if st.phase == "ready" or st.phase == "sending" or st.phase == "waiting" or st.phase == "loading" then
-            if st.players >= 2 then
-                info = info .. "Player 2 has joined.<br/>"
-                if st.phase == "ready" then
-                    info = info .. "Choose a save with Load Game, or a mission with New Game. The other player loads the same one."
-                end
-            else
-                info = info .. "Player 2 is joining the game session..."
+        local info = "Your address: <coop_addr_text>" .. esc(addrs) .. "</coop_addr_text> (port " .. tostring(st.port) .. ")"
+            .. '<coop_link onclick="coop.copy()">Copy</coop_link><br/>'
+        if st.peer then
+            info = info .. '<coop_ok>Same game version and the same ' .. tostring(st.modcount) .. ' mods.</coop_ok><br/>'
+            if st.phase == "ready" and st.players >= 2 then
+                info = info .. "Choose a save with Load Game, or start a mission with New Game. " .. esc(st.peername) .. "'s game loads the same one."
+            elseif st.players < 2 then
+                info = info .. esc(st.peername) .. " is joining the game session..."
             end
         end
-        set_html(doc, "coop_status", esc(st.msg))
-        set_html(doc, "coop_info", info .. notice)
+        set_html(doc, "coop_info", info .. notice_html())
+        now_playing(doc, st)
+        -- a player who couldn't join: both mod lists
+        local extra = ""
+        if not st.peer and st.peermods ~= nil and st.peermods ~= "" and st.peermods ~= st.mods then
+            extra = '<coop_heading>Mods of the player who tried to join</coop_heading>' .. mod_table_html(st)
+        end
+        extra = extra .. '<coop_help>' .. esc(settings_summary(st.onDeath, st.respawnDelay, st.respawnAt)) .. ' Change it in Settings.</coop_help>'
+        set_html(doc, "coop_lists", "")
+        set_html(doc, "coop_extra", extra)
         if st.peer and st.players >= 2 and st.phase == "ready" then
             set_buttons(doc, {
                 { "Load Game", "coop.load_game()" },
                 { "New Game", "coop.new_game()" },
+                { "Settings", "coop.settings()" },
                 { "Leave", "coop.leave()" },
             })
         else
-            set_buttons(doc, { { "Leave", "coop.leave()" } })
+            set_buttons(doc, {
+                { "Settings", "coop.settings()" },
+                { "Leave", "coop.leave()" },
+            })
         end
 
     elseif coop.mode == "join" then
         local connected = st.role == 2 and (st.phase == "ready" or st.phase == "loading" or st.phase == "waiting" or st.phase == "playing")
         local busy = st.role == 2 and (st.phase == "connecting" or st.phase == "handshake")
         show(doc, "coop_join", not connected and not busy)
+        coop.form_open = not connected and not busy
 
         -- the host went away: leave the game's own session too, so a new join starts clean
         if st.role == 2 and (st.phase == "left" or st.phase == "failed") and coop.joined_net then
@@ -333,17 +660,67 @@ function coop.refresh()
 
         if st.role ~= 2 then
             set_html(doc, "coop_status", "Join a game")
-            set_html(doc, "coop_info", "Type the address the host's Co-op page shows, then Connect." .. notice)
         else
             set_html(doc, "coop_status", esc(st.msg))
-            local info = ""
-            if connected or st.phase == "waiting" then
-                info = "Stay on this page: the host's choice loads by itself."
-            end
-            set_html(doc, "coop_info", info .. notice)
         end
+        set_html(doc, "coop_players", (connected or busy) and players_html(st) or "")
+
+        local info = ""
+        if connected then
+            info = '<coop_ok>Same game version and the same ' .. tostring(st.modcount) .. ' mods.</coop_ok><br/>'
+                .. "Stay on this page: the host's choice loads by itself."
+        elseif st.role ~= 2 then
+            info = "Type the host's address, or pick a host below, then Connect."
+        end
+        set_html(doc, "coop_info", info .. notice_html())
+        now_playing(doc, st)
+
+        -- recent hosts and hosts on this network (only while not connected)
+        local lists = ""
+        if not connected and not busy then
+            if st.lan ~= nil and #st.lan > 0 then
+                lists = lists .. '<coop_heading>On this network</coop_heading>'
+                for _, h in ipairs(st.lan) do
+                    local a = h.a .. ":" .. tostring(h.p)
+                    local note = h.a
+                    if h.busy then
+                        note = note .. " (playing with someone)"
+                    end
+                    lists = lists .. '<coop_row onclick="coop.join_to(\'' .. esc(a) .. '\')">' .. esc(h.n)
+                        .. '<coop_rowval>' .. esc(note) .. '</coop_rowval></coop_row>'
+                end
+            elseif st.scanning then
+                lists = lists .. '<coop_heading>On this network</coop_heading><coop_help>Looking for hosts...</coop_help>'
+            end
+            if st.recent ~= nil and #st.recent > 0 then
+                lists = lists .. '<coop_heading>Recent</coop_heading>'
+                for _, r in ipairs(st.recent) do
+                    local name = r.n ~= "" and r.n or r.a
+                    lists = lists .. '<coop_row onclick="coop.join_to(\'' .. esc(r.a) .. '\')">' .. esc(name)
+                        .. '<coop_rowval>' .. esc(r.a) .. '</coop_rowval></coop_row>'
+                end
+            end
+        end
+        set_html(doc, "coop_lists", lists)
+
+        -- mismatch: both mod lists; a failed connect: how to reach a host elsewhere; connected: host's settings
+        local extra = ""
+        if st.role == 2 and st.phase == "mismatch" and st.peermods ~= "" then
+            extra = mod_table_html(st)
+        elseif st.role == 2 and st.phase == "failed" then
+            extra = "<coop_help>Is the host on the Co-op page, with Host clicked? A host on another network needs port "
+                .. tostring(st.port) .. " (TCP and UDP) forwarded to their PC in the router, or both of you on a virtual "
+                .. "network such as Tailscale or ZeroTier. The README has the details.</coop_help>"
+        elseif connected and st.hostsettings ~= nil and st.hostsettings ~= "" then
+            local d, delay, at = string.match(st.hostsettings, "^([^|]*)|([^|]*)|([^|]*)$")
+            if d ~= nil then
+                extra = '<coop_help>' .. esc(settings_summary(d, delay, at)) .. ' The host decides this.</coop_help>'
+            end
+        end
+        set_html(doc, "coop_extra", extra)
+
         if connected or busy then
-            set_buttons(doc, { { "Leave", "coop.leave()" } })
+            set_buttons(doc, { { "Settings", "coop.settings()" }, { "Leave", "coop.leave()" } })
         else
             set_buttons(doc, {
                 { "Connect", "coop.connect()" },
@@ -351,4 +728,33 @@ function coop.refresh()
             })
         end
     end
+end
+
+-- Settings view: the host sets the death rules for both; each player picks how they watch.
+function coop.refresh_settings(doc, st)
+    show(doc, "coop_join", false)
+    show(doc, "coop_now", false)
+    set_html(doc, "coop_status", "Settings")
+    set_html(doc, "coop_players", "")
+    local rows = ""
+    local function row(key, label, value)
+        rows = rows .. '<coop_row onclick="coop.cycle(\'' .. key .. '\')">' .. esc(label) .. '<coop_rowval>'
+            .. esc(choice_label(key, value)) .. '</coop_rowval></coop_row>'
+    end
+    if st.role ~= 2 then
+        row("onDeath", "When a player dies", st.onDeath)
+        if st.onDeath == "respawn" then
+            row("respawnDelay", "They come back after", st.respawnDelay)
+            row("respawnAt", "They come back", st.respawnAt)
+        end
+    end
+    row("watchView", "While dead, watch the other player", st.watchView)
+    local help = "Click a line to change it. Changes count from the next mission start."
+    if st.role == 2 then
+        help = "The host decides what happens when a player dies. How you watch the other player is up to you. Changes count from the next mission start."
+    end
+    set_html(doc, "coop_info", "")
+    set_html(doc, "coop_lists", rows)
+    set_html(doc, "coop_extra", "<coop_help>" .. help .. "</coop_help>")
+    set_buttons(doc, { { "Done", "coop.settings_done()" } })
 end
