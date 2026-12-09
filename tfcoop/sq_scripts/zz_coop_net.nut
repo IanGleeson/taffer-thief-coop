@@ -284,7 +284,7 @@ function TfcSpawnShot(d, av = 0)
     local o = Object.BeginCreate(arch);
     if (!o) { TfcNetLog("shot: could not create " + arch); return; }
     ::TfcNet.remote[o] <- true;   // our own shot watcher must not send it back
-    if (p.len() > 10) { if (!("twins" in ::TfcNet)) ::TfcNet.twins <- {}; ::TfcNet.twins[p[10].tointeger()] <- o; }
+    if (p.len() > 10) { if (!("twins" in ::TfcNet)) ::TfcNet.twins <- {}; ::TfcNet.twins[p[10].tointeger()] <- [o, arch]; }
     Object.Teleport(o, pos, fac);
     Object.EndCreate(o);
     // v16: the shooter is to blame for what it does here (guards turn on them, the stats credit them), and its
@@ -329,8 +329,9 @@ function TfcShotRest(d)
     if (p.len() < 7 || !("twins" in ::TfcNet)) return;
     local id = p[0].tointeger();
     if (!(id in ::TfcNet.twins)) return;
-    local o = ::TfcNet.twins[id];
-    if (!Object.Exists(o) || Link.AnyExist("Contains", 0, o)) return;
+    local o = ::TfcNet.twins[id][0];
+    // gone, picked up, or its id already reused by something else (a spark shower took a flare twin's id, run s2m)
+    if (!Object.Exists(o) || Object.Archetype(o) != ::TfcNet.twins[id][1] || Link.AnyExist("Contains", 0, o)) { delete ::TfcNet.twins[id]; return; }
     local pos = vector(p[1].tofloat(), p[2].tofloat(), p[3].tofloat()), fac = vector(p[4].tofloat(), p[5].tofloat(), p[6].tofloat());
     local off = (Object.Position(o) - pos).Length(), flying = p.len() >= 10;
     if (!flying && Object.InheritsFrom(o, "RopeArrow")) return;   // its rope already hangs where it stuck: leave it
@@ -1567,6 +1568,32 @@ if ("g_TfcHudOverlay" in getroottable()) { try { DarkOverlay.RemoveHandler(::g_T
 ::g_TfcHudOverlay <- TfcHudOverlay();
 DarkOverlay.AddHandler(::g_TfcHudOverlay);
 
+// test=modshots: the client throws a Smoke Bomb (t 10) and fires a Flare Arrow (t 16) - the harness presses the
+// buttons; both copies log what of those lies in the world (t 15 and t 22)
+function TfcModShotsTick(plr)
+{
+    local t = ::TfcNet.tick, me = Networking.MyPlayerNum();
+    local find = function(arch) {
+        local a = Object.Named(arch), s = "";
+        if (!a) return " (no " + arch + ")";
+        for (local i = 2; i < 12000; i++) if (Object.Exists(i) && Object.InheritsFrom(i, a) && !Link.AnyExist("Contains", 0, i)) s += format(" %d at %s", i, Object.Position(i) + "");
+        return s == "" ? " none" : s;
+    };
+    if (me == 2 && t == 5) foreach (a in ["TP_SmokeBomb", "TP_FlareArrow"]) {
+        local arch = Object.Named(a);
+        if (arch) for (local i = 0; i < 2; i++) Container.Add(Object.Create(arch), plr, 0, 1);
+    }
+    if (me == 2 && t == 7) Object.Teleport(plr, Object.ObjectToWorld(plr, vector(8.0, 0, 0)), Object.Facing(plr));
+    if (me == 2 && (t == 9 || t == 15)) {   // the item in hand for the harness's button
+        local want = (t == 9) ? "TP_SmokeBomb" : "TP_FlareArrow";
+        foreach (l in Link.GetAll("Contains", plr)) { local o = sLink(l).dest; if (Object.InheritsFrom(o, want)) { DarkUI.InvSelect(o); break; } }
+        TfcSlog("modshots: " + want + " ready");
+    }
+    if (t == 14) TfcNetLog("modshots: smoke bombs in the world:" + find("TP_SmokeBomb"));
+    if (t == 22) TfcNetLog("modshots: flare arrows in the world:" + find("TP_FlareArrow") + " | lit flares:" + find("TP_FlareLit"));
+    if (t == 26 && me == 1) { TfcSlog("modshots: done"); Quest.Set("MISSION_COMPLETE", 1, eQuestDataType.kQuestDataMission); DarkGame.EndMission(); }
+}
+
 class ZZCoopNet extends SqRootScript
 {
     // Runs when the mission loads (before the shop) and again when gameplay starts.
@@ -1698,7 +1725,7 @@ class ZZCoopNet extends SqRootScript
                         Object.Teleport(self, Object.ObjectToWorld(self, vector(8.0, 0, 0)), Object.Facing(self));
                         TfcSlog("hud test: client stepped 8 ft ahead");
                     } else { ::TfcNet.hudPhase <- 0; ::TfcNet.hudH <- Object.Facing(self).z; }
-                } else if (::TFC_TEST != "econ" && ::TFC_TEST.find("combat") != 0 && ::TFC_TEST.find("extras") != 0 && ::TFC_TEST != "kit" && ::TFC_TEST.find("stats") != 0) TfcPlaceTest(self, ::TFC_TEST);
+                } else if (::TFC_TEST != "econ" && ::TFC_TEST.find("combat") != 0 && ::TFC_TEST.find("extras") != 0 && ::TFC_TEST != "kit" && ::TFC_TEST != "modshots" && ::TFC_TEST.find("stats") != 0) TfcPlaceTest(self, ::TFC_TEST);
             }
             if (("hudPhase" in ::TfcNet) && ::TfcNet.hudPhase < 4 && ::TfcNet.tick >= 11 + 3 * ::TfcNet.hudPhase) {
                 local ph = ++::TfcNet.hudPhase;
@@ -1708,6 +1735,7 @@ class ZZCoopNet extends SqRootScript
                 TfcSlog("hud test: phase " + ph + " (host turned " + (90 * ph) + " degrees left)");
             }
             try { TfcDetectWatch(); } catch (e) {}   // v16 polish
+            if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "modshots") try { TfcModShotsTick(self); } catch (e) { TfcNetLog("modshots error " + e); }
             if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "kit" && ::TfcNet.tick == 5)   // hands-on sessions: tools for both
                 foreach (a in ["lockpicksm", "lockpicklg", "flashbomb", "mine", "Noise", "ropearrow"]) {
                     local arch = Object.Named(a);

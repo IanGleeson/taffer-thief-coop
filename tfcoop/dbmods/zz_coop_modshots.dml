@@ -1,0 +1,23 @@
+DML1
+
+// Taffer's Co-op: thrown items from the other Taffer mods that keep inherited scripts off ("Don't Inherit"),
+// so the shot relay (ZZShotWatch, on Projectile and Grenadz in zz_coop_net.dml) never reached them and the other
+// player never saw them (hands-on session u1: the smoke bomb didn't appear, the flash bomb did). Their own script
+// list again, plus the relay. (Changing archetype scripts from a script at run time corrupted memory, run s1m.)
+// Without Taffer's Tools these two lines only log that the archetypes don't exist.
+// The Glass Eye stays local: its view belongs to its owner, and a twin would give the host's guards a second eye.
+#script "Squirrel"
+
++ObjProp "TP_SmokeBomb" "Scripts"
+{
+	"Script 0" "TPSmokeBombScript"
+	"Script 1" "ZZShotWatch"
+	"Don't Inherit" TRUE
+}
+
++ObjProp "TP_DecoyBell" "Scripts"
+{
+	"Script 0" "TPDecoyBellScript"
+	"Script 1" "ZZShotWatch"
+	"Don't Inherit" TRUE
+}

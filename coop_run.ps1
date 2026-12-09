@@ -202,6 +202,14 @@ try {
       Start-Sleep -Milliseconds 700
       Shot $A "hud_host$ph"
     }
+  } elseif ($args -contains 'modshots') {
+    # with test=modshots: the client throws a Smoke Bomb (right button) and fires a Flare Arrow (left, held)
+    $markB = tgLogSize "tfcoop_$B.log"; $markA = tgLogSize "tfcoop_$A.log"
+    WaitLog $B $markB 'modshots: TP_SmokeBomb ready' 40 'smoke bomb in hand'
+    Start-Sleep -Milliseconds 1200; $r = TgP $B rhold 300; Start-Sleep -Milliseconds 1500; Shot $B 'mod_smoke_client'; Shot $A 'mod_smoke_host'
+    WaitLog $B $markB 'modshots: TP_FlareArrow ready' 40 'flare arrow on the bow'
+    Start-Sleep -Milliseconds 1500; $r = TgP $B lhold 1400; Start-Sleep -Milliseconds 2500; Shot $B 'mod_flare_client'; Shot $A 'mod_flare_host'
+    WaitLog $A $markA 'modshots: done' 40 'done'
   } elseif ($args -contains 'extras') {
     # with test=extras (v16 polish checks): seven phases, one every 12 s (see TfcExtrasTick); the client's input here
     $markA = tgLogSize "tfcoop_$A.log"
