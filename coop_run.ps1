@@ -140,6 +140,8 @@ try {
         KeyP $A 0F 8; Start-Sleep -Milliseconds 400; Shot $A 'host_skin0'
         KeyP $A 1C; Start-Sleep -Milliseconds 900; Shot $A 'host_skin1'
         KeyP $A 1C; Start-Sleep -Milliseconds 900; Shot $A 'host_skin2'
+        KeyP $A 0F 1; KeyP $A 1C; Start-Sleep -Milliseconds 900; Shot $A 'host_colour1'   # Tab to Colour, Enter
+        KeyP $A 1C; Start-Sleep -Milliseconds 900; Shot $A 'host_colour2'
       } else {
       KeyP $A 0F 1; KeyP $A 1C; Start-Sleep -Milliseconds 800     # Tab to the first line, Enter cycles it
       }
@@ -232,6 +234,13 @@ try {
     $r = TgP $B ldown; Start-Sleep -Milliseconds 500; Shot $A 'sw_walk_windup'
     $r = TgP $B lup; Start-Sleep -Milliseconds 250; Shot $A 'sw_walk_swing'; Start-Sleep -Milliseconds 600; Shot $A 'sw_walk_after'
     $r = TgP $B up 1E
+    $markB = tgLogSize "tfcoop_$B.log"
+    WaitLog $B $markB 'swings: client is a green Hammerite' 30 'green Hammerite'
+    KeyP $B '04'; Start-Sleep -Milliseconds 1800; Shot $A 'sw_ham_bow'
+    $r = TgP $B ldown; Start-Sleep -Milliseconds 1200; Shot $A 'sw_ham_draw'; $r = TgP $B lup; Start-Sleep -Milliseconds 300
+    KeyP $B '03'; Start-Sleep -Milliseconds 1500; Shot $A 'sw_ham_blackjack'
+    WaitLog $B $markB 'swings: client hurt' 30 'client hurt'
+    Start-Sleep -Milliseconds 250; Shot $A 'sw_hit'
     Start-Sleep -Seconds 2
   } elseif ($args -contains 'avanim') {
     # with test=avanim (v17 research): the host faces the client's avatar and tries one thing every 3 s on it

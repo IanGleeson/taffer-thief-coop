@@ -96,6 +96,17 @@ Harness command that makes the partner's avatar play a list of tag sets in turn,
 - Carry look experiment (test=carrylook, run cl2): a local copy of a guard (BeginCreate + NetworkCategory 0, knocked out with ActReact.Stimulate, Physics.DeregisterModel) attached by CreatureAttachment keeps its knocked-out pose and follows the joint. Joint 5 (left shoulder) and 2 (neck) read as a body over the shoulders; 6 and 3 clip. No offset: the link's relative transform isn't in the sdesc (only Joint, Rot Mode, Is Weapon?); a proxy write into the link data would allow placement. Not built into play yet: waiting for the user's look decision.
 - Open: blackjack shown as the sword model (attachment needs an offset baked or written by the proxy); hold-motions freeze the legs while walking.
 
+## Batch: waist sword, sounds, flinch, Hammerite bow, outfit x colour (9 December 2026, runs pr5-pr6, sw7-sw8, sk6-sk7, st3, cb24)
+
+- Waist sword: `swordsbr` on joint 4 (pelvis) with attachxf "0.1 0.35 0 0 -45 0" hangs slanted at the left hip (pr6); shown whenever the hand holds anything but the sword (slot "belt").
+- Hammerite bow form: his sword mesh with the sword hidden, and the game's HD `bow` attached to the left wrist (joint 9, no offset) only while he draws - at rest the attached bow sticks out sideways (pr6).
+- Sounds: schemas sword_swing_S/M/L, bjack_swing, bow_begin, bowtwang_player exist (dark.gam); Sound.PlaySchemaAtObject(av, schema, av) returns true (pr5). Not heard by a person yet.
+- Flinch: the player's OnDamage -> TfcAvAct "hit" -> once "receivewound, withsword" (sw8).
+- DXT1: Pillow 13 writes DXT1/DXT5 (not BC7); a DXT1 texture loads through OTxtRepr (pr5).
+- Outfit x colour: two settings (skin = outfit, colour), session code + Settings rows; the colour row cycles only the colours the outfit takes; look key "<outfit>[_<colour>]". Masks: "cool" (Garrett, thief, guards) and "red" for the Hammerite (hue 325-14, s > 0.35, his face area excluded, colours not brightened); bright outfits (watch, mage guards) get a darker crimson (pure light red is pink); Bafford's guard has no colours (warm brown cloth like skin).
+- Settings focus: rows have ids; coop.cycle notes the row; after the redraw the row gets the focus back (st3: Enter twice moved two outfits).
+- Carry: the host no longer clears the stand-in when the partner's drop arrives; on a failed drop the partner's state still says "0" for a moment, so the stand-in is recreated once (cb24).
+
 ## Probes and rebuild (later 9 December 2026, runs pr1-pr4, sw4-sw6, sk4-sk5)
 
 - Combat walks: "locomote, meleecombat, withsword" = an ordinary walk with the sword low, "+ locourgent" a run, "+ direction 1" a sidestep with the sword out; "locomote, withbow" walks holding the bow; "locomote, rangedcombat, withbow" matches nothing. Used: while the partner moves (avatar position over ~1.4 ft/s between our 0.25 s polls), a wind-up or draw plays no stance and a held stance is let go; the swing itself still plays.

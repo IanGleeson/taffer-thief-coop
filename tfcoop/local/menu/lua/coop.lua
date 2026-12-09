@@ -32,15 +32,17 @@ end
 -- Only touch an element when its text changes: rebuilding text every tick makes RmlUi warn
 -- ("No font face defined") and is wasted work.
 coop.shown = {}
-local function set_html(doc, id, html)
+local function set_html(doc, id, html)   -- true when it rebuilt the element
     if coop.shown[id] == html then
-        return
+        return false
     end
     local el = doc:GetElementById(id)
     if el ~= nil then
         el.inner_rml = html
         coop.shown[id] = html
+        return true
     end
+    return false
 end
 
 local function show(doc, id, visible)
@@ -223,7 +225,9 @@ local CHOICES = {
     shop = { { "separate", "each player has their own" }, { "shared", "shared: what one buys is gone for the other" } },
     partnerMarker = { { "both", "name over them, arrow when off screen" }, { "tag", "their name over them" }, { "arrow", "an arrow when off screen" }, { "none", "nothing" } },
     -- skins (written by make_skins.py)
-    skin = { { "garrett", "Garrett" }, { "thief", "Purple-hooded thief" }, { "guard", "City watch" }, { "bafford", "Bafford's guard" }, { "mage", "Mage tower guard" }, { "hammer", "Hammerite" }, { "garrett_red", "Garrett, crimson" }, { "garrett_blue", "Garrett, midnight blue" }, { "garrett_green", "Garrett, forest green" }, { "garrett_grey", "Garrett, ash grey" }, { "thief_red", "Thief, red hood" } },
+    skin = { { "garrett", "Garrett" }, { "thief", "Hooded thief" }, { "guard", "City watch" }, { "bafford", "Bafford's guard" }, { "mage", "Mage tower guard" }, { "hammer", "Hammerite" } },
+    colour = { { "original", "As they are" }, { "red", "Crimson" }, { "blue", "Midnight blue" }, { "green", "Forest green" }, { "grey", "Ash grey" } },
+    skin_colours = { garrett = { "original", "red", "blue", "green", "grey" }, thief = { "original", "red", "blue", "green", "grey" }, guard = { "original", "red", "blue", "green", "grey" }, bafford = { "original" }, mage = { "original", "red", "blue", "green", "grey" }, hammer = { "original", "blue", "green", "grey" } },
     -- end skins
 }
 
@@ -242,6 +246,16 @@ function coop.cycle(key)
         return
     end
     local list = CHOICES[key]
+    if key == "colour" then   -- v17: only the colours this outfit takes
+        local ok = CHOICES.skin_colours[st.skin or "garrett"] or { "original" }
+        list = {}
+        for _, c in ipairs(CHOICES.colour) do
+            for _, k in ipairs(ok) do
+                if k == c[1] then list[#list + 1] = c end
+            end
+        end
+    end
+    coop.cycled = key   -- v17: the Settings page puts the focus back on this row after it redraws
     local cur = tostring(st[key])
     local nxt = list[1][1]
     for i, c in ipairs(list) do
@@ -793,7 +807,7 @@ function coop.refresh_settings(doc, st)
     set_html(doc, "coop_players", "")
     local rows = ""
     local function row(key, label, value)
-        rows = rows .. '<coop_row onclick="coop.cycle(\'' .. key .. '\')">' .. esc(label) .. '<coop_rowval>'
+        rows = rows .. '<coop_row id="coop_row_' .. key .. '" onclick="coop.cycle(\'' .. key .. '\')">' .. esc(label) .. '<coop_rowval>'
             .. esc(choice_label(key, value)) .. '</coop_rowval></coop_row>'
     end
     if st.role ~= 2 then
@@ -807,17 +821,25 @@ function coop.refresh_settings(doc, st)
     end
     row("watchView", "While dead, watch the other player", st.watchView)
     row("partnerMarker", "Show where the other player is", st.partnerMarker or "both")
-    row("skin", "How you look to the other player", st.skin or "garrett")
+    -- v17: the outfit and its colour (a colour the outfit doesn't take shows as "As they are")
+    local skin, colour = "garrett", "original"
+    for _, c in ipairs(CHOICES.skin) do if c[1] == st.skin then skin = c[1] end end
+    for _, c in ipairs(CHOICES.skin_colours[skin] or {}) do if c == st.colour then colour = c end end
+    row("skin", "How you look to the other player", skin)
+    row("colour", "Colour", colour)
     local help = "Click a line to change it. Changes count from the next mission start."
     if st.role == 2 then
         help = "The host decides what happens when a player dies, how the shop money is shared and whether the shop's stock is shared. How you watch the other player, how you see where they are and how you look to them is up to you. Changes count from the next mission start."
     end
     set_html(doc, "coop_info", "")
-    set_html(doc, "coop_lists", rows)
+    if set_html(doc, "coop_lists", rows) and coop.cycled ~= nil then   -- the redraw lost the focus: back to that row
+        local el = doc:GetElementById("coop_row_" .. coop.cycled)
+        if el ~= nil then el:Focus() end
+    end
     -- v17: a picture of the chosen look (make_skins.py previews: with a sword, and drawing a bow)
-    local skin = "garrett"
-    for _, c in ipairs(CHOICES.skin) do if c[1] == st.skin then skin = c[1] end end
-    set_html(doc, "coop_extra", '<coop_skinprev><img src="/menu/skins/' .. skin .. '.png" /></coop_skinprev>'
+    local look = skin
+    if colour ~= "original" then look = skin .. "_" .. colour end
+    set_html(doc, "coop_extra", '<coop_skinprev><img src="/menu/skins/' .. look .. '.png" /></coop_skinprev>'
         .. "<coop_help>" .. help .. "</coop_help>")
     set_buttons(doc, { { "Done", "coop.settings_done()" } })
 end

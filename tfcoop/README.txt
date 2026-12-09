@@ -66,12 +66,14 @@ PLAYING
     edge of the screen pointing their way when they aren't. Each player
     picks name and arrow, only one of them, or neither, in Settings.
   - Each player picks how they look to the other one in Settings: Garrett,
-    Garrett in crimson, midnight blue, forest green or ash grey, a
-    purple-hooded or red-hooded thief, the City watch, Bafford's guard, a
-    mage tower guard or a Hammerite. The page shows a picture of each.
-  - The other player holds what they really hold: a sword, or a bow while
-    an arrow is ready. You see their sword swings, their blackjack blows and
-    their bow draws. A body they carry hangs across their shoulders.
+    a hooded thief, the City watch, Bafford's guard, a mage tower guard or a
+    Hammerite, and a colour for it (crimson, midnight blue, forest green or
+    ash grey, or as they are). The page shows a picture of your choice.
+  - The other player holds what they really hold: their sword, the
+    blackjack, or a bow while an arrow is ready, with the sword at the hip
+    when it isn't in hand. You see and hear their sword swings, blackjack
+    blows and bow shots, see them flinch when they are hurt, and a body
+    they carry hangs across their shoulders.
   - Co-op messages (who you're waiting for, the host being in a menu, the
     other player dying) appear in a small panel at the top left.
   - After a mission, View Stats shows both players side by side with a

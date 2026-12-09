@@ -1,15 +1,30 @@
-// Taffer's Co-op: the partner avatar skins (written by make_skins.py - edit the script, not this).
-// key: [name, sword mesh, bow mesh, motion tags, cloth texture on the sword mesh, on the bow mesh ('' = none)]
+// Taffer's Co-op: the partner avatar looks (written by make_skins.py - edit the script, not this).
+// key (<outfit> or <outfit>_<colour>): [name, sword mesh, bow mesh (the sword mesh: the bow is put in the hand
+// while drawing), motion tags, cloth texture on the sword mesh, on the bow mesh]
 ::TFC_SKINS <- [
     ["garrett", "Garrett", "tcgars", "tcgarb", "withsword", "mesh/txt16/ND-thief", "mesh/txt16/ND-thiefbow"],
-    ["thief", "Purple-hooded thief", "tcthfs", "tcthfb", "withsword", "mesh/txt16/ND-thiefpsw", "mesh/txt16/ND-thiefpurp"],
+    ["garrett_red", "Garrett, crimson", "tcgars", "tcgarb", "withsword", "mesh/txt16/TC-garrett-red-s", "mesh/txt16/TC-garrett-red-b"],
+    ["garrett_blue", "Garrett, midnight blue", "tcgars", "tcgarb", "withsword", "mesh/txt16/TC-garrett-blue-s", "mesh/txt16/TC-garrett-blue-b"],
+    ["garrett_green", "Garrett, forest green", "tcgars", "tcgarb", "withsword", "mesh/txt16/TC-garrett-green-s", "mesh/txt16/TC-garrett-green-b"],
+    ["garrett_grey", "Garrett, ash grey", "tcgars", "tcgarb", "withsword", "mesh/txt16/TC-garrett-grey-s", "mesh/txt16/TC-garrett-grey-b"],
+    ["thief", "Hooded thief", "tcthfs", "tcthfb", "withsword", "mesh/txt16/ND-thiefpsw", "mesh/txt16/ND-thiefpurp"],
+    ["thief_red", "Hooded thief, crimson", "tcthfs", "tcthfb", "withsword", "mesh/txt16/TC-thief-red-s", "mesh/txt16/TC-thief-red-b"],
+    ["thief_blue", "Hooded thief, midnight blue", "tcthfs", "tcthfb", "withsword", "mesh/txt16/TC-thief-blue-s", "mesh/txt16/TC-thief-blue-b"],
+    ["thief_green", "Hooded thief, forest green", "tcthfs", "tcthfb", "withsword", "mesh/txt16/TC-thief-green-s", "mesh/txt16/TC-thief-green-b"],
+    ["thief_grey", "Hooded thief, ash grey", "tcthfs", "tcthfb", "withsword", "mesh/txt16/TC-thief-grey-s", "mesh/txt16/TC-thief-grey-b"],
     ["guard", "City watch", "tcgrds", "tcgrdb", "withsword", "mesh/txt16/ND-newguard", "mesh/txt16/ND-newguard"],
+    ["guard_red", "City watch, crimson", "tcgrds", "tcgrdb", "withsword", "mesh/txt16/TC-guard-red-s", "mesh/txt16/TC-guard-red-s"],
+    ["guard_blue", "City watch, midnight blue", "tcgrds", "tcgrdb", "withsword", "mesh/txt16/TC-guard-blue-s", "mesh/txt16/TC-guard-blue-s"],
+    ["guard_green", "City watch, forest green", "tcgrds", "tcgrdb", "withsword", "mesh/txt16/TC-guard-green-s", "mesh/txt16/TC-guard-green-s"],
+    ["guard_grey", "City watch, ash grey", "tcgrds", "tcgrdb", "withsword", "mesh/txt16/TC-guard-grey-s", "mesh/txt16/TC-guard-grey-s"],
     ["bafford", "Bafford's guard", "tcbafs", "tcbafb", "withsword", "mesh/txt16/ND-opguard", "mesh/txt16/ND-opguard"],
     ["mage", "Mage tower guard", "tcmags", "tcmagb", "withsword", "mesh/txt16/ND-magswgu", "mesh/txt16/ND-magswgu"],
-    ["hammer", "Hammerite", "tchams", "hambow", "withsword", "mesh/txt16/ND-hamguard", ""],
-    ["garrett_red", "Garrett, crimson", "tcgars", "tcgarb", "withsword", "mesh/txt16/TC-garrett_red-s", "mesh/txt16/TC-garrett_red-b"],
-    ["garrett_blue", "Garrett, midnight blue", "tcgars", "tcgarb", "withsword", "mesh/txt16/TC-garrett_blue-s", "mesh/txt16/TC-garrett_blue-b"],
-    ["garrett_green", "Garrett, forest green", "tcgars", "tcgarb", "withsword", "mesh/txt16/TC-garrett_green-s", "mesh/txt16/TC-garrett_green-b"],
-    ["garrett_grey", "Garrett, ash grey", "tcgars", "tcgarb", "withsword", "mesh/txt16/TC-garrett_grey-s", "mesh/txt16/TC-garrett_grey-b"],
-    ["thief_red", "Thief, red hood", "tcthfs", "tcthfb", "withsword", "mesh/txt16/TC-thief_red-s", "mesh/txt16/TC-thief_red-b"],
+    ["mage_red", "Mage tower guard, crimson", "tcmags", "tcmagb", "withsword", "mesh/txt16/TC-mage-red-s", "mesh/txt16/TC-mage-red-s"],
+    ["mage_blue", "Mage tower guard, midnight blue", "tcmags", "tcmagb", "withsword", "mesh/txt16/TC-mage-blue-s", "mesh/txt16/TC-mage-blue-s"],
+    ["mage_green", "Mage tower guard, forest green", "tcmags", "tcmagb", "withsword", "mesh/txt16/TC-mage-green-s", "mesh/txt16/TC-mage-green-s"],
+    ["mage_grey", "Mage tower guard, ash grey", "tcmags", "tcmagb", "withsword", "mesh/txt16/TC-mage-grey-s", "mesh/txt16/TC-mage-grey-s"],
+    ["hammer", "Hammerite", "tchams", "tchams", "withsword", "mesh/txt16/ND-hamguard", "mesh/txt16/ND-hamguard"],
+    ["hammer_blue", "Hammerite, midnight blue", "tchams", "tchams", "withsword", "mesh/txt16/TC-hammer-blue-s", "mesh/txt16/TC-hammer-blue-s"],
+    ["hammer_green", "Hammerite, forest green", "tchams", "tchams", "withsword", "mesh/txt16/TC-hammer-green-s", "mesh/txt16/TC-hammer-green-s"],
+    ["hammer_grey", "Hammerite, ash grey", "tchams", "tchams", "withsword", "mesh/txt16/TC-hammer-grey-s", "mesh/txt16/TC-hammer-grey-s"],
 ];
