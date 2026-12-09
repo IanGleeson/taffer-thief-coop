@@ -39,6 +39,21 @@ function DebriefContinue([int]$id) {
   throw "debrief $id`: Continue never highlighted - nothing confirmed"
 }
 
+# View Stats on a mission debrief (or Objectives on the stats page: same middle button), with the same care:
+# Enter only when the middle button is highlighted; from Save Game one Right gets there. Throws otherwise.
+function DebriefStats([int]$id) {
+  for ($k = 0; $k -lt 6; $k++) {
+    $old = $env:TG_PID; $env:TG_PID = "$id"
+    try { $n = tgBox 505 590 785 630 'green' } finally { $env:TG_PID = $old }
+    if ($n -gt 340) { KeyP $id enter; "  (debrief $id`: middle button highlighted ($n), Enter)"; return }
+    $old = $env:TG_PID; $env:TG_PID = "$id"
+    try { $c = tgBox 795 590 1075 630 'green' } finally { $env:TG_PID = $old }
+    if ($c -gt 340) { KeyP $id left 1 } else { KeyP $id right 1 }
+    Start-Sleep -Milliseconds 300
+  }
+  throw "debrief $id`: View Stats never highlighted - nothing confirmed"
+}
+
 # main menu -> Co-op page (Continue, New Game, Load Game, Co-op); waits for the page's own log line
 function OpenCoop([int]$id) {
   $mark = tgLogSize "tfcoop_$id.log"
@@ -187,6 +202,30 @@ try {
       Start-Sleep -Milliseconds 700
       Shot $A "hud_host$ph"
     }
+  } elseif ($args -contains 'stats') {
+    # with test=stats (v15): the econ loot (the client picks up the test loot, its script adds 400 gold), then the host
+    # puts a guard in front of the client and the client knocks it out with its blackjack; the host ends the mission
+    # and both debriefs open View Stats
+    $markA = tgLogSize "tfcoop_$A.log"
+    Start-Sleep -Seconds 8
+    "--- stats: the client picks up the test loot (right click)"
+    $r = TgP $B rhold 150; "  $r"
+    WaitLog $A $markA 'stats test: guard placed' 20 'guard placed in front of the client'
+    Start-Sleep -Milliseconds 700
+    Shot $B 'stats_client_guard'; Shot $A 'stats_host_guard'
+    "--- stats: the client takes its blackjack (2) and swings"
+    $S1 = if ($args -contains 'test=statsh') { $A } else { $B }   # test=statsh: the host swings instead
+    KeyP $S1 '03'; Start-Sleep -Milliseconds 1800
+    $r = TgP $S1 lhold 500; "  $r"; Start-Sleep -Milliseconds 400; Shot $S1 'stats_swing1'; Start-Sleep -Milliseconds 800
+    $r = TgP $S1 lhold 500; "  $r"; Start-Sleep -Milliseconds 1500
+    Shot $B 'stats_client_ko'; Shot $A 'stats_host_ko'
+    "--- stats: waiting for the mission end"
+    WaitLog $A $markA 'EndMission allowed|end success|session: .*complete' 30 'mission end'
+    Start-Sleep -Seconds 4
+    Shot $A 'stats_host_debrief'; Shot $B 'stats_client_debrief'
+    # the host's page first, while the client is still on its debrief: the client's numbers must arrive anyway
+    DebriefStats $A; Start-Sleep -Milliseconds 2500; Shot $A 'stats_host_page'
+    DebriefStats $B; Start-Sleep -Milliseconds 1500; Shot $B 'stats_client_page'
   } elseif ($args -contains 'econ') {
     # econ checks (with test=econ, see TfcEconTick): about 8 s after the load the script holds a loot item in front of
     # both players (they start on the same spot), the client picks it up, the host completes the mission ~14 s later

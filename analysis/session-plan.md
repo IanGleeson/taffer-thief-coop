@@ -139,3 +139,11 @@ User: "name tag or arrow for your partner - config setting for which/both/none",
 - Partner marker: each player's own setting (Settings page and `partnerMarker` in tp_coop.json): name over the partner's head (grey behind walls), an arrow at the screen edge when they are off screen, both, or none.
 - Mods menu: the game never showed modimage.png for mods in the mods folder (its loader loses the name). The proxy fixes that whenever dxgi.dll is in the game folder, so the Co-op picture is there before the mod is enabled, and the other Taffer mods show theirs too.
 - Known: turning instantly (a script teleport) can show the arrow for one frame before the name; with the mouse that frame doesn't happen.
+
+### Mission stats for both players (v15, 9 December 2026)
+
+User: "end-of-mission stats including your partner's loot - plan this out", then "do it, your choice but make it fully featured/nice".
+
+- View Stats in a co-op session: You, the partner and Together side by side for every mission stat, a Gold / Gems / Goods row, the loot there was to find, bodies found (the host's copy), each player's shop money from the mission under the gold setting, and this player's campaign stats. The other player's numbers arrive from their debrief even if they never open View Stats.
+- The host's numbers no longer include the partner's loot (the stand-in purses that make loot goals count): mission loot, loot to find, campaign loot and campaign loot to find.
+- Found while testing: the client's blackjack does nothing to the host's guards. Client melee (and probably client arrows' damage) needs its own fix; until then the client's knockouts and kills stay 0.

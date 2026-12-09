@@ -47,7 +47,7 @@
 
 enum { M_HELLO = 1, M_START_SAVE = 2, M_START_MISSION = 3, M_READY = 4, M_BYE = 5, M_PING = 6, M_END = 7,
        M_STATE = 8, M_NOTE = 9, M_PONG = 10, M_INFO = 11, M_SETTINGS = 12, M_LOOT = 13,
-       M_LOOTLIVE = 14, M_FRESH = 15, M_GEAR = 16, M_GEARLOAD = 17, M_SHOP = 18 };
+       M_LOOTLIVE = 14, M_FRESH = 15, M_GEAR = 16, M_GEARLOAD = 17, M_SHOP = 18, M_STATS = 19 };
 enum { R_NONE = 0, R_HOST = 1, R_CLIENT = 2 };
 
 static CRITICAL_SECTION g_sesCs;
@@ -86,6 +86,8 @@ static struct {
     int lastEnd;             // v11 client: how the host's last mission ended (1 failed, 2 complete), until the next one
     int reqLoot, lootToSend;
     int liveOut[3], reqLive, pLive[3];   // v12: our / the partner's loot so far this mission (gold, gems, goods)
+    char myStats[800], pStats[800];      // v15: mission stats "key=value;..." (ours, the partner's), for the stats page
+    int reqStats;
     char shop[12];                        // v12: separate / shared - one shop stock for both (host's applies)
     int shopSeq; char shopLog[100][120]; int nShop;   // v12: the partner's shop moves ("+1|name|price")
     char shopOut[200]; int reqShop;
@@ -717,6 +719,8 @@ static void WriteState(void)   // session thread; takes the lock itself
     PutStr(body, sizeof body, "gold", S.gold);
     PutStr(body, sizeof body, "shop", S.shop);
     PutStr(body, sizeof body, "partnerMarker", S.marker);
+    PutStr(body, sizeof body, "mystats", S.myStats); PutStr(body, sizeof body, "pstats", S.pStats);
+    Put(body, sizeof body, "plive = { %d, %d, %d }, ", S.pLive[0], S.pLive[1], S.pLive[2]);
     Put(body, sizeof body, "shopseq = %d, shoplog = { ", S.shopSeq);
     for (int i = 0; i < S.nShop; i++) { char q[300]; LuaStr(q, sizeof q, S.shopLog[i]); Put(body, sizeof body, "%s, ", q); }
     Put(body, sizeof body, "}, ");
@@ -942,6 +946,13 @@ static void HandleMsg(int type, const char *p, unsigned len)
         Log("session: the partner's shop: %s", t);
         return;
     }
+    if (type == M_STATS) {   // v15: the partner's mission stats
+        char t[800]; unsigned m = len < sizeof t - 1 ? len : (unsigned)sizeof t - 1;
+        memcpy(t, p, m); t[m] = 0; CleanText(t);
+        SesLock(); strcpy_s(S.pStats, sizeof S.pStats, t); S.dirty = 1; SesUnlock();
+        Log("session: the partner's mission stats: %s", t);
+        return;
+    }
     if (type == M_LOOT && len >= 4) {   // v11: the partner's loot in the mission that just ended
         int v; memcpy(&v, p, 4);
         SesLock(); S.partnerLoot = v; S.dirty = 1; SesUnlock();
@@ -1090,6 +1101,9 @@ static DWORD WINAPI SessionThread(LPVOID unused)
             if (shopReq && g_conn != INVALID_SOCKET) { SendMsg(M_SHOP, shopMsg, (unsigned)strlen(shopMsg)); Log("session: our shop: %s (sent)", shopMsg); }
             if (gearReq && gear && g_conn != INVALID_SOCKET) SendMsg(M_GEAR, gear, (unsigned)strlen(gear));
             free(gear);
+            int statsReq; char stats[800];
+            SesLock(); statsReq = S.reqStats; strcpy_s(stats, sizeof stats, S.myStats); S.reqStats = 0; SesUnlock();
+            if (statsReq && g_conn != INVALID_SOCKET) { SendMsg(M_STATS, stats, (unsigned)strlen(stats)); Log("session: our mission stats: %s (sent)", stats); }
         }
         if (settings && g_conn != INVALID_SOCKET && SesRole() == R_HOST) SendSettings();
         if (leave) {
@@ -1196,7 +1210,8 @@ static DWORD WINAPI SessionThread(LPVOID unused)
         if (players != S.players) { S.players = players; S.dirty = 1; }
         if (ingame != S.ingame) {
             S.ingame = ingame; S.dirty = 1;
-            if (ingame) { S.relayReady = 0; S.saveWaiting = 0; S.lastEnd = 0; S.nShop = 0; S.pLive[0] = S.pLive[1] = S.pLive[2] = 0; S.myWhere = 0; }
+            if (ingame) { S.relayReady = 0; S.saveWaiting = 0; S.lastEnd = 0; S.nShop = 0; S.pLive[0] = S.pLive[1] = S.pLive[2] = 0; S.myWhere = 0;
+                          S.myStats[0] = 0; S.pStats[0] = 0; }
             if (S.peer && ingame) SesSet("playing", "In a co-op mission.");
             else if (S.peer && !ingame && strcmp(S.phase, "playing") == 0)
                 SesSet("ready", S.role == R_HOST ? "Back from the mission." : "Waiting for the host to start the next mission.");
@@ -1331,6 +1346,13 @@ static void SesLootLive(int gold, int gems, int art)
     SesLock(); S.liveOut[0] = gold; S.liveOut[1] = gems; S.liveOut[2] = art; S.reqLive = 1; SesUnlock();
 }
 static void SesPartnerLive(int *v3) { SesLock(); v3[0] = S.pLive[0]; v3[1] = S.pLive[1]; v3[2] = S.pLive[2]; SesUnlock(); }
+static void SesLootMine(int *v3) { SesLock(); v3[0] = S.liveOut[0]; v3[1] = S.liveOut[1]; v3[2] = S.liveOut[2]; SesUnlock(); }
+static void SesStatsMine(const char *text)   // v15 (game thread): our stats changed -> partner + state file
+{
+    SesLock();
+    if (strcmp(S.myStats, text) != 0) { strcpy_s(S.myStats, sizeof S.myStats, text); S.reqStats = 1; S.dirty = 1; }
+    SesUnlock();
+}
 static void SesShopSend(const char *text) { SesLock(); strncpy_s(S.shopOut, sizeof S.shopOut, text, _TRUNCATE); S.reqShop = 1; SesUnlock(); }
 static void SesGearSend(const char *text)
 {

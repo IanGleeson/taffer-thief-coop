@@ -601,6 +601,12 @@ function TfcEconTick(plr)
             TfcNetLog("econ: host set tfc_qt_h=5 (campaign)");
         }
     } else if (t == 4) TfcEconState(plr, "qvars");
+    else if (t == 6 && me == 1 && ::TFC_TEST.find("stats") == 0) {   // stats tests: the host has loot of its own too
+        local o = Object.Create(Object.Named("Purse"));
+        Property.Set(o, "Loot", "Gold", 200); Property.Set(o, "Loot", "Gems", 50); Property.Set(o, "Loot", "Art", 0);
+        Container.Add(o, plr, 0, 1);
+        TfcNetLog("stats: host takes 200 gold and 50 in gems");
+    }
     else if (t == 6 && me == 2) {   // the client gets 400 more gold (by script, its own copy only)
         local o = Object.Create(Object.Named("Purse"));
         Property.Set(o, "Loot", "Gold", 400); Property.Set(o, "Loot", "Gems", 0); Property.Set(o, "Loot", "Art", 0);
@@ -608,11 +614,46 @@ function TfcEconTick(plr)
         TfcNetLog("econ: client takes 400 gold more (loot now " + TfcLootValue(o) + " in that item)");
     }
     else if (t == 12) TfcEconState(plr, "after");
-    else if (t == 14 && me == 1) {
+    else if (t == 7 && me == 2 && ::TFC_TEST.find("stats") == 0)   // step away from the host's avatar (it shares the start spot)
+        Object.Teleport(plr, Object.ObjectToWorld(plr, vector(8.0, 0, 0)), Object.Facing(plr));
+    else if (t == 9 && me == 1 && ::TFC_TEST.find("stats") == 0) TfcStatsGuard(plr);
+    else if (t == 15 && ::TFC_TEST.find("stats") == 0) TfcStatsLog("before the end");
+    else if (t == ((::TFC_TEST.find("stats") == 0) ? 17 : 14) && me == 1) {
         TfcNetLog("econ: host completes the mission");
         Quest.Set("MISSION_COMPLETE", 1, eQuestDataType.kQuestDataMission);
         DarkGame.EndMission();
     }
+}
+
+// test=stats (v15): the host puts the nearest guard 2.5 ft in front of the client's avatar, back turned, for the
+// harness to knock out with the client's blackjack (a real swing); both copies log their stat counters.
+::TFC_STATS <- ["TOTAL_LOOT", "DrSLootTotal", "DrSPocketOK", "DrSPocketCnt", "DrSLockPick", "DrSBackStabs", "DrSKnockout",
+                "DrSAerials", "DrSDmgDealt", "DrSDmgTaken", "DrSHealing", "DrSInnocent", "DrSKills", "DrSBodyFound",
+                "DrSCmLoot", "DrSCmKnockout", "DrSCmDmgDeal", "DrAchDetected", "tp_coop_ploot", "tp_coop_gold"];
+
+function TfcStatsLog(tag)
+{
+    local s = "";
+    foreach (n in ::TFC_STATS) s += " " + n + "=" + TfcQ(n);
+    TfcNetLog("stats " + tag + ":" + s);
+}
+
+function TfcStatsGuard(plr)
+{
+    local av = (::TFC_TEST == "statsh") ? plr : TfcPartnerAvatar();   // statsh: in front of the host itself
+    if (!av) { TfcSlog("stats test: no client avatar"); return; }
+    local best = 0, bd = 1e9, ap = Object.Position(av);
+    for (local i = 2; i < 6000; i++) {
+        if (!Object.Exists(i) || !Object.InheritsFrom(i, "Human") || Object.InheritsFrom(i, "Avatar")) continue;
+        local d = (Object.Position(i) - ap).Length();
+        if (d < bd) { bd = d; best = i; }
+    }
+    if (!best) { TfcSlog("stats test: no guard"); return; }
+    try { Property.SetSimple(best, "AI_Vision", 0); Property.SetSimple(best, "AI_Hearing", 0); } catch (e) { TfcSlog("stats test: blinding failed " + e); }
+    local f = Object.Facing(av);
+    Object.Teleport(best, Object.ObjectToWorld(av, vector(2.5, 0, 0)), vector(0, 0, f.z));
+    TfcStatsLog("guard placed");
+    TfcSlog(format("stats test: guard placed (%d %s, was %.0f ft away)", best, Object.GetName(Object.Archetype(best)), bd));
 }
 
 // --- each player's own gold and gear (proxy v11) ---------------------------------------------------------
@@ -633,6 +674,11 @@ function TfcShopMoney()
     foreach (n in ["tp_coop_mgold", "tp_coop_mgems", "tp_coop_mart"]) if (Quest.Exists(n)) Quest.Set(n, 0, eQuestDataType.kQuestDataCampaign);
     local mine = TfcQ("TOTAL_LOOT") - mirror;
     if (mine < 0) mine = 0;
+    // v15: the game added the stand-ins to the campaign's loot totals too (loot taken, loot there was to find)
+    if (mirror) foreach (n in ["DrSCmLoot", "DrSCmLootTotal"]) {
+        local v = TfcQ(n) - mirror;
+        if (Quest.Exists(n)) Quest.Set(n, (v < 0) ? 0 : v, eQuestDataType.kQuestDataCampaign);
+    }
     local total = mine, how = "own";
     if (Quest.Exists("tp_coop_gold")) {
         local mode = TfcQ("tp_coop_gold"), theirs = TfcQ("tp_coop_ploot");
@@ -1200,7 +1246,7 @@ class ZZCoopNet extends SqRootScript
                         Object.Teleport(self, Object.ObjectToWorld(self, vector(8.0, 0, 0)), Object.Facing(self));
                         TfcSlog("hud test: client stepped 8 ft ahead");
                     } else { ::TfcNet.hudPhase <- 0; ::TfcNet.hudH <- Object.Facing(self).z; }
-                } else if (::TFC_TEST != "econ") TfcPlaceTest(self, ::TFC_TEST);
+                } else if (::TFC_TEST != "econ" && ::TFC_TEST.find("stats") != 0) TfcPlaceTest(self, ::TFC_TEST);
             }
             if (("hudPhase" in ::TfcNet) && ::TfcNet.hudPhase < 4 && ::TfcNet.tick >= 11 + 3 * ::TfcNet.hudPhase) {
                 local ph = ++::TfcNet.hudPhase;
@@ -1209,7 +1255,7 @@ class ZZCoopNet extends SqRootScript
                 if ("tag" in ::TfcHud.logged) delete ::TfcHud.logged.tag;
                 TfcSlog("hud test: phase " + ph + " (host turned " + (90 * ph) + " degrees left)");
             }
-            if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "econ")
+            if (("TFC_TEST" in getroottable()) && (::TFC_TEST == "econ" || ::TFC_TEST.find("stats") == 0))
                 try { TfcEconTick(self); } catch (e) { TfcNetLog("econ error " + e); }
             if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "guard" && Networking.MyPlayerNum() == 1 && ::TfcNet.tick >= 8) {
                 local av = Networking.PlayerNumToObj(2);

@@ -983,6 +983,45 @@ static void SesShopSend(const char *text);
 static void KexShopBuy(void) { char a[200]; KexArgs(a, sizeof a); if (a[0]) SesShopSend(a); }
 // tfcoop_shopsub <objid> <n> (menu): the partner bought n of what is our storefront item objid
 static void KexShopSub(void) { char a[40]; int obj = 0, n = 0; KexArgs(a, sizeof a); if (sscanf_s(a, "%d %d", &obj, &n) == 2) ShopSub(obj, n); }
+// tfcoop_stats (menu, the post-mission pages): this player's mission stats, as the game wrote them at the
+// mission end (the engine keeps its counters inside and writes the DrS* quest values then; they read 0 during
+// the mission, run s1). On the host the stand-in purses for the partner's loot (tp_coop_m*, TfcLootMirror) are
+// in the loot values and in the loot there was to find: they come off here. Each copy counts only what its
+// own player did (the stat code credits a culprit only when it is the local player), so the two sets are
+// exchanged (M_STATS) and the stats page shows them side by side.
+static void SesStatsMine(const char *text);
+static int QuestOr0(void **q, const char *n) { return QuestExists(q, n) ? QuestGet(q, n) : 0; }
+static void KexStats(void)
+{
+    static const char *const F[][2] = {
+        { "time", "DrSTime" }, { "det", "DrAchDetected" }, { "loot", "TOTAL_LOOT" }, { "avail", "DrSLootTotal" },
+        { "pok", "DrSPocketOK" }, { "pcnt", "DrSPocketCnt" }, { "lock", "DrSLockPick" }, { "bs", "DrSBackStabs" },
+        { "ko", "DrSKnockout" }, { "aer", "DrSAerials" }, { "dd", "DrSDmgDealt" }, { "dt", "DrSDmgTaken" },
+        { "heal", "DrSHealing" }, { "inn", "DrSInnocent" }, { "kill", "DrSKills" }, { "body", "DrSBodyFound" },
+        { "ctime", "DrSCmTime" }, { "cloot", "DrSCmLoot" }, { "cdd", "DrSCmDmgDeal" }, { "cdt", "DrSCmDmgTake" },
+        { "done", "MISSION_COMPLETE" } };
+    char out[800] = ""; size_t at = 0;
+    void **q = NULL; int ok = 0, mirror = 0;
+    __try {
+        q = QuestIface();
+        if (q) {
+            mirror = QuestOr0(q, "tp_coop_mgold") + QuestOr0(q, "tp_coop_mgems") + QuestOr0(q, "tp_coop_mart");
+            for (int i = 0; i < (int)(sizeof F / sizeof F[0]); i++) {
+                int v = QuestOr0(q, F[i][1]);
+                if (!strcmp(F[i][0], "loot") || !strcmp(F[i][0], "avail") || !strcmp(F[i][0], "cloot")) { v -= mirror; if (v < 0) v = 0; }
+                _snprintf_s(out + at, sizeof out - at, _TRUNCATE, "%s=%d;", F[i][0], v);
+                at = strlen(out);
+            }
+            ok = 1;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) { ok = 0; }
+    QuestRelease(q);
+    if (!ok) { Log("stats: quest data not readable"); return; }
+    int live[3] = { 0, 0, 0 };
+    SesLootMine(live);
+    _snprintf_s(out + at, sizeof out - at, _TRUNCATE, "lg=%d;lgm=%d;lgd=%d;mirror=%d;", live[0], live[1], live[2], mirror);
+    SesStatsMine(out);
+}
 static void KexKitArm(void)
 {
     g_kit = 1; g_kitSince = 0; g_kitArmedAt = GetTickCount64(); SesKitArmed();
@@ -992,7 +1031,7 @@ static void KexKitArm(void)
     QuestRelease(q);
     Log("kit: shop run armed (the client pressed Play)");
 }
-#define KEX_CMDS 18
+#define KEX_CMDS 19
 static KexCmd g_kexCmds[KEX_CMDS] = {
     { "tfcoop_ui", NULL, KexUi, NULL }, { "tfcoop_host", NULL, KexHost, NULL }, { "tfcoop_join", NULL, KexJoin, NULL },
     { "tfcoop_start", NULL, KexStart, NULL }, { "tfcoop_leave", NULL, KexLeave, NULL }, { "tfcoop_note", NULL, KexNote, NULL },
@@ -1001,7 +1040,7 @@ static KexCmd g_kexCmds[KEX_CMDS] = {
     { "tfcoop_loadslot", NULL, KexLoadSlot, NULL },
     { "tfcoop_kitarm", NULL, KexKitArm, NULL },
     { "tfcoop_saved", NULL, KexSaved, NULL }, { "tfcoop_shopbuy", NULL, KexShopBuy, NULL }, { "tfcoop_shopsub", NULL, KexShopSub, NULL },
-    { "tfcoop_where", NULL, KexWhere, NULL },
+    { "tfcoop_where", NULL, KexWhere, NULL }, { "tfcoop_stats", NULL, KexStats, NULL },
 };
 static void RegisterKexCommands(void)   // game thread only, once
 {
@@ -1750,7 +1789,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
             InitializeCriticalSection(&g_sesCs);
             OpenLog();
             unsigned char *img = (unsigned char *)GetModuleHandleW(NULL);
-            Log("tfcoop proxy v14 loaded (%s), image base %p", viaMod ? "tfcoop mod enabled" : "-multiplayer", img);
+            Log("tfcoop proxy v15 loaded (%s), image base %p", viaMod ? "tfcoop mod enabled" : "-multiplayer", img);
             int ok = 1;
             // the engine stops at start-up with an error dialog when it mounts a <game>\local that isn't there
             // (seen 2026-12-09 in a one-copy test without the menu files): only mount it when it exists

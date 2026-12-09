@@ -62,6 +62,10 @@ PLAYING
     picks name and arrow, only one of them, or neither, in Settings.
   - Co-op messages (who you're waiting for, the host being in a menu, the
     other player dying) appear in a small panel at the top left.
+  - After a mission, View Stats shows both players side by side with a
+    Together column: loot (with gold, gems and goods), pockets, locks,
+    knockouts, damage, kills and so on, the loot there was to find, and
+    the shop money each of you gets from it under the host's gold setting.
 
   Both players need the same game version and the same mods, in the same
   order. If anything differs, the Co-op page says which mod.
@@ -87,6 +91,8 @@ KNOWN LIMITATIONS
   - Connecting over the internet hasn't been tested yet either; everything
     else was tested with two copies of the game on one PC.
   - The other player looks like a generic thief.
+  - The other player's blackjack and sword don't affect the guards yet
+    (found while testing the stats; the host's do).
 
 INSTALLING
   Unpack the download into the game folder, e.g.
