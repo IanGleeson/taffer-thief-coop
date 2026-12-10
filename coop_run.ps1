@@ -152,6 +152,11 @@ try {
       KeyP $A esc; Start-Sleep -Milliseconds 800; Shot $A 'host_leave_asked'
       KeyP $A enter; Start-Sleep -Milliseconds 800; Shot $A 'host_stayed'
     }
+    if ($args -contains 'clientsettings') {   # v19: the client's Settings page (the host's lines greyed)
+      "--- client: Settings (first button), then back"
+      KeyP $B 1C; Start-Sleep -Seconds 1; Shot $B 'client_settings'
+      KeyP $B 01; Start-Sleep -Seconds 1
+    }
     if ($args -contains 'pages') {
       "--- host: Settings, change the first line, back"
       KeyP $A 150 2; KeyP $A 1C; Start-Sleep -Seconds 1          # Load Game, New Game, Settings

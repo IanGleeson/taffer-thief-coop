@@ -942,6 +942,10 @@ function coop.refresh_settings(doc, st)
         rows = rows .. '<coop_row id="coop_row_' .. key .. '" onclick="coop.cycle(\'' .. key .. '\')">' .. esc(label) .. '<coop_rowval>'
             .. esc(choice_label(key, value)) .. '</coop_rowval></coop_row>'
     end
+    -- v19: the host's lines on the client's page, greyed: shown, not clickable (the host decides them)
+    local function fixed(key, label, value)
+        rows = rows .. '<coop_rowfixed>' .. esc(label) .. '<coop_rowval>' .. esc(choice_label(key, value)) .. '</coop_rowval></coop_rowfixed>'
+    end
     if st.role ~= 2 then   -- v19: two groups, so the host sees which lines are theirs to decide for both
         rows = rows .. '<coop_heading>For both players (the host decides)</coop_heading>'
         row("onDeath", "When a player dies", st.onDeath)
@@ -952,6 +956,24 @@ function coop.refresh_settings(doc, st)
         row("gold", "Each player's shop money", st.gold)
         row("shop", "The shop's stock", st.shop)
         row("upnp", "Ask the router to forward port " .. tostring(st.port), st.upnp or "on")
+        rows = rows .. '<coop_heading>Just for you (each player picks their own)</coop_heading>'
+    else
+        rows = rows .. '<coop_heading>For both players (the host decides)</coop_heading>'
+        local d, delay, at, gold, shop
+        if st.hostsettings ~= nil and st.hostsettings ~= "" then
+            d, delay, at, gold, shop = string.match(st.hostsettings, "^([^|]*)|([^|]*)|([^|]*)|?([^|]*)|?([^|]*)$")
+        end
+        if d ~= nil then
+            fixed("onDeath", "When a player dies", d)
+            if d == "respawn" then
+                fixed("respawnDelay", "They come back after", delay)
+                fixed("respawnAt", "They come back", at)
+            end
+            if gold ~= nil and gold ~= "" then fixed("gold", "Each player's shop money", gold) end
+            if shop ~= nil and shop ~= "" then fixed("shop", "The shop's stock", shop) end
+        else
+            rows = rows .. "<coop_help>The host's choices show here once you are connected.</coop_help>"
+        end
         rows = rows .. '<coop_heading>Just for you (each player picks their own)</coop_heading>'
     end
     row("watchView", "While dead, watch the other player", st.watchView)
@@ -964,7 +986,7 @@ function coop.refresh_settings(doc, st)
     row("colour", "Colour", colour)
     local help = "Click a line to change it. Changes count from the next mission start."
     if st.role == 2 then
-        help = "The host decides what happens when a player dies, how the shop money is shared and whether the shop's stock is shared. How you watch the other player, how you see where they are and how you look to them is up to you. Changes count from the next mission start."
+        help = "Click one of your own lines to change it. The host's lines are greyed: only the host can change them. Changes count from the next mission start."
     end
     set_html(doc, "coop_info", "")
     if set_html(doc, "coop_lists", rows) and coop.cycled ~= nil then   -- the redraw lost the focus: back to that row

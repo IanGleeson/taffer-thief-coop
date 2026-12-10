@@ -169,6 +169,22 @@ coop_lists, coop_extra {
     display: block;
 }
 
+/* v19: a host's line on the client's Settings page: the same box as a row, greyed, not clickable */
+coop_rowfixed {
+    display: block;
+    height: 38dp;
+    line-height: 38dp;
+    padding: 0dp 12dp;
+    font-size: 25dp;
+    color: #6f6650;
+    border: 1dp #1e1a12;
+    margin-bottom: 4dp;
+}
+
+coop_rowfixed coop_rowval {
+    color: #8a8478;
+}
+
 /* v19: the Settings groups (host's lines, your own lines) */
 coop_lists coop_heading {
     margin-top: 10dp;
