@@ -66,7 +66,7 @@ function Tap([int]$sc, [int]$ms = 60) { [MP]::Key($sc, $false); Start-Sleep -Mil
 switch ($cmd) {
   'list' { Thieves | ForEach-Object { "{0} {1} '{2}'" -f $_.Id, $_.StartTime.ToString('HH:mm:ss'), $_.MainWindowTitle } }
   'launchB' {
-    Start-Process -FilePath (Join-Path $G 'Thief1Remastered.exe') -WorkingDirectory $G -ArgumentList '-skipmovies','-multiplayer'
+    Start-Process -FilePath (Join-Path $G 'Thief1Remastered.exe') -WorkingDirectory $G -ArgumentList '-skipmovies','-multiplayer','-lg-set','enable_cheats=1'   # no Steam achievements from test copies
     "launched"
   }
   'front' { if (Front ([int]$a1)) { "ok" } else { "FAIL" } }

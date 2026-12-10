@@ -947,9 +947,10 @@ function TfcLinkPoll(plr)
 }
 
 // The mission being played, as the Co-op pages show it: "Lord Bafford's Manor, Expert".
-function TfcMissionText()
+// the number in the map file's name (miss14.mis -> 14), or -1
+function TfcMapNumber()
 {
-    local n = -1, title = "";
+    local n = -1;
     try {
         local s = string(); Version.GetMap(s);
         local map = s.tostring().tolower(), i = map.find("miss");
@@ -959,6 +960,23 @@ function TfcMissionText()
             if (digits.len()) n = digits.tointeger();
         }
     } catch (e) {}
+    return n;
+}
+
+// Completing this mission ends the campaign: its MISSFLAG.STR flags hold "end" (the Maw: "no_loadout,cutscene,end,credits";
+// fan missions use the same file)
+function TfcFinalMission()
+{
+    local n = TfcMapNumber(), flags = "";
+    if (n <= 0) return false;
+    try { flags = Data.GetString("missflag", "miss_" + n, "", "strings"); } catch (e) { return false; }
+    foreach (f in split(flags.tolower(), ", ")) if (f == "end") return true;
+    return false;
+}
+
+function TfcMissionText()
+{
+    local n = TfcMapNumber(), title = "";
     if (n > 0) try { title = Data.GetString("titles", "title_" + n, "", "strings"); } catch (e) { title = ""; }
     if (title == "" && n > 0) title = "Mission " + n;
     local diff = "";
@@ -3070,6 +3088,8 @@ class ZZCoopNet extends SqRootScript
             local t = TfcMissionText();
             if (t != "") try { Debug.Command("tfcoop_mission", t); } catch (e) {}
         }
+        // both copies: after the last mission the menus show the campaign ending, not a wait for the next mission
+        if (Networking.IsMultiplayer()) try { Debug.Command("tfcoop_final", TfcFinalMission() ? "1" : "0"); } catch (e) {}
         TfcSlog("begin script: multiplayer " + Networking.IsMultiplayer() + ", player " + TfcMe() + ", tp_coop_kit " + TfcQ("tp_coop_kit"));
         if (Networking.IsMultiplayer()) try { TfcWaitMessage(); } catch (e) { TfcSlog("wait message: " + e); }
         if (Networking.IsMultiplayer()) try { TfcSpreadEarly(self); } catch (e) { TfcNetLog("spread error " + e); }   // v19

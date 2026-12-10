@@ -113,7 +113,8 @@ static struct {
     char shopOut[4096]; int reqShop;   // batch D: a queue of lines (one buy or sell-back each)
     char *gearOut; int reqGear;           // v12 client: our gear for the host's saves
     char *partnerGear;                    // v12 host: the client's latest gear
-    int myWhere;                          // v13: 3 = in our own briefing/shop (reported as state 3)
+    int myWhere;                          // v13: 3 = in our own briefing/shop (reported as state 3); 4 = watching the campaign ending (state 6)
+    int finalMission;                     // the mission being played ends the campaign (its MISSFLAG.STR flags hold "end")
     char partnerFile[96];                 // v13: what tfcoop_partner_p<N>.txt last said
     struct { char addr[128]; char name[64]; } recent[TFC_RECENT];
     int nRecent;
@@ -894,7 +895,8 @@ static void WriteState(void)   // session thread; takes the lock itself
     Put(body, sizeof body, "shopseq = %d, shoplog = { ", S.shopSeq);
     for (int i = 0; i < S.nShop; i++) { char q[300]; LuaStr(q, sizeof q, S.shopLog[i]); Put(body, sizeof body, "%s, ", q); }
     Put(body, sizeof body, "}, ");
-    Put(body, sizeof body, "kitready = %s, savewaiting = %s, hostend = %d, ", S.relayReady ? "true" : "false", S.saveWaiting ? "true" : "false", S.lastEnd);
+    Put(body, sizeof body, "kitready = %s, savewaiting = %s, hostend = %d, final = %s, ", S.relayReady ? "true" : "false", S.saveWaiting ? "true" : "false", S.lastEnd,
+        S.finalMission ? "true" : "false");
     Put(body, sizeof body, "recent = { ");
     for (int i = 0; i < S.nRecent; i++) {
         Put(body, sizeof body, "{ "); PutStr(body, sizeof body, "a", S.recent[i].addr); PutStr(body, sizeof body, "n", S.recent[i].name); Put(body, sizeof body, "}, ");
@@ -1613,7 +1615,8 @@ static DWORD WINAPI SessionThread(LPVOID unused)
         int mine = ingame ? (gameMode ? 1 : 2) : loading ? 4 : 0, sendState = 0, page;
         SesLock();
         // v13: in our own briefing or shop (3); v20: back in the menus by End Game (5)
-        if (!ingame && !loading && S.myWhere) mine = (S.myWhere < 0) ? 5 : 3;
+        // the campaign ending (movie and credits) after the last mission: 6
+        if (!ingame && !loading && S.myWhere) mine = (S.myWhere < 0) ? 5 : (S.myWhere == 4) ? 6 : 3;
         page = S.myPage;
         if (S.peer && (mine != S.myState || page != S.myPageSent)) { S.myState = mine; S.myPageSent = page; sendState = 1; }
         SesUnlock();
@@ -1634,7 +1637,10 @@ static DWORD WINAPI SessionThread(LPVOID unused)
                           S.partnerLoot = 0; }   // v18: the last mission's loot is spent; a late M_LOOT mustn't count twice
             if (S.peer && ingame) SesSet("playing", "In a co-op mission.");
             else if (S.peer && !ingame && strcmp(S.phase, "playing") == 0)
-                SesSet("ready", S.role == R_HOST ? "Back from the mission." : "Waiting for the host to start the next mission.");
+                SesSet("ready", S.finalMission && S.lastEnd == 2
+                                    ? (S.role == R_HOST ? "The campaign is complete. Start a mission or load a save to play on together."
+                                                        : "The campaign is complete. The host can start another mission or load a save.")
+                                    : S.role == R_HOST ? "Back from the mission." : "Waiting for the host to start the next mission.");
         }
         int dirty = S.dirty;
         char pf[96] = ""; int role = S.role;
@@ -1712,6 +1718,13 @@ static void __cdecl CmdInfo(const char *arg)   // menu (tfcoop_info) or mission 
     if (!arg) return;
     Log("session: playing \"%s\"", arg);
     SesLock(); strncpy_s(S.info, sizeof S.info, arg, _TRUNCATE); CleanText(S.info); S.reqInfo = 1; S.dirty = 1; SesUnlock(); SesWake();
+}
+// tfcoop_final 0|1 (mission script, both copies): this mission ends the campaign when completed
+static void __cdecl CmdFinal(const char *arg)
+{
+    int f = arg && arg[0] == '1';
+    SesLock(); if (S.finalMission != f) Log("session: %s", f ? "this mission ends the campaign" : "a campaign mission (not the last)");
+    S.finalMission = f; S.dirty = 1; SesUnlock();
 }
 static void __cdecl CmdScan(const char *arg)
 {
@@ -1934,7 +1947,7 @@ static void KitFromText(const char *t)   // client, session thread: gear for the
     Log("gear: our gear for the host's save: %s, loot %s, %d own values", gear[0] ? gear : "(none kept - the host's gear stays)", loot, nq);
 }
 
-// v13: tfcoop_where 3|0 (menu): we are in our own briefing/shop (3) or not (0)
-static void SesWhere(int w) { SesLock(); S.myWhere = w; S.dirty = 1; SesUnlock(); }   // 3 briefing/shop, 0 none, -1 End Game (v20)
+// v13: tfcoop_where 3|4|0 (menu): we are in our own briefing/shop (3), watching the campaign ending (4), or neither (0)
+static void SesWhere(int w) { SesLock(); S.myWhere = w; S.dirty = 1; SesUnlock(); }   // 3 briefing/shop, 4 ending, 0 none, -1 End Game (v20)
 static int SesPartnerState(void) { int s; SesLock(); s = S.peer ? S.partnerState : 0; SesUnlock(); return s; }   // v20
 static void SesRequestDrop(void) { SesLock(); S.reqDrop = 1; SesUnlock(); SesWake(); }   // v20

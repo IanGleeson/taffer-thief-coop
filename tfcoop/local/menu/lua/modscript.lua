@@ -411,9 +411,19 @@ if not tfcoop.wrapped and thief ~= nil then
     -- After a failed mission the host decides what comes next: the game ignores loads from a debrief (run
     -- c18), so Continue ends the campaign like End Game does and the Co-op page loads the host's choice.
     -- End Game on the client's own shop screen also lands on the Co-op page (reopen_page).
+    -- After the campaign's last mission (st.final, from the mission script) Continue plays the ending and the
+    -- credits on each copy; both players then land on the Co-op page (main.on_show below).
     tfcoop.orig_continue = thief.continue
     thief.continue = function(...)
         local on, st = tfcoop.in_session()
+        local ending = on and st.final == true and st.hostend == 2 and st.ingame ~= true
+        if ending then
+            tfcoop.watching_end = true
+            tfcoop.reopen_page = true
+            kex.execute("tfcoop_log menu: the campaign is complete - this player watches the ending")
+            kex.execute("tfcoop_where 4")
+            return tfcoop.orig_continue(...)
+        end
         if on and st.role == 2 and st.ingame ~= true then
             tfcoop.reopen_page = true
             if st.hostend == 2 then
@@ -870,6 +880,11 @@ if main ~= nil and main.on_load ~= nil and main.tfcoop_wrapped == nil then
     main.on_show = function(doc)
         if orig_on_show ~= nil then
             orig_on_show(doc)
+        end
+        if tfcoop.watching_end then   -- back from the campaign ending's credits
+            tfcoop.watching_end = nil
+            kex.execute("tfcoop_log menu: back from the campaign ending")
+            kex.execute("tfcoop_where 0")
         end
         if tfcoop.reopen_page then
             tfcoop.reopen_page = nil

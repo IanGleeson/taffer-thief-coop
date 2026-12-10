@@ -1,5 +1,5 @@
 ﻿# One co-op test run on this PC: host via Steam, client from the exe, both join, both load the Quick Save.
-# usage: coop_run.ps1 <tag> [menu] [probe] [nopause] [aighost] [manual] [test=<name>] [wait=N]
+# usage: coop_run.ps1 <tag> [menu] [probe] [nopause] [aighost] [manual] [test=<name>] [wait=N] [newgame [mission=N] [ending]]
 #   menu:  start the session through the Co-op pages (Host / Join / Load Game) instead of console commands
 #   probe: also install the probe scripts (on-screen/log probe, door and loot watch)
 # Installs for the run only, and removes afterwards: dxgi.dll, steam_appid.txt (2nd copy), res\ (the tfcoop
@@ -119,6 +119,10 @@ try {
   $env:TG_ARGS = '-multiplayer'; tg start; $env:TG_ARGS = $null   # launches through Steam, waits for the menu
   if ($TGRC) { throw "host didn't reach the main menu" }
   $A = (Get-Process -Name Thief1Remastered | Sort-Object StartTime | Select-Object -First 1).Id; "host A pid $A"
+  # mission=N (with newgame): the host picks mission N (campaign order, 0 = Training, 13 = Escape!, 15 = Maw) from
+  # the New Game list; developer 1 (console, this run only) lists every mission
+  $pickN = -1; foreach ($opt in $args) { if ("$opt" -match '^mission=(\d+)$') { $pickN = [int]$Matches[1] } }
+  if ($pickN -ge 0) { & powershell -NoProfile -File $M console $A; & powershell -NoProfile -File $M cmd $A "developer 1"; & powershell -NoProfile -File $M console $A; "host: developer 1 (mission $pickN)" }
   if ($menu) {
     "--- host: Co-op > Host"
     OpenCoop $A; Start-Sleep -Milliseconds 400; Shot $A 'coop_first'   # the page before Host / Join
@@ -233,6 +237,11 @@ try {
     } elseif ($args -contains 'newgame') {
       "--- host: New Game > Start Mission (the picker's current mission)"
       KeyP $A 150 1; KeyP $A 1C; Start-Sleep -Milliseconds 1000     # New Game (second button)
+      if ($pickN -ge 0) {   # S = stats dialog with the mission list (starts at Training in a fresh game), PgDn N times, back
+        KeyP $A 1F; Start-Sleep -Milliseconds 700
+        for ($i = 0; $i -lt $pickN; $i++) { KeyP $A 151; Start-Sleep -Milliseconds 120 }
+        Start-Sleep -Milliseconds 300; Shot $A 'host_pick'; KeyP $A 01; Start-Sleep -Milliseconds 400
+      }
       Shot $A 'host_newgame'
       KeyP $A 1C                                                    # Start Mission (focused)
       $markB = tgLogSize "tfcoop_$B.log"
@@ -728,6 +737,28 @@ try {
   }
   }
   # next: after a completed mission (test=win), both press Continue on the debrief and play the next mission
+  # ending (with newgame mission=15 test=win): after the campaign's last mission Continue plays the ending on both copies;
+  # no keys during the movie at first, then Esc through movie and credits until each copy is back on the Co-op page
+  if ($args -contains 'ending') {
+    "--- ending: Continue on both debriefs"
+    WaitLog $B 0 "the host's mission ended" 60 'host ended the mission'; Start-Sleep -Seconds 2
+    $markA = tgLogSize "tfcoop_$A.log"; $markB = tgLogSize "tfcoop_$B.log"
+    foreach ($id in @($B, $A)) { DebriefContinue $id; Start-Sleep -Milliseconds 800 }
+    WaitLog $A $markA 'partner state \d+ -> 6' 15 'host: the client is watching the ending'
+    WaitLog $B $markB 'partner state \d+ -> 6' 15 'client: the host is watching the ending'
+    Start-Sleep -Seconds 12; Shot $A 'end_host_movie'; Shot $B 'end_client_movie'
+    foreach ($id in @($A, $B)) {
+      "--- $id`: Esc until back from the ending"
+      $mk = tgLogSize "tfcoop_$id.log"
+      for ($k = 0; $k -lt 5; $k++) {
+        KeyP $id esc
+        if (tgWaitLog "tfcoop_$id.log" 'back from the campaign ending' 4 $mk) { "  (back after $($k + 1) Esc)"; break }
+        Shot $id "end_esc$k"
+      }
+      WaitLog $id $mk 'page opened' 5 'Co-op page'
+    }
+    Start-Sleep -Seconds 2; Shot $A 'end_host_page'; Shot $B 'end_client_page'
+  }
   if ($args -contains 'next') {
     "--- next mission: Continue on both debriefs"
     WaitLog $B 0 "the host's mission ended" 60 'host ended the mission'; Start-Sleep -Seconds 2   # v18: under lag the win comes later

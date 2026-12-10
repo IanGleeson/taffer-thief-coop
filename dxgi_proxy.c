@@ -1184,7 +1184,7 @@ static void __cdecl CmdBodyFall(const char *arg);
 static void __cdecl CmdAvTags(const char *arg);
 static void __cdecl CmdAttachXf(const char *arg);
 static void __cdecl CmdPose(const char *arg);
-static DarkCmd g_cmds[28] = {
+static DarkCmd g_cmds[29] = {
     { "tfcoop_hold_death", 5, 0, (void *)CmdHoldDeath, "Co-op: 1 keeps the mission going while the local player is dead", 0xFFFFFFFFull },
     { "tfcoop_revive",     0, 0, (void *)CmdRevive,    "Co-op: bring the dead local player back to standing", 0xFFFFFFFFull },
     { "tfcoop_unfade",     0, 0, (void *)CmdUnfade,    "Co-op: lift the death fade-out (dead player watching the other)", 0xFFFFFFFFull },
@@ -1194,6 +1194,7 @@ static DarkCmd g_cmds[28] = {
     { "tfcoop_start",      5, 0, (void *)CmdStart,     "Co-op menu (host): tfcoop_start save:<slot> | mission:<n>:<difficulty>:<loot>", 0xFFFFFFFFull },
     { "tfcoop_leave",      0, 0, (void *)CmdLeave,     "Co-op menu: end the session", 0xFFFFFFFFull },
     { "tfcoop_mission",    5, 0, (void *)CmdInfo,      "Co-op (mission script): the mission being played, shown on the Co-op pages", 0xFFFFFFFFull },
+    { "tfcoop_final",      5, 0, (void *)CmdFinal,     "Co-op (mission script): 1 when completing this mission ends the campaign (MISSFLAG.STR \"end\")", 0xFFFFFFFFull },
     { "tfcoop_loadslot",   5, 0, (void *)CmdLoadSlot,  "Co-op: load hidden co-op slot 20-29 (also from inside a mission)", 0xFFFFFFFFull },
     { "tfcoop_kit",        5, 0, (void *)CmdKit,       "Co-op (mission script, shop run): the client's own gear, archetype:count,...", 0xFFFFFFFFull },
     { "tfcoop_loot",       5, 0, (void *)CmdLoot,      "Co-op (mission script): the loot this player carries", 0xFFFFFFFFull },
@@ -1257,7 +1258,7 @@ static void KexScan(void)  { char a[8]; KexArgs(a, sizeof a); CmdScan(a); }
 static void KexLoadSlot(void) { char a[8]; KexArgs(a, sizeof a); CmdLoadSlot(a); }
 // tfcoop_kitarm (menu, client's Play on its own shop screen): this mission start is a shop run
 static void SesWhere(int w);
-// tfcoop_where 3|0 (menu): in our own briefing/shop or not (the partner's HUD says so while they wait)
+// tfcoop_where 3|4|0 (menu): in our own briefing/shop, watching the campaign ending, or neither (the partner's page says so)
 static void KexWhere(void) { char a[8]; KexArgs(a, sizeof a); SesWhere(atoi(a)); }
 // tfcoop_saved <slot> (menu, host): a save was made - keep the partner's gear with it
 static void KexSaved(void) { char a[8]; KexArgs(a, sizeof a); if (SesRole() == 1 && SesPeer()) GearSaveFor(atoi(a)); }
