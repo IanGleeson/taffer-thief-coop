@@ -1059,21 +1059,13 @@ function TfcEconTick(plr)
         TfcNetLog("econ: client takes 400 gold more (loot now " + TfcLootValue(o) + " in that item)");
     }
     else if (t == 12) TfcEconState(plr, "after");
-    else if (t == 7 && me == 2 && ::TFC_TEST == "statsk") {   // fresh mission start: step 6 ft towards open ground, facing it
-        local pos = Object.Position(plr), f = Object.Facing(plr), hit = vector(), go = null;
-        for (local k = 0; k < 8 && go == null; k++) {
-            local h = f.z + k * 45.0, r = h * PI / 180.0, blocked = true;
-            try { blocked = Engine.PortalRaycast(pos, pos + vector(12.0 * cos(r), 12.0 * sin(r), 0), hit); } catch (e) {}
-            if (!blocked) go = h;
-        }
-        if (go == null) go = f.z;
-        local r = go * PI / 180.0;
-        Object.Teleport(plr, pos + vector(6.0 * cos(r), 6.0 * sin(r), 0), vector(0, 0, go));
-        TfcSlog(format("stats test: client faces open ground (heading %.0f)", go));
-    }
     else if (t == 7 && me == 2 && ::TFC_TEST.find("stats") == 0)   // step away from the host's avatar (it shares the start spot)
         Object.Teleport(plr, Object.ObjectToWorld(plr, vector(8.0, 0, 0)), Object.Facing(plr));
     else if (t == 9 && me == 1 && ::TFC_TEST.find("stats") == 0) TfcStatsGuard(plr);
+    else if (t == 5 && me == 2 && ::TFC_TEST == "statsk") {   // one knockout from both thresholds (50 knockouts, 10 aerials)
+        Quest.Set("DrSCmKnockout", 49, eQuestDataType.kQuestDataCampaign); Quest.Set("DrSCmAerials", 9, eQuestDataType.kQuestDataCampaign);
+        TfcSlog("stats test: client's campaign knockouts 49, aerials 9");
+    }
     else if (t == 8 && me == 2 && ::TFC_TEST.find("stats") == 0) {   // where the client really looks, for the host
         local cp = Camera.GetPosition(), cf = Camera.GetFacing();
         Networking.Broadcast(plr, "TfcAim", false, format("%f %f %f %f", cp.x, cp.y, cp.z, cf.z));
@@ -1116,6 +1108,14 @@ function TfcStatsGuard(plr)
     try { Property.SetSimple(best, "AI_Vision", 0); Property.SetSimple(best, "AI_Hearing", 0); } catch (e) { TfcSlog("stats test: blinding failed " + e); }
     if (::TFC_TEST == "statsv") {   // can see and hear, facing the client
         try { Property.Remove(best, "AI_Vision"); Property.Remove(best, "AI_Hearing"); } catch (e) {}
+    }
+    if (::TFC_TEST == "statsk") {   // fresh mission start: the guard stays where it stands, asleep; the client comes to it
+        try { Property.SetSimple(best, "AI_Mode", 0); } catch (e) {}
+        ::TfcNet.statsGuard <- best;
+        Networking.Broadcast(plr, "TfcKoAt", false, best.tostring());
+        TfcStatsLog("guard placed");
+        TfcSlog(format("stats test: guard placed (%d %s asleep where it stands; the client comes behind it)", best, Object.GetName(Object.Archetype(best))));
+        return;
     }
     if (::TFC_TEST.find("statss") == 0) try { Property.SetSimple(best, "AI_Mode", 0); TfcSlog("stats test: guard asleep (AI_Mode " + Property.Get(best, "AI_Mode") + ")"); } catch (e) { TfcSlog("stats test: sleep failed " + e); }
     local dist = (::TFC_TEST == "statsa") ? 4.0 : 2.5;   // statsa: room for an arrow to fly
@@ -3620,5 +3620,13 @@ class TfcAvatar extends SqRootScript
     function OnTfcEndNow() { SendMessage(::TfcNet.player, "TfcPartnerEndNow", message().data); }
     function OnTfcLookReq() { SendMessage(::TfcNet.player, "TfcPartnerLookReq", message().data); }
     function OnTfcLook() { ::TfcApplyLook(message().data); }
+    function OnTfcKoAt()   // test=statsk (client): stand 2.5 ft behind that guard, facing its back
+    {
+        try {
+            local g = message().data.tointeger(), gp = Object.Position(g), h = Object.Facing(g).z, r = h * PI / 180.0;
+            Object.Teleport(::TfcNet.player, vector(gp.x - 2.5 * cos(r), gp.y - 2.5 * sin(r), gp.z + 0.3), vector(0, 0, h));
+            TfcSlog(format("stats test: client behind guard %d (heading %.0f)", g, h));
+        } catch (e) { TfcSlog("stats test: ko-at error " + e); }
+    }
     function OnTfcCfg() { try { ::TfcDeathFromHost(message().data); } catch (e) { print("[COOP] settings from host error " + e); } }
 }

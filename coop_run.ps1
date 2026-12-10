@@ -480,6 +480,10 @@ try {
     $wkey = '03'; $hold = 500   # blackjack (2), a short swing
     if ($args -contains 'test=statsa') { $wkey = '04'; $hold = 1400 }   # broadhead (3): held to draw, released to loose
     KeyP $S1 $wkey; Start-Sleep -Milliseconds 1800
+    if ($args -contains 'air') {   # with test=statsk: an aerial knockout: wind up, jump (Space), swing in the air
+      TgP $S1 ldown | Out-Null; Start-Sleep -Milliseconds 450; KeyP $S1 '39'; Start-Sleep -Milliseconds 120; TgP $S1 lup | Out-Null
+      Start-Sleep -Milliseconds 1200; Shot $S1 'stats_swing_air'
+    }
     $r = TgP $S1 lhold $hold; "  $r"; Start-Sleep -Milliseconds 400; Shot $S1 'stats_swing1'; Start-Sleep -Milliseconds 800
     $r = TgP $S1 lhold $hold; "  $r"; Start-Sleep -Milliseconds 1500
     Shot $B 'stats_client_ko'; Shot $A 'stats_host_ko'

@@ -715,7 +715,9 @@ static void *g_origQuesSet, *g_origQuesCreate;
 static volatile long g_questKept, g_questPassed;
 static int PerPlayerQuest(const char *n)
 {
-    __try { return n && (strncmp(n, "tp_", 3) == 0 || strncmp(n, "DrS", 3) == 0 || strcmp(n, "TOTAL_LOOT") == 0); }
+    // DrAch*: the achievement flags and counters are each player's own (run achB2: the client's DrAchDetected credit came
+    // back to the host and cost the host Ghost; the host's own detection script doesn't count the partner's avatar)
+    __try { return n && (strncmp(n, "tp_", 3) == 0 || strncmp(n, "DrS", 3) == 0 || strncmp(n, "DrAch", 5) == 0 || strcmp(n, "TOTAL_LOOT") == 0); }
     __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
 }
 static void QuestNetLog(const char *what, const char *n, int v, int kept)
@@ -807,7 +809,7 @@ static int QuestSnapshot(void **q, KitQ *out, int max)
             const char *n = (*(const char *(***)(void *))it)[0x28 / 8](it);
             int v = (*(int (***)(void *))it)[0x30 / 8](it);
             int want = n && strncmp(n, "tp_coop_", 8) != 0 &&
-                (type == 1 ? (strncmp(n, "tp_", 3) == 0 || strncmp(n, "DrS", 3) == 0)
+                (type == 1 ? (strncmp(n, "tp_", 3) == 0 || strncmp(n, "DrS", 3) == 0 || strncmp(n, "DrAch", 5) == 0)
                            : (strcmp(n, "DrSMoneyStart") == 0 || strcmp(n, "DrSMoneySpent") == 0 || strcmp(n, "DrSShopItems") == 0));
             if (want) {
                 strncpy_s(out[count].name, sizeof out[0].name, n, _TRUNCATE);
@@ -2486,6 +2488,16 @@ static volatile int g_koSource;              // the stand-in source for the part
 static int IsMelee(int obj);
 static int g_ownShots[64]; static volatile long g_ownShotN;
 static int g_lastKoObj; static ULONGLONG g_lastKoAt;
+// Knockout achievements for the partner's knockouts. The game checks Pleasant Dreams (50) and Aerial Assault (10)
+// only in the knockout effect (0x416610), on the copy that runs it with its own player as the culprit; the
+// partner's knockouts run on the owner's copy and come back here as a DrSKnockout credit, so these checks are
+// repeated when that credit arrives. Aerial = this player off the ground (0x5170A0 returns 0), as at 0x416610;
+// for our own blackjack the state when we swung (the credit comes a round trip later).
+#define RVA_ON_GROUND      0x5170A0u   // int (int obj): 0 while off the ground
+#define RVA_STAT_GET       0x4419B0u   // int (const char *stat)
+#define RVA_ACH_SRV_OBJ    0x14B2118u  // the cAchievementSrv instance (its vtable +0x28 = 0x3860F0 UnlockAchievement)
+#define RVA_ACH_MAIN       0x386320u   // vtable +0x38: 1 in The Dark Project campaign (the knockout checks need it)
+static int g_koAir; static ULONGLONG g_koAirAt;
 static volatile long g_combatLogs;
 
 static int NetActive(void) { return *(volatile int *)(g_img + RVA_NET_ACTIVE) != 0; }
@@ -2565,6 +2577,8 @@ static void __cdecl FxDispatchHook(unsigned char *table, unsigned idx, unsigned 
         ULONGLONG now = GetTickCount64();
         if (target == g_lastKoObj && now - g_lastKoAt < 500) return;
         g_lastKoObj = target; g_lastKoAt = now;
+        __try { g_koAir = ((int (*)(int))(g_img + RVA_ON_GROUND))(*(volatile int *)(g_img + RVA_PLAYER_OBJ)) == 0; g_koAirAt = now; }
+        __except (EXCEPTION_EXECUTE_HANDLER) { g_koAirAt = 0; }
         SesStimSend(target, stim, inten);
         Log("combat: our knockout on %d (stimulus %d, %.2f, by %d) goes to its owner", target, stim, inten, src);
     } __except (EXCEPTION_EXECUTE_HANDLER) {}
@@ -2733,6 +2747,28 @@ static void __cdecl SneakHook(int victim, int culprit, int *dmg)
     } __except (EXCEPTION_EXECUTE_HANDLER) {}
 }
 
+static void AchKnockoutCredited(void)   // game thread: a knockout of ours, run on the partner's copy, was credited
+{
+    __try {
+        typedef int (*GetFn)(const char *);
+        typedef int (*UnlFn)(void *, const char *);
+        GetFn get = (GetFn)(g_img + RVA_STAT_GET);
+        UnlFn unlock = (UnlFn)(g_img + RVA_ACH_REQUEST);
+        void *srv = g_img + RVA_ACH_SRV_OBJ;
+        ULONGLONG now = GetTickCount64();
+        int recent = g_koAirAt && now - g_koAirAt < 3000, air = recent ? g_koAir : 0, player = *(volatile int *)(g_img + RVA_PLAYER_OBJ);
+        if (!recent && player) air = ((int (*)(int))(g_img + RVA_ON_GROUND))(player) == 0;
+        g_koAirAt = 0;
+        if ((unsigned char)((int (*)(void))(g_img + RVA_ACH_MAIN))() != 1) return;
+        if (get("DrSKnockout") + get("DrSCmKnockout") > 49) unlock(srv, "TTDPR_PLEASENT_DREAMS");
+        if (air) {
+            ((void (*)(const char *, int, int))(g_img + RVA_STAT_ADD))("DrSAerials", 1, 0);
+            Log("combat: that knockout was aerial (DrSAerials now %d)", get("DrSAerials"));
+            if (get("DrSAerials") + get("DrSCmAerials") > 9) unlock(srv, "TTDPR_AERIAL_ASSAULT");
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) { Log("ach: knockout checks faulted"); }
+}
+
 // game thread, every frame: run what the partner sent (knockouts to replay, stats to add)
 static const char *const CREDIT_NAMES[] = { "DrSKnockout", "DrSDmgDealt", "DrSObjDmg", "DrSKills", "DrSInnocent", "DrSRobotsKilled", "DrSObjKilled", "DrSBackStabs", "DrAchDetected" };
 static void CombatTick(void)
@@ -2758,6 +2794,7 @@ static void CombatTick(void)
         if (!known || amount <= 0 || amount > 100000) continue;
         __try { ((void (*)(const char *, int, int))(g_img + RVA_STAT_ADD))(known, amount, 0); } __except (EXCEPTION_EXECUTE_HANDLER) {}
         Log("combat: credited by the partner's copy: %s +%d", known, amount);
+        if (!strcmp(known, "DrSKnockout")) for (int k = 0; k < amount && k < 4; k++) AchKnockoutCredited();
     }
 }
 
