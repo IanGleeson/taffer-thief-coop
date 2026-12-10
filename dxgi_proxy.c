@@ -2542,9 +2542,9 @@ static void __cdecl CmdOwnShot(const char *arg)   // mission script: a shot with
     int o = arg ? atoi(arg) : 0;
     if (o) g_ownShots[InterlockedIncrement(&g_ownShotN) & 63] = o;
 }
-static void __cdecl CmdCredit(const char *arg)    // mission script (host): a stat the partner earned here (DrAchDetected)
+static void __cdecl CmdCredit(const char *arg)    // mission script (host): a flag the partner earned here (seen by an AI)
 {
-    if (arg && !strcmp(arg, "DrAchDetected")) { SesCreditSend(arg, 1); Log("combat: credit to the partner: %s", arg); }
+    if (arg && (!strcmp(arg, "DrAchDetected") || !strcmp(arg, "DrAchStealHammerDetected"))) { SesCreditSend(arg, 1); Log("combat: credit to the partner: %s", arg); }
 }
 static void __cdecl CmdKoSource(const char *arg)  // mission script: the stand-in that sources the partner's knockouts
 {
@@ -2769,8 +2769,45 @@ static void AchKnockoutCredited(void)   // game thread: a knockout of ours, run 
     } __except (EXCEPTION_EXECUTE_HANDLER) { Log("ach: knockout checks faulted"); }
 }
 
+// "You've Been Warned" (Assassins, miss05): the status manager's "no one saw you leave after you got Ramirez" win
+// (miss05 0x3BBD0) asks for it when this copy's DrAchStolePurse is set. "Detected" reaches that manager from the AIs,
+// which run on the host only, so a client's own manager could take this path after being seen. In a co-op game the
+// host's path decides: the host runs it as usual and tells the client, which asks for the achievement if it took
+// the purse itself; the client's own path is skipped.
+#define M05_RVA_ESCAPE_WIN 0x3BBD0u
+static const unsigned char M05_ESCAPE_BYTES[5] = { 0x48, 0x89, 0x5C, 0x24, 0x08 };   // mov [rsp+8],rbx
+static HMODULE g_m05; static ULONGLONG g_m05Check;
+static int __cdecl M05EscapeWin(void *self)
+{
+    (void)self;
+    if (!NetActive() || !SesPeer()) return 0;
+    if (SesRole() == 1) { SesCreditSend("AchEscapeUnseen", 1); Log("ach: Assassins - the host's \"no one saw you leave\" win; the client is told"); return 0; }
+    Log("ach: Assassins - the client's own \"no one saw you leave\" path skipped (the host's copy decides)");
+    return 1;   // gate: the original doesn't run (it returns nothing)
+}
+static void M05Watch(void)   // game thread: hook the Assassins mission DLL while it is loaded
+{
+    ULONGLONG now = GetTickCount64();
+    if (now - g_m05Check < 1000) return;
+    g_m05Check = now;
+    HMODULE m = GetModuleHandleA("miss05-windows-x86_64.dll");
+    if (m == g_m05) return;
+    g_m05 = m;
+    if (m) EntryDetour((unsigned char *)m + M05_RVA_ESCAPE_WIN, M05_ESCAPE_BYTES, (void *)M05EscapeWin, 0, 3, "ach (Assassins escape win)");
+}
+static void AchEscapeUnseen(void)   // client: the host's "no one saw you leave" win
+{
+    __try {
+        typedef int (*GetFn)(const char *);
+        if ((unsigned char)((int (*)(void))(g_img + RVA_ACH_MAIN))() != 1) return;
+        int stole = ((GetFn)(g_img + RVA_STAT_GET))("DrAchStolePurse");
+        Log("ach: the host's Assassins win without being seen; we took the purse: %s", stole == 1 ? "yes" : "no");
+        if (stole == 1) ((int (*)(void *, const char *))(g_img + RVA_ACH_REQUEST))(g_img + RVA_ACH_SRV_OBJ, "TTDPR_YOUVE_BEEN_WARNED");
+    } __except (EXCEPTION_EXECUTE_HANDLER) { Log("ach: Assassins check faulted"); }
+}
+
 // game thread, every frame: run what the partner sent (knockouts to replay, stats to add)
-static const char *const CREDIT_NAMES[] = { "DrSKnockout", "DrSDmgDealt", "DrSObjDmg", "DrSKills", "DrSInnocent", "DrSRobotsKilled", "DrSObjKilled", "DrSBackStabs", "DrAchDetected" };
+static const char *const CREDIT_NAMES[] = { "DrSKnockout", "DrSDmgDealt", "DrSObjDmg", "DrSKills", "DrSInnocent", "DrSRobotsKilled", "DrSObjKilled", "DrSBackStabs", "DrAchDetected", "DrAchStealHammerDetected" };
 static void CombatTick(void)
 {
     int obj, stim; float inten;
@@ -2787,8 +2824,10 @@ static void CombatTick(void)
             Log("combat: the partner's knockout on %d run here (stimulus %d, %.2f, stand-in source %d) -> %d", obj, stim, inten, src, r);
         } __except (EXCEPTION_EXECUTE_HANDLER) { Log("combat: stimulating %d failed", obj); }
     }
-    char name[32]; int amount;
+    M05Watch();
+    char name[40]; int amount;
     while (SesCreditTake(name, sizeof name, &amount)) {
+        if (!strcmp(name, "AchEscapeUnseen")) { AchEscapeUnseen(); continue; }
         const char *known = NULL;
         for (int i = 0; i < (int)(sizeof CREDIT_NAMES / sizeof CREDIT_NAMES[0]); i++) if (!strcmp(name, CREDIT_NAMES[i])) known = CREDIT_NAMES[i];
         if (!known || amount <= 0 || amount > 100000) continue;

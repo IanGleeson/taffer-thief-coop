@@ -106,7 +106,7 @@ static struct {
     int reqStats;
     struct { int obj, stim; float inten; } stimOut[16], stimIn[16];   // v16: knockouts for the owner to run
     int nStimOut, nStimIn;
-    struct { char name[24]; int amount; } creditOut[32], creditIn[32];   // v16: stats the partner earned here
+    struct { char name[40]; int amount; } creditOut[32], creditIn[32];   // v16: stats the partner earned here (40: DrAchStealHammerDetected)
     int nCreditOut, nCreditIn;
     char shop[12];                        // v12: separate / shared - one shop stock for both (host's applies)
     int shopSeq; char shopLog[100][120]; int nShop;   // v12: the partner's shop moves ("+1|name|price")
@@ -1190,10 +1190,10 @@ static void HandleMsg(int type, const char *p, unsigned len)
         return;
     }
     if (type == M_CREDIT) {   // v16: a stat we earned on the partner's copy ("name amount")
-        char t[48]; unsigned m = len < sizeof t - 1 ? len : (unsigned)sizeof t - 1;
+        char t[64]; unsigned m = len < sizeof t - 1 ? len : (unsigned)sizeof t - 1;
         memcpy(t, p, m); t[m] = 0; CleanText(t);
-        char n[24]; int a = 0;
-        if (sscanf_s(t, "%23s %d", n, (unsigned)sizeof n, &a) == 2) {
+        char n[40]; int a = 0;
+        if (sscanf_s(t, "%39s %d", n, (unsigned)sizeof n, &a) == 2) {
             SesLock();
             if (S.nCreditIn < 32) { strcpy_s(S.creditIn[S.nCreditIn].name, sizeof S.creditIn[0].name, n); S.creditIn[S.nCreditIn].amount = a; S.nCreditIn++; }
             SesUnlock();
@@ -1416,7 +1416,7 @@ static DWORD WINAPI SessionThread(LPVOID unused)
             int statsReq; char stats[800];
             SesLock(); statsReq = S.reqStats; strcpy_s(stats, sizeof stats, S.myStats); S.reqStats = 0; SesUnlock();
             if (statsReq && g_conn != INVALID_SOCKET) { SendMsg(M_STATS, stats, (unsigned)strlen(stats)); Log("session: our mission stats: %s (sent)", stats); }
-            int nStim, nCred; int stimMsg[16][3]; char credMsg[32][48];
+            int nStim, nCred; int stimMsg[16][3]; char credMsg[32][64];
             SesLock();
             nStim = S.nStimOut; nCred = S.nCreditOut;
             for (int i = 0; i < nStim; i++) { stimMsg[i][0] = S.stimOut[i].obj; stimMsg[i][1] = S.stimOut[i].stim; memcpy(&stimMsg[i][2], &S.stimOut[i].inten, 4); }
@@ -1843,7 +1843,7 @@ static int SesStimTake(int *obj, int *stim, float *inten)
 static void SesCreditSend(const char *name, int amount)
 {
     SesLock();
-    if (S.nCreditOut < 32) { strcpy_s(S.creditOut[S.nCreditOut].name, sizeof S.creditOut[0].name, name); S.creditOut[S.nCreditOut].amount = amount; S.nCreditOut++; }
+    if (S.nCreditOut < 32 && strlen(name) < sizeof S.creditOut[0].name) { strcpy_s(S.creditOut[S.nCreditOut].name, sizeof S.creditOut[0].name, name); S.creditOut[S.nCreditOut].amount = amount; S.nCreditOut++; }
     SesUnlock();
     SesWake();
 }

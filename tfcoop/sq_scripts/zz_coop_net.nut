@@ -1510,21 +1510,32 @@ function TfcExtrasTick(plr)
 }
 
 // v16 polish: the AI scripts that set "Detected?" (any AI at alert 3) only run on the host's copy, so the client
-// never got it. The host credits the client when an AI at alert 3 is fully aware of the client's avatar.
+// never got it. The host credits the client when an AI at alert 3 is fully aware of the client's avatar, as the
+// mission's AchPlayerDetected does for the local player (AIs with NoStatDetect don't count). Undercover's hammer
+// guards (AchStealHammerDetected, no NoStatDetect check there) set their own flag for Furta Sacra the same way.
 function TfcDetectWatch()
 {
-    if (TfcMe() != 1 || ("detectSent" in ::TfcNet)) return;
+    if (TfcMe() != 1 || (("detectSent" in ::TfcNet) && ("hammerSent" in ::TfcNet))) return;
     local av = TfcPartnerAvatar();
     if (!av) return;
     foreach (l in Link.GetAll("AIAwareness", 0, av)) {
         local ai = sLink(l).source, lv = 0, al = 0;
         try { lv = LinkTools.LinkGetData(l, "Level"); } catch (e) {}
         try { al = Property.Get(ai, "AI_Alertness", "Level"); } catch (e) {}
-        if (lv >= 3 && al >= 3) {
+        if (lv < 3 || al < 3) continue;
+        local nsd = false;
+        try { nsd = Property.Possessed(ai, "NoStatDetect") && Property.Get(ai, "NoStatDetect"); } catch (e) {}
+        if (!nsd && !("detectSent" in ::TfcNet)) {
             ::TfcNet.detectSent <- true;
             try { Debug.Command("tfcoop_credit", "DrAchDetected"); } catch (e) {}
             TfcNetLog("detected: AI " + ai + " is on to the client - their stats say Detected");
-            return;
+        }
+        local hg = false;
+        try { hg = Object.InheritsFrom(ai, "AchStealHammerDetectedScript"); } catch (e) {}
+        if (hg && !("hammerSent" in ::TfcNet)) {
+            ::TfcNet.hammerSent <- true;
+            try { Debug.Command("tfcoop_credit", "DrAchStealHammerDetected"); } catch (e) {}
+            TfcNetLog("detected: hammer guard " + ai + " is on to the client - no Furta Sacra for them");
         }
     }
 }
