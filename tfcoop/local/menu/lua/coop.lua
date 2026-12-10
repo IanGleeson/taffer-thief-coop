@@ -441,7 +441,18 @@ function coop.tick(ele)
         ele:SetClass("b", false)
         ele:SetClass("a", true)
     end
-    coop.refresh()
+    -- v19: an error in refresh used to repeat on every tick with the page frozen and nothing said
+    local ok, err = pcall(coop.refresh)
+    if ok and coop.last_error ~= nil then   -- working again: the problem line goes
+        coop.last_error = nil
+        tfcoop.notice = nil
+    elseif not ok then
+        if coop.last_error ~= tostring(err) then
+            coop.last_error = tostring(err)
+            kex.execute("tfcoop_log page error: " .. tostring(err))
+        end
+        tfcoop.notice = "The Co-op page ran into a problem. Go Back and open it again; if that keeps happening, restart the game."
+    end
 end
 
 -- Run a command the proxy reported (load or start), once.
@@ -466,7 +477,13 @@ local function run_command(st)
     end
     if not ok then
         kex.execute("tfcoop_log page: " .. tostring(st.cmd) .. " failed: " .. tostring(err))
-        tfcoop.notice = "Loading failed: " .. tostring(err)
+        -- v19: plain words for the player (the Lua error is in the log), and the host is told
+        if st.cmd == "load" then
+            tfcoop.notice = "The host's save didn't load. Leave, then join again."
+            kex.execute("tfcoop_note loadfail")
+        else
+            tfcoop.notice = "The host's mission didn't start here. Leave, then join again."
+        end
     end
 end
 
@@ -698,7 +715,12 @@ function coop.refresh()
 
     if st == nil then
         -- no answer from the proxy: dxgi.dll missing, or not switched on
-        if coop.ticks > 8 then
+        local px = coop.ticks > 8 and tfcoop.read_proxy() or nil
+        if px ~= nil and px.ok == false then
+            -- v19: the proxy says why (a newer game update, a hook that didn't go in)
+            set_html(doc, "coop_status", "Co-op is off.")
+            set_html(doc, "coop_info", esc(px.why))
+        elseif coop.ticks > 8 then
             set_html(doc, "coop_status", "Co-op isn't running.")
             set_html(doc, "coop_info", "The co-op files are incomplete: dxgi.dll must be in the game folder next to Thief1Remastered.exe, and Taffer's Co-op must be enabled in Extras &gt; Mods. Then restart the game.")
         else
@@ -716,6 +738,17 @@ function coop.refresh()
 
     run_command(st)
     coop.form_open = false
+
+    -- v19: our handshake passed but the game's own session (UDP) hasn't joined up: after about 15 s, say what
+    -- to try instead of "joining..." for ever
+    if st.peer and (st.players or 0) < 2 then
+        coop.netwait_since = coop.netwait_since or coop.ticks
+    else
+        coop.netwait_since = nil
+    end
+    local netwait_long = coop.netwait_since ~= nil and coop.ticks - coop.netwait_since > 60
+    local NETWAIT_HELP = "The game's own connection isn't getting through. Over the internet, join with the code instead of an address. "
+        .. "On one network, check that Windows Firewall lets Thief through on both PCs."
 
     -- v18: a Steam invite accepted (or "Join Game") while the page is open
     if st.inviteseq ~= nil and st.inviteseq > (tfcoop.invite_seen or 0) and st.invite ~= nil and st.invite ~= "" then
@@ -791,6 +824,9 @@ function coop.refresh()
                 info = info .. "Choose a save with Load Game, or start a mission with New Game. " .. esc(st.peername) .. "'s game loads the same one."
             elseif st.players < 2 then
                 info = info .. esc(st.peername) .. " is joining the game session..."
+                if netwait_long then
+                    info = info .. "<br/>" .. NETWAIT_HELP
+                end
             end
         end
         set_html(doc, "coop_info", info .. notice_html())
@@ -860,6 +896,9 @@ function coop.refresh()
         if connected then
             info = '<coop_ok>Same game version and the same ' .. tostring(st.modcount) .. ' mods.</coop_ok> ' .. link_text(st) .. '<br/>'
                 .. "Stay on this page: the host's choice loads by itself."
+            if netwait_long then
+                info = info .. "<br/>" .. NETWAIT_HELP
+            end
         elseif st.role ~= 2 then
             info = "Type the code from the host's Co-op page, or their address, then Connect. A Steam friend's invite joins by itself."
         end

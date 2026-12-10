@@ -19,6 +19,30 @@ function tfcoop.read_state()
     return tfcoop.state
 end
 
+-- v19: what the proxy found at start-up (local/tfcoop/proxy.lua): { ok = true|false, why = text }, or nil.
+function tfcoop.read_proxy()
+    tfc_proxy = nil
+    local ok = pcall(dofile, "local/tfcoop/proxy.lua")
+    if ok and type(tfc_proxy) == "table" then
+        return tfc_proxy
+    end
+    return nil
+end
+
+-- v19: the game's Quit runs kex.execute("quit") (dialog_quit.rml). Leave the co-op session first, so the
+-- partner sees "<name> left." at once rather than a lost connection, and the router forward comes off.
+-- tfcoop_quit returns at once outside a session and waits at most about a second in one.
+if not tfcoop.exec_wrapped and kex ~= nil and kex.execute ~= nil then
+    tfcoop.exec_wrapped = true
+    local orig_execute = kex.execute
+    kex.execute = function(cmd, ...)
+        if type(cmd) == "string" and string.match(cmd, "^%s*quit%s*$") then
+            pcall(orig_execute, "tfcoop_quit")
+        end
+        return orig_execute(cmd, ...)
+    end
+end
+
 -- True while this copy hosts a co-op session with a partner connected.
 function tfcoop.hosting_with_partner()
     local st = tfcoop.read_state()

@@ -57,13 +57,15 @@ static void UpnpDo(int open)
         char ip[64]; wchar_t wip[64];
         OutboundIp(ip, sizeof ip);
         MultiByteToWideChar(CP_ACP, 0, ip, -1, wip, 64);
-        int ok = ip[0] != 0;
+        int ok = ip[0] != 0, any = 0;
         for (int i = 0; i < 2 && ok; i++) {
             BSTR proto = SysAllocString(i ? L"UDP" : L"TCP"), client = SysAllocString(wip), desc = SysAllocString(L"Taffer's Co-op (Thief)");
             IStaticPortMapping *m = NULL;
             hr = col->lpVtbl->Add(col, TFC_PORT, proto, TFC_PORT, client, VARIANT_TRUE, desc, &m);
             if (FAILED(hr) || !m) { ok = 0; Log("upnp: the router refused %s %d (hr %08lX)", i ? "UDP" : "TCP", TFC_PORT, (unsigned long)hr); }
             else {
+                // v19: the marker as soon as anything is forwarded (TCP mapped + UDP refused left TCP open for good)
+                if (!any++) WriteWholeFile(marker, "5069\r\n", 6);
                 BSTR ext = NULL;
                 if (SUCCEEDED(m->lpVtbl->get_ExternalIPAddress(m, &ext)) && ext) {
                     char e[64]; WideCharToMultiByte(CP_ACP, 0, ext, -1, e, sizeof e, NULL, NULL);
@@ -74,7 +76,6 @@ static void UpnpDo(int open)
             }
             SysFreeString(proto); SysFreeString(client); SysFreeString(desc);
         }
-        if (ok) WriteWholeFile(marker, "5069\r\n", 6);
         InterlockedExchange(&g_upnpState, ok ? 2 : 3);
         Log("upnp: port %d %s (this PC %s, public address %s)", TFC_PORT, ok ? "forwarded" : "not forwarded", ip, g_upnpExt[0] ? g_upnpExt : "unknown");
     } else {

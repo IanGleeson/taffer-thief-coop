@@ -200,6 +200,7 @@ static volatile int g_tunGameReliable = 0;   // 1 = game datagrams on reliable c
 
 static CRITICAL_SECTION g_tunCs;
 static volatile LONG g_tunInit;
+static volatile LONG g_tunStops;   // v19: stops handled (tfcoop_quit waits for its own)
 static struct {
     int kind;              // TK_*: what the current host/join uses
     int role;              // 0 idle, 1 host, 2 client
@@ -207,6 +208,7 @@ static struct {
     uint64_t peer;         // Steam id of the partner (TK_TEST: 1)
     // host
     uint64_t lobby; uint64_t lobbyCall; int lobbyState;   // 0 none, 1 creating, 2 ready, 3 failed
+    double lobbySince;     // v19: when the lobby was asked for (Steam may never answer)
     char code[24];
     // client
     int joinState;         // 0 none, 1 joining lobby, 2 hello, 3 done ok, 4 failed
@@ -432,6 +434,19 @@ static void QueuePump(void)
     }
 }
 
+static void QueueFlushNow(void)   // v19: on stop: whatever the simulation still holds goes now
+{
+    for (int q = 0; q < 2; q++) {
+        while (T.qh[q]) {
+            TunItem *it = T.qh[q];
+            RawSend(it->ch, it->data, it->len);
+            T.qh[q] = it->next; if (!T.qh[q]) T.qt[q] = NULL;
+            if (q) T.qBytes -= (size_t)it->len;
+            free(it);
+        }
+    }
+}
+
 static void LinkText(const char *t) { LinkSend(2, t, (int)strlen(t)); }
 static void RawText(uint64_t to, const char *t)   // past the simulation queue (BUSY to a stranger, BYE before teardown)
 {
@@ -445,7 +460,18 @@ static void OutFree(void) { free(T.out); T.out = NULL; T.outLen = T.outCap = 0; 
 
 static void LinkDown(const char *why, int tellPeer)   // tunnel thread
 {
-    if (tellPeer && T.peer) RawText(T.peer, "BYE");
+    // v19: control bytes already here for the session (the partner's own BYE among them) go to it before the
+    // socket closes: the partner's leave then reads "X left." instead of a lost connection
+    if (T.mine != INVALID_SOCKET && T.outLen) {
+        int k = send(T.mine, T.out, (int)(T.outLen > 65536 ? 65536 : T.outLen), 0);
+        if (k > 0) Log("tunnel: %d control bytes handed to the session before closing", k);
+    }
+    if (tellPeer && T.peer) {
+        QueueFlushNow();
+        if (T.kind == TK_STEAM) Sleep(150);   // v19: channels aren't ordered: our last control bytes (channel 1) first
+        RawText(T.peer, "BYE");
+        if (T.kind == TK_STEAM) Sleep(150);   // v19: closing the session at once can drop what is still queued
+    }
     if (T.up || T.peer) Log("tunnel: link down (%s); sent %lu+%lu game (unreliable+reliable) / %lu control, got %lu/%lu, simulated losses %lu",
                              why, T.txGame, T.txGameRel, T.txCtl, T.rxGame, T.rxCtl, T.simDropped);
     if (T.kind == TK_STEAM && T.peer && ST.ok) {
@@ -527,6 +553,7 @@ static void HostStart(void)
     uint64_t call = 0;
     __try { call = ST.CreateLobby(ST.mm, 2 /* public: the code works for anyone; we never list lobbies */, 2); } __except (EXCEPTION_EXECUTE_HANDLER) { call = 0; }
     TunLock(); T.lobbyCall = call; T.lobbyState = call ? 1 : 3; TunUnlock();
+    T.lobbySince = NowMs();
     Log("tunnel: creating the Steam lobby (call %llu)", (unsigned long long)call);
 }
 
@@ -539,10 +566,19 @@ static void HostLobbyPoll(void)   // Steam: the lobby's creation result
         done = ST.CallDone(ST.ut, T.lobbyCall, &failed);
         if (done && !failed) done = ST.CallResult(ST.ut, T.lobbyCall, &r, sizeof r, 513, &failed) ? 1 : 0;
     } __except (EXCEPTION_EXECUTE_HANDLER) { failed = 1; done = 1; }
-    if (!done) return;
+    if (!done) {
+        if (NowMs() - T.lobbySince > 15000) {   // v19: Steam never answered
+            Log("tunnel: Steam lobby not created after 15 s - giving up");
+            TunLock(); T.lobbyState = 3; TunUnlock();
+            SesLock(); if (!S.peer) SesSet(NULL, "Steam didn't set up the game, so there is no code this time. Joining by address still works; click Leave and Host again to retry Steam."); SesUnlock();
+        }
+        return;
+    }
     if (failed || r.result != 1 || !r.lobby) {
         Log("tunnel: Steam lobby not created (result %d, failed %d)", r.result, failed);
         TunLock(); T.lobbyState = 3; TunUnlock();
+        // v19: the page said nothing about it (the Invite button just never came)
+        SesLock(); if (!S.peer) SesSet(NULL, "Steam couldn't set up the game (result %d), so there is no code this time. Joining by address still works; click Leave and Host again to retry Steam.", r.result); SesUnlock();
         return;
     }
     char code[24], proto[8], conn[64], name[64];
@@ -578,7 +614,7 @@ static void OnLinkText(uint64_t from, const char *t, int len)
     if (T.role == 1) {
         if (strncmp(m, "HELLO", 5) == 0) {
             if (T.up && from == T.peer) { LinkText("WELCOME"); return; }   // a repeated hello
-            if (T.up) {
+            if (T.up || g_sesBusy) {   // v19: also while a partner is connected by address
                 RawText(from, "BUSY");
                 Log("tunnel: %llu turned away (already playing with %llu)", (unsigned long long)from, (unsigned long long)T.peer);
                 return;
@@ -960,7 +996,13 @@ static DWORD WINAPI TunnelThread(LPVOID unused)
         host = T.reqHost; join = T.reqJoin; stop = T.reqStop; invite = T.reqInvite; jl = T.joinLobby; scan = T.scanFriends;
         T.reqHost = T.reqJoin = T.reqStop = T.reqInvite = 0;
         TunUnlock();
-        if (stop || host || join) { if (T.role == 1) HostStop(); else if (T.role == 2) ClientStop(); T.role = 0; T.kind = TK_NONE; }
+        if (stop || host || join) {
+            // v19: what the session wrote last (its BYE on Leave) goes out before the link closes
+            if (T.up) { ControlPump(); QueueFlushNow(); }
+            if (T.role == 1) HostStop(); else if (T.role == 2) ClientStop();
+            T.role = 0; T.kind = TK_NONE;
+            if (stop) InterlockedIncrement(&g_tunStops);
+        }
         if (host) { T.role = 1; HostStart(); }
         if (join) JoinStart(jl);
         if (invite && T.role == 1 && T.kind == TK_STEAM && T.lobby) {

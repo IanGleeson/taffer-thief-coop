@@ -71,13 +71,51 @@ static const unsigned char CHECK_BYTES[7] = { 0x0F, 0xB6, 0x0D, 0xAA, 0x16, 0x34
 static FILE *g_log;
 static volatile int g_loop400;   // 1 when the loop 0x400 sender (v6) is installed
 
+static int g_verbose;   // v9: periodic diagnostics in the log (test runs: -multiplayer or tfcoop_debug.txt)
+
+// v19: one write per line under a lock (lines from several threads no longer interleave), the file stops at
+// 32 MB, and outside test runs one format string logs at most 20 lines per 10 s (per-frame callers can't
+// flood it). Test runs keep every line: the harness reads them.
+#define LOG_CAP_BYTES (32ull << 20)
+static SRWLOCK g_logLock = SRWLOCK_INIT;
+static unsigned long long g_logBytes;
+static int g_logFull;
+static ULONGLONG g_logStart;   // the first minute (start-up: many hook lines share a format) is never limited
+static struct { const char *fmt; ULONGLONG since; unsigned n, dropped; } g_logRate[128];
 static void Log(const char *fmt, ...)
 {
     if (!g_log) return;
-    SYSTEMTIME t; GetLocalTime(&t);
-    fprintf(g_log, "%02d:%02d:%02d.%03d ", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
-    va_list ap; va_start(ap, fmt); vfprintf(g_log, fmt, ap); va_end(ap);
-    fputc('\n', g_log); fflush(g_log);
+    char line[4096]; SYSTEMTIME t; GetLocalTime(&t);
+    int o = _snprintf_s(line, sizeof line, _TRUNCATE, "%02d:%02d:%02d.%03d ", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
+    if (o < 0) o = 0;
+    AcquireSRWLockExclusive(&g_logLock);
+    if (!g_verbose && GetTickCount64() - g_logStart > 60000) {
+        ULONGLONG now = GetTickCount64();
+        unsigned h = (unsigned)(((ULONG_PTR)fmt >> 3) % 128);
+        for (int i = 0; i < 8; i++, h = (h + 1) % 128) {
+            if (g_logRate[h].fmt && g_logRate[h].fmt != fmt) continue;
+            if (!g_logRate[h].fmt) { g_logRate[h].fmt = fmt; g_logRate[h].since = now; }
+            if (now - g_logRate[h].since > 10000) {
+                if (g_logRate[h].dropped) {
+                    int k = _snprintf_s(line + o, sizeof line - o, _TRUNCATE, "(%u more lines like the next were skipped) ", g_logRate[h].dropped);
+                    if (k > 0) o += k;
+                }
+                g_logRate[h].since = now; g_logRate[h].n = 0; g_logRate[h].dropped = 0;
+            }
+            if (++g_logRate[h].n > 20) { g_logRate[h].dropped++; ReleaseSRWLockExclusive(&g_logLock); return; }
+            break;
+        }
+    }
+    va_list ap; va_start(ap, fmt); _vsnprintf_s(line + o, sizeof line - o - 1, _TRUNCATE, fmt, ap); va_end(ap);
+    size_t len = strlen(line);
+    line[len++] = '\n'; line[len] = 0;
+    if (g_logBytes + len > LOG_CAP_BYTES) {
+        if (!g_logFull) { g_logFull = 1; fputs("log full (32 MB) - nothing more is written\n", g_log); fflush(g_log); }
+    } else {
+        fwrite(line, 1, len, g_log); fflush(g_log);
+        g_logBytes += len;
+    }
+    ReleaseSRWLockExclusive(&g_logLock);
 }
 
 static void OpenLog(void)
@@ -87,6 +125,7 @@ static void OpenLog(void)
     _snprintf_s(path, sizeof path, _TRUNCATE, "%s\\Saved Games\\Nightdive Studios\\Thief Remastered\\tfcoop_%lu.log",
                 dir, GetCurrentProcessId());
     g_log = _fsopen(path, "w", _SH_DENYNO);   // readable while the game runs
+    g_logStart = GetTickCount64();
     // v9: one log per game start; remove this proxy's logs older than three days
     char pat[MAX_PATH]; WIN32_FIND_DATAA fd;
     _snprintf_s(pat, sizeof pat, _TRUNCATE, "%s\\Saved Games\\Nightdive Studios\\Thief Remastered\\tfcoop_*.log", dir);
@@ -126,7 +165,6 @@ extern unsigned char g_synch;
 extern unsigned long long g_jmpZero, g_jmpNonZero;
 
 static unsigned char *g_img;
-static int g_verbose;   // v9: periodic diagnostics in the log
 static volatile int g_armed = 1, g_nudged = 0;
 static ULONGLONG g_nudgedAt;   // v9: when this mission's synch nudge ran (PartnerOutCheck waits for it)
 // v9: set when EndMission goes through (End Game, mission over, death, a load from the menu); cleared by the
@@ -229,10 +267,17 @@ static void GhostAllAIs(unsigned char *img)
 
 // v11: each player's own shop (defined further down)
 static volatile int g_kit;
+static volatile int g_kitAbort;   // v19: the session ended (session thread): the game thread drops the shop run / load
 static ULONGLONG g_kitSince, g_kitArmedAt;
 static int g_kitLeft;
 static void __cdecl CmdKit(const char *arg);
 static void KitRestore(void);
+static void KitAbortCheck(void);
+static void KitLoadFailed(void);
+static void SesLock(void);
+static void SesUnlock(void);
+static void SesSet(const char *phase, const char *fmt, ...);
+static void SesLoadFail(void);
 static void EconSync(void);
 static volatile int g_hostEnd;
 static void KitFilePath(char *out, size_t n);
@@ -253,7 +298,10 @@ void TfcHook(void *netFromRdi)
         g_rearm = 0;
         if (!g_armed) Log("hook: mission ended -> re-armed for the next mission (synchDone %d)", done);
         g_armed = 1; g_nudged = 0; g_aiGhosted = 0; g_playerSince = 0;
+        if (g_kit == 5) { g_kit = 0; Log("kit: the failed shop run's mission ended"); }
     }
+    KitAbortCheck();
+    if (g_kit == 5) return;   // v19: a shop run whose load failed: this copy isn't the host's mission - never synch it
     if (g_kit) {   // v11: the client's shop run and the load of the host's mission after it: no synch
         int gm = *(volatile int *)(img + RVA_LOCAL_INGAME);
         ULONGLONG now = GetTickCount64();
@@ -413,11 +461,16 @@ static void CombatTick(void);   // v16
 static void __cdecl LoopExtra(unsigned char *loop, unsigned char *frameInfo)
 {
     if (!g_cmdsRegistered) RegisterCommands();   // game thread, after start-up registration
+    KitAbortCheck();
     PartnerOutCheck();
     SnapshotBody();
     if (g_kit == 2) {   // v11: the shop run's gear is taken: load the host's mission (hidden slot 20)
         g_kit = 3; g_kitLeft = 0;
-        if (LoadSlot(20) < 0) { Log("kit: the host's mission didn't load - back to the menu flow"); g_kit = 0; }
+        if (LoadSlot(20) < 0) {
+            // v19: was a silent black screen, and then a synch of this copy (not the host's mission: crash risk).
+            // Lift the fade, never synch this copy (state 5 until it ends), tell both players.
+            KitLoadFailed();
+        }
     }
     EconSync();
     CombatTick();
@@ -694,6 +747,38 @@ static void KitRestore(void)   // game thread: the host's mission has loaded on 
     Log("kit: %d own values restored; the script puts the own gear back", g_kitQn);
 }
 
+// v19 (game thread, every frame): the session ended while a shop run or the load of the host's save was
+// pending. Before, g_kit stayed set and the next mission that loaded - even a solo save - got the old co-op
+// money and gear written over it, or a stuck shop run loaded slot 20 later.
+static void KitAbortCheck(void)
+{
+    if (!g_kitAbort) return;
+    g_kitAbort = 0;
+    if (!g_kit || g_kit == 5) return;
+    int was = g_kit;
+    g_kit = 0; g_kitQn = 0; g_kitSince = 0;
+    void **q = NULL;
+    __try { q = QuestIface(); if (q) QuestPut(q, "tp_coop_kit", 0, 1); } __except (EXCEPTION_EXECUTE_HANDLER) { }
+    QuestRelease(q);
+    if (was == 1 || was == 2) { __try { FadeIn(); } __except (EXCEPTION_EXECUTE_HANDLER) { } }   // the black shop run becomes visible
+    Log("kit: the session ended during the shop run / load (state %d) - dropped", was);
+}
+
+// v19 (game thread): slot 20 didn't load after the shop run. Was a silent black screen, then a synch of this
+// copy, which isn't the host's mission (different object ids: crash risk). Now: lift the fade, never synch
+// this copy (state 5 until its mission ends), tell both players.
+static void KitLoadFailed(void)
+{
+    Log("kit: the host's mission didn't load - the shop run stays unsynched until it ends");
+    g_kit = 5;
+    void **q = NULL;
+    __try { q = QuestIface(); if (q) QuestPut(q, "tp_coop_kit", 0, 1); } __except (EXCEPTION_EXECUTE_HANDLER) { }
+    QuestRelease(q);
+    __try { FadeIn(); } __except (EXCEPTION_EXECUTE_HANDLER) { }
+    SesLock(); SesSet("ready", "The host's mission didn't load. Press Esc, choose End Game, then ask the host to start it again."); SesUnlock();
+    SesLoadFail();
+}
+
 // game thread, a few times a second: keep the values the mission script reads up to date
 static ULONGLONG g_econLast;
 static void SesPartnerLive(int *v3);
@@ -861,7 +946,9 @@ static int __cdecl EndMissionAllowed(void *ret)
         return 0;
     }
     int recent = g_revivedAt && GetTickCount64() - g_revivedAt < 10000;
-    if ((g_holdDeath && mode == 7) || recent) {   // a co-op revive always gets the grace window
+    // v19: the death hold only while a partner is there (it kept a dead player whose partner had gone from
+    // ever leaving the mission, End Game included)
+    if ((g_holdDeath && mode == 7 && peer) || recent) {   // a co-op revive always gets the grace window
         int done = MissionComplete();
         if (!done) {
             if (++g_endBlocked <= 5 || g_endBlocked % 50 == 0)
@@ -995,7 +1082,9 @@ static void KexNote(void)
 {
     char a[64]; KexArgs(a, sizeof a);
     if (strcmp(a, "nosave") == 0 || strcmp(a, "noload") == 0) LinkWrite(a);
+    else if (strcmp(a, "loadfail") == 0) { Log("menu: the host's save didn't load here"); SesLoadFail(); }   // v19
 }
+static void KexQuit(void) { CmdQuit(); }   // v19: tfcoop_quit (menu, before the game's quit)
 // tfcoop_log <text>: the menu's Lua writes into this copy's proxy log (a second copy's kexengine.log is lost)
 static void KexLog(void) { char a[300]; KexArgs(a, sizeof a); Log("menu: %s", a); }
 static void KexPage(void)  { char a[8]; KexArgs(a, sizeof a); CmdPage(a); }
@@ -1064,7 +1153,7 @@ static void KexKitArm(void)
     QuestRelease(q);
     Log("kit: shop run armed (the client pressed Play)");
 }
-#define KEX_CMDS 20
+#define KEX_CMDS 21
 static KexCmd g_kexCmds[KEX_CMDS] = {
     { "tfcoop_ui", NULL, KexUi, NULL }, { "tfcoop_host", NULL, KexHost, NULL }, { "tfcoop_join", NULL, KexJoin, NULL },
     { "tfcoop_start", NULL, KexStart, NULL }, { "tfcoop_leave", NULL, KexLeave, NULL }, { "tfcoop_note", NULL, KexNote, NULL },
@@ -1075,6 +1164,7 @@ static KexCmd g_kexCmds[KEX_CMDS] = {
     { "tfcoop_saved", NULL, KexSaved, NULL }, { "tfcoop_shopbuy", NULL, KexShopBuy, NULL }, { "tfcoop_shopsub", NULL, KexShopSub, NULL },
     { "tfcoop_where", NULL, KexWhere, NULL }, { "tfcoop_stats", NULL, KexStats, NULL },
     { "tfcoop_invite", NULL, KexInvite, NULL },
+    { "tfcoop_quit", NULL, KexQuit, NULL },   // v19
 };
 static void RegisterKexCommands(void)   // game thread only, once
 {
@@ -1685,6 +1775,34 @@ static int InstallConvHook(unsigned char *img)
     return 1;
 }
 
+// v19: <game>\local\tfcoop\proxy.lua = what the proxy found at start-up, for the Co-op page:
+// tfc_proxy = { v = 19, ok = true|false, why = "<text for the player>" }. Rewritten at every start, so an old
+// run's problem doesn't linger.
+#define EXE_STAMP     0x6B10AA78u   // Thief1Remastered.exe 1.1.7314: PE TimeDateStamp
+#define EXE_IMAGESIZE 0x0F8C8000u   //   and SizeOfImage (the same pair the co-op hello compares)
+static char g_proxyProblem[600];
+static void ProxyStatusWrite(void)
+{
+    if (!g_gameDir[0]) return;
+    char path[MAX_PATH], body[1400], q[1300];
+    _snprintf_s(path, sizeof path, _TRUNCATE, "%s\\local", g_gameDir);
+    if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) return;   // no menu pages to read it
+    _snprintf_s(path, sizeof path, _TRUNCATE, "%s\\local\\tfcoop", g_gameDir);
+    CreateDirectoryA(path, NULL);
+    _snprintf_s(path, sizeof path, _TRUNCATE, "%s\\local\\tfcoop\\proxy.lua", g_gameDir);
+    LuaStr(q, sizeof q, g_proxyProblem);
+    _snprintf_s(body, sizeof body, _TRUNCATE, "tfc_proxy = { v = 19, ok = %s, why = %s }\n", g_proxyProblem[0] ? "false" : "true", q);
+    if (!WriteWholeFile(path, body, (DWORD)strlen(body))) Log("start-up: could not write %s (%lu)", path, GetLastError());
+}
+static void ProxyProblem(const char *fmt, ...)   // the first problem is the one the player sees
+{
+    if (!g_proxyProblem[0]) {
+        va_list ap; va_start(ap, fmt); _vsnprintf_s(g_proxyProblem, sizeof g_proxyProblem, _TRUNCATE, fmt, ap); va_end(ap);
+        Log("start-up problem for the Co-op page: %s", g_proxyProblem);
+    }
+    ProxyStatusWrite();
+}
+
 static DWORD WINAPI Worker(LPVOID unused)
 {
     (void)unused;
@@ -1699,7 +1817,11 @@ static DWORD WINAPI Worker(LPVOID unused)
         __except (EXCEPTION_EXECUTE_HANDLER) { ok = 0; }
         if (!ok) Sleep(100);
     }
-    if (!ok) { Log("limit check bytes not found - unknown exe build, doing nothing"); return 0; }
+    if (!ok) {
+        Log("limit check bytes not found - unknown exe build, doing nothing");
+        ProxyProblem("Co-op couldn't start: the game's code isn't what this version of Taffer's Co-op expects. Co-op stays off; the rest of the game is unaffected.");
+        return 0;
+    }
     Log("exe build matches; keeping the network player limit at %d", MAX_PLAYERS);
 
     g_img = img;
@@ -1709,14 +1831,23 @@ static DWORD WINAPI Worker(LPVOID unused)
     SesStartThread();   // v9: the menu's control channel
     g_noGhostSend = FlagFile("tfcoop_noghostsend.txt");
     if (g_noGhostSend) Log("ghost send pass disabled by flag file");
-    InstallHook(img);
+    // v19: the parts co-op can't work without: a failure is shown on the Co-op page instead of a mission that
+    // never unpauses (results were ignored before)
+    char missing[160] = "";
+    if (!InstallHook(img)) strcat_s(missing, sizeof missing, " mission sync,");
     InstallConvHook(img);
     InstallPhysGuard(img);
     InstallAssertFilter(img);
     if (FlagFile("tfcoop_noloop400.txt")) Log("loop: 0x400 sender disabled by flag file (old hand-copied path)");
-    else g_loop400 = InstallLoopHook(img);
+    else if (!(g_loop400 = InstallLoopHook(img))) strcat_s(missing, sizeof missing, " network loop,");
     if (FlagFile("tfcoop_nodeathgate.txt")) Log("death: EndMission gate disabled by flag file");
-    else { InstallEndMissionGate(img); InstallGhostTagsHook(img); }
+    else { if (!InstallEndMissionGate(img)) strcat_s(missing, sizeof missing, " mission end,"); InstallGhostTagsHook(img); }
+    if (missing[0]) {
+        missing[strlen(missing) - 1] = 0;
+        Log("start-up: required hooks missing:%s", missing);
+        ProxyProblem("Co-op couldn't hook into the game (%s). Co-op won't work in this session. The log tfcoop_%lu.log in Saved Games\\Nightdive Studios\\Thief Remastered has the details.",
+                     missing + 1, GetCurrentProcessId());
+    }
     if (FlagFile("tfcoop_nopickupgate.txt")) Log("pickup gate patch disabled by flag file");
     else PatchVerified(img + RVA_PICKUP_GATE, PICKUP_OLD, PICKUP_NEW, sizeof PICKUP_OLD, "pickup gate");
 
@@ -2386,8 +2517,9 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
         if (viaArg || viaMod) {
             InitializeCriticalSection(&g_sesCs);
             OpenLog();
+            g_verbose = viaArg || FlagFile("tfcoop_debug.txt");   // v19: before the first lines (the log limit reads it)
             unsigned char *img = (unsigned char *)GetModuleHandleW(NULL);
-            Log("tfcoop proxy v18 loaded (%s), image base %p", viaMod ? "tfcoop mod enabled" : "-multiplayer", img);
+            Log("tfcoop proxy v19 loaded (%s), image base %p", viaMod ? "tfcoop mod enabled" : "-multiplayer", img);
             int ok = 1;
             // the engine stops at start-up with an error dialog when it mounts a <game>\local that isn't there
             // (seen 2026-12-09 in a one-copy test without the menu files): only mount it when it exists
@@ -2396,6 +2528,22 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
             DWORD la = INVALID_FILE_ATTRIBUTES;
             if (slash) { strcpy_s(slash + 1, MAX_PATH - (slash + 1 - localDir), "local"); la = GetFileAttributesA(localDir); }
             int haveLocal = la != INVALID_FILE_ATTRIBUTES && (la & FILE_ATTRIBUTE_DIRECTORY);
+            // v19: the whole build is checked first. The hooks below check only a few bytes each; after a game
+            // update those can still match at the old addresses, and the game would crash at the first damage.
+            IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(img + ((IMAGE_DOS_HEADER *)img)->e_lfanew);
+            unsigned long stamp = nt->FileHeader.TimeDateStamp, isz = nt->OptionalHeader.SizeOfImage;
+            if ((stamp != EXE_STAMP || isz != EXE_IMAGESIZE) && !FlagFile("tfcoop_anyexe.txt")) {
+                Log("start-up: game build %08lX-%08lX, made for %08X-%08X - co-op off, nothing patched but the menu folder",
+                    stamp, isz, EXE_STAMP, EXE_IMAGESIZE);
+                // only the menu folder (a long, exact byte check), so the Co-op page can say why
+                __try { if (haveLocal) EarlyPatch(img + RVA_LOCAL_CHECK, LOCAL_OLD, LOCAL_NEW, sizeof LOCAL_OLD, "-local mount"); }
+                __except (EXCEPTION_EXECUTE_HANDLER) { }
+                ProxyProblem("This Thief update is newer than this version of Taffer's Co-op, so co-op is off until the mod is updated. "
+                             "Everything else in the game works as normal.");
+                return TRUE;
+            }
+            g_img = img;   // v19: set before any hook can run (the combat hooks read it)
+            ProxyStatusWrite();   // ok, until something below says otherwise
             __try {
                 if (haveLocal) ok &= EarlyPatch(img + RVA_LOCAL_CHECK, LOCAL_OLD, LOCAL_NEW, sizeof LOCAL_OLD, "-local mount");
                 else Log("start-up: no local folder next to the exe - not mounting it (the Co-op menu pages are missing)");
@@ -2411,11 +2559,20 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
                 SwapHandler(img, RVA_NETMSG_QUESCREATE, RVA_FN_QUESCREATE, (void *)QuesCreateFilter, &g_origQuesCreate, "quest net \"Create Quest Data\"");
                 InstallCombat(img);   // v16
             } __except (EXCEPTION_EXECUTE_HANDLER) { ok = 0; Log("start-up: code not readable yet - patches skipped"); }
-            if (!ok) Log("start-up: not every patch applied (different exe build?) - launch options may still be needed");
+            if (!ok) {
+                Log("start-up: not every patch applied (different exe build?) - launch options may still be needed");
+                ProxyProblem("Co-op couldn't prepare the game's network code at start-up. Co-op won't work in this session. "
+                             "The log tfcoop_%lu.log in Saved Games\\Nightdive Studios\\Thief Remastered has the details.", GetCurrentProcessId());
+            }
             HANDLE h = CreateThread(NULL, 0, Worker, NULL, 0, NULL);
             if (h) CloseHandle(h);
         }
-        if (g_gameDir[0]) InstallModPictures((unsigned char *)GetModuleHandleW(NULL));
+        {   // the Mods-page picture fix (co-op on or off): only on the build its byte checks were made for (v19)
+            unsigned char *im = (unsigned char *)GetModuleHandleW(NULL);
+            IMAGE_NT_HEADERS *nt2 = (IMAGE_NT_HEADERS *)(im + ((IMAGE_DOS_HEADER *)im)->e_lfanew);
+            if (g_gameDir[0] && nt2->FileHeader.TimeDateStamp == EXE_STAMP && nt2->OptionalHeader.SizeOfImage == EXE_IMAGESIZE)
+                InstallModPictures(im);
+        }
     }
     return TRUE;
 }

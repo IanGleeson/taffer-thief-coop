@@ -52,8 +52,15 @@
 enum { M_HELLO = 1, M_START_SAVE = 2, M_START_MISSION = 3, M_READY = 4, M_BYE = 5, M_PING = 6, M_END = 7,
        M_STATE = 8, M_NOTE = 9, M_PONG = 10, M_INFO = 11, M_SETTINGS = 12, M_LOOT = 13,
        M_LOOTLIVE = 14, M_FRESH = 15, M_GEAR = 16, M_GEARLOAD = 17, M_SHOP = 18, M_STATS = 19,
-       M_STIM = 20, M_CREDIT = 21 };
+       M_STIM = 20, M_CREDIT = 21,
+       M_BUSY = 22,       // v19 host -> a second joiner: already playing with someone (text)
+       M_LOADFAIL = 23 }; // v19 client -> host: the save couldn't be stored or loaded (text)
 enum { R_NONE = 0, R_HOST = 1, R_CLIENT = 2 };
+#define TFC_PRE_HELLO_MAX  16384   // v19: before the handshake passes, nothing bigger than a hello is taken
+#define TFC_HANDSHAKE_MS   20000   // v19: a connection that hasn't passed the handshake by then is dropped
+#define TFC_READY_MS       90000   // v19: host: the client confirms a save it was sent within this
+#define TFC_SEND_TIMEOUT   15000   // v19: a blocked send (partner's PC vanished) gives up after this
+static volatile int g_sesBusy;     // v19: a partner connection exists (the tunnel answers BUSY to Steam joiners)
 
 static CRITICAL_SECTION g_sesCs;
 static volatile int g_sesStarted;
@@ -116,6 +123,7 @@ static struct {
     // requests from the game thread (console commands)
     char key[40];
     int reqHost, reqJoin, reqLeave, reqStart, reqEnd, reqInfo, reqSettings;   // reqEnd: 1 mission failed, 2 complete
+    int reqLoadFail;   // v19 client: the menu couldn't load the host's save
     char joinAddr[128];
     char startSpec[64];
     int dirty;
@@ -155,10 +163,18 @@ static volatile int g_hostEnd;   // client: the host ended its mission (1 fail, 
 static int WriteWholeFile(const char *path, const char *data, DWORD size);
 static char g_linkLast[32];
 static ULONGLONG g_linkLastAt;
+static SRWLOCK g_linkLock = SRWLOCK_INIT;   // v19: the game thread and the session thread both write the link file
+static void LinkWriteLocked(const char *state, int role);
 static void LinkWrite(const char *state)
 {
     int role; SesLock(); role = S.role; SesUnlock();
     if (role == R_NONE || !g_savedGames[0]) return;
+    AcquireSRWLockExclusive(&g_linkLock);
+    LinkWriteLocked(state, role);
+    ReleaseSRWLockExclusive(&g_linkLock);
+}
+static void LinkWriteLocked(const char *state, int role)
+{
     // the script reads only the newest line (once a second): a note must not hide a recent end/gone/out
     int major = strncmp(state, "end", 3) == 0 || strcmp(state, "gone") == 0 || strcmp(state, "out") == 0;
     int lastMajor = strncmp(g_linkLast, "end", 3) == 0 || strcmp(g_linkLast, "gone") == 0 || strcmp(g_linkLast, "out") == 0;
@@ -168,12 +184,16 @@ static void LinkWrite(const char *state)
     if ((strcmp(state, "gone") == 0 || strcmp(state, "out") == 0) && strncmp(g_linkLast, "end", 3) == 0 && GetTickCount64() - g_linkLastAt < 15000) {
         Log("link: %s skipped (keeps %s)", state, g_linkLast); return;
     }
-    strncpy_s(g_linkLast, sizeof g_linkLast, state, _TRUNCATE);
-    g_linkLastAt = GetTickCount64();
     char path[MAX_PATH], body[64];
     _snprintf_s(path, sizeof path, _TRUNCATE, "%s\\tfcoop_link_p%d.txt", g_savedGames, role == R_HOST ? 1 : 2);
     _snprintf_s(body, sizeof body, _TRUNCATE, "%ld %s\n", InterlockedIncrement(&g_linkSeq), state);
-    WriteWholeFile(path, body, (DWORD)strlen(body));
+    // v19: the script may have the file open for its once-a-second read: try a few times, and only count a
+    // state as written (it then outranks later notes) when it really is on disk
+    int ok = 0;
+    for (int i = 0; i < 5 && !ok; i++) { ok = WriteWholeFile(path, body, (DWORD)strlen(body)); if (!ok) Sleep(15); }
+    if (!ok) { Log("link: %s NOT WRITTEN (%lu)", state, GetLastError()); return; }
+    strncpy_s(g_linkLast, sizeof g_linkLast, state, _TRUNCATE);
+    g_linkLastAt = GetTickCount64();
     Log("link: %s", body);
 }
 static void LinkClear(int role)
@@ -220,13 +240,17 @@ static int ReadWholeFile(const char *path, char **data, DWORD *size)
 static int WriteWholeFile(const char *path, const char *data, DWORD size)   // tmp + replace: readers never see half a file
 {
     char tmp[MAX_PATH];
-    _snprintf_s(tmp, sizeof tmp, _TRUNCATE, "%s.tmp", path);
+    // v19: a tmp name per thread (the game thread and the session thread can write the same file at once)
+    _snprintf_s(tmp, sizeof tmp, _TRUNCATE, "%s.%lu.tmp", path, GetCurrentThreadId());
     HANDLE h = CreateFileA(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
     if (h == INVALID_HANDLE_VALUE) return 0;
     DWORD put = 0;
     int ok = WriteFile(h, data, size, &put, NULL) && put == size;
     CloseHandle(h);
-    if (ok) ok = MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING);
+    if (ok) {   // a reader holding the file open makes the replace fail for a moment
+        ok = MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING);
+        for (int i = 0; i < 3 && !ok; i++) { Sleep(10); ok = MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING); }
+    }
     if (!ok) DeleteFileA(tmp);
     return ok;
 }
@@ -317,18 +341,19 @@ static void SettingsLoad(void)   // session thread, at start
     SettingsPath(path, sizeof path);
     if (!ReadWholeFile(path, &t, &n)) return;
     char s[24];
-    if (JsonStr(t, "onDeath", s, sizeof s)) strcpy_s(S.onDeath, sizeof S.onDeath, s);
-    if (JsonStr(t, "respawnAt", s, sizeof s)) strcpy_s(S.respawnAt, sizeof S.respawnAt, s);
-    if (JsonStr(t, "watchView", s, sizeof s)) strcpy_s(S.watchView, sizeof S.watchView, s);
+    // v19: only known values (a hand-edited 16+ character value ended the game: strcpy_s into a 16-byte field)
+    if (JsonStr(t, "onDeath", s, sizeof s) && (!strcmp(s, "respawn") || !strcmp(s, "watch") || !strcmp(s, "endMission"))) strcpy_s(S.onDeath, sizeof S.onDeath, s);
+    if (JsonStr(t, "respawnAt", s, sizeof s) && (!strcmp(s, "partner") || !strcmp(s, "start") || !strcmp(s, "deathSpot"))) strcpy_s(S.respawnAt, sizeof S.respawnAt, s);
+    if (JsonStr(t, "watchView", s, sizeof s) && (!strcmp(s, "thirdPerson") || !strcmp(s, "firstPerson"))) strcpy_s(S.watchView, sizeof S.watchView, s);
     if (JsonStr(t, "gold", s, sizeof s) && (!strcmp(s, "own") || !strcmp(s, "shared") || !strcmp(s, "split"))) strcpy_s(S.gold, sizeof S.gold, s);
     if (JsonStr(t, "shop", s, sizeof s) && (!strcmp(s, "separate") || !strcmp(s, "shared"))) strcpy_s(S.shop, sizeof S.shop, s);
     if (JsonStr(t, "partnerMarker", s, sizeof s) && MarkerOk(s)) strcpy_s(S.marker, sizeof S.marker, s);
     if (JsonStr(t, "skin", s, sizeof s) && SkinOk(s)) strcpy_s(S.skin, sizeof S.skin, s);
     if (JsonStr(t, "colour", s, sizeof s) && SkinOk(s) && strlen(s) < sizeof S.colour) strcpy_s(S.colour, sizeof S.colour, s);
     if (JsonStr(t, "upnp", s, sizeof s) && (!strcmp(s, "on") || !strcmp(s, "off"))) strcpy_s(S.upnp, sizeof S.upnp, s);
-    if (JsonNum(t, "respawnDelay", &v)) S.respawnDelay = (int)v;
-    if (JsonNum(t, "watchDistance", &v)) { S.watchDistance = v; S.haveDistance = 1; }
-    if (JsonNum(t, "watchHeight", &v)) { S.watchHeight = v; S.haveHeight = 1; }
+    if (JsonNum(t, "respawnDelay", &v) && v >= 3 && v <= 300) S.respawnDelay = (int)v;   // the range the Settings page offers
+    if (JsonNum(t, "watchDistance", &v) && v >= 1 && v <= 50) { S.watchDistance = v; S.haveDistance = 1; }
+    if (JsonNum(t, "watchHeight", &v) && v >= -10 && v <= 20) { S.watchHeight = v; S.haveHeight = 1; }
     free(t);
 }
 
@@ -492,6 +517,12 @@ static char g_myHello[1600];
 static int g_sentKind;   // host: what the last start was (1 save, 2 mission, 3 relay of a fresh mission)
 static volatile int g_expectSaveLoad;   // host: the next mission start is a co-op save load (no relay)
 static int g_goSlot, g_goMission, g_goDiff, g_goLoot;
+static ULONGLONG g_connAt;          // v19: when g_conn was taken on (handshake time limit)
+static ULONGLONG g_waitReadyAt;     // v19 host: a save went out at this time; 0 = not waiting for READY
+static int g_sendFailed;            // v19: a send failed or timed out: the connection is finished
+static SOCKET g_reject = INVALID_SOCKET;   // v19: a second joiner being told BUSY (closed shortly after)
+static ULONGLONG g_rejectAt;
+static volatile LONG g_leaveCount;  // v19: Leave requests handled (tfcoop_quit waits for the next one)
 static void WriteState(void);
 static void GearLoadFor(int slot);
 static void KitFromText(const char *t);
@@ -514,7 +545,42 @@ static int SendMsg(int type, const void *data, unsigned len)
     memcpy(head, &total, 4); head[4] = (unsigned char)type;
     int ok = SendAll(g_conn, (const char *)head, 5) && (len == 0 || SendAll(g_conn, (const char *)data, (int)len));
     g_lastTx = GetTickCount64();
+    if (!ok && !g_sendFailed) { g_sendFailed = 1; Log("session: send of message %d failed (%d)", type, WSAGetLastError()); }
     return ok;
+}
+
+// v19: every partner connection is taken on here: time limits, and the tunnel learns we're busy
+static void ConnTake(SOCKET s)
+{
+    DWORD ms = TFC_SEND_TIMEOUT;   // a partner whose PC vanished mid-send can't hold this thread for minutes
+    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, (const char *)&ms, sizeof ms);
+    g_conn = s; g_lastRx = g_connAt = GetTickCount64(); g_rxLen = 0; g_sendFailed = 0; g_waitReadyAt = 0;
+    g_sesBusy = 1;
+}
+
+// v19: a second joiner hears why before the connection closes (one at a time)
+static void RejectBusy(SOCKET c)
+{
+    char t[120];
+    SesLock(); _snprintf_s(t, sizeof t, _TRUNCATE, "%s is already playing with someone.", S.myName[0] ? S.myName : "That host"); SesUnlock();
+    unsigned char head[5]; unsigned total = (unsigned)strlen(t) + 1;
+    memcpy(head, &total, 4); head[4] = M_BUSY;
+    DWORD ms = 2000; setsockopt(c, SOL_SOCKET, SO_SNDTIMEO, (const char *)&ms, sizeof ms);
+    SendAll(c, (const char *)head, 5); SendAll(c, t, (int)strlen(t));
+    shutdown(c, SD_SEND);
+    // closing now with their hello unread would reset the connection and could lose the text: keep it a moment
+    if (g_reject != INVALID_SOCKET) closesocket(g_reject);
+    u_long nb = 1; ioctlsocket(c, FIONBIO, &nb);
+    g_reject = c; g_rejectAt = GetTickCount64();
+}
+static void RejectPump(void)
+{
+    if (g_reject == INVALID_SOCKET) return;
+    char buf[2048]; int k;
+    while ((k = recv(g_reject, buf, sizeof buf, 0)) > 0) {}
+    if (k == 0 || (k < 0 && WSAGetLastError() != WSAEWOULDBLOCK) || GetTickCount64() - g_rejectAt > 3000) {
+        closesocket(g_reject); g_reject = INVALID_SOCKET;
+    }
 }
 
 // A big message (a save) in 64 KB pieces, with progress for the page.
@@ -545,7 +611,7 @@ static int SendBig(int type, const char *data, unsigned len)
 static void CloseConn(void)
 {
     if (g_conn != INVALID_SOCKET) { closesocket(g_conn); g_conn = INVALID_SOCKET; }
-    g_rxLen = 0;
+    g_rxLen = 0; g_sesBusy = 0; g_waitReadyAt = 0; g_sendFailed = 0;
     SesLock(); S.pingMs = -1; S.xferDir = 0; S.partnerState = 0; S.partnerPage = 0; S.dirty = 1; SesUnlock();
 }
 
@@ -618,14 +684,28 @@ static SOCKET ConnectTo(const char *addr, char *why, size_t n, char *peerIp, siz
     if (getaddrinfo(host, port, &hints, &res) != 0 || !res) { _snprintf_s(why, n, _TRUNCATE, "Can't find \"%s\". Check the address.", host); return INVALID_SOCKET; }
     inet_ntop(AF_INET, &((struct sockaddr_in *)res->ai_addr)->sin_addr, peerIp, pn);
     SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (s == INVALID_SOCKET) {
+        freeaddrinfo(res);
+        _snprintf_s(why, n, _TRUNCATE, "Windows couldn't open a network connection (error %d).", WSAGetLastError());
+        return INVALID_SOCKET;
+    }
     u_long nb = 1; ioctlsocket(s, FIONBIO, &nb);
     connect(s, res->ai_addr, (int)res->ai_addrlen);
     freeaddrinfo(res);
     fd_set w, e; FD_ZERO(&w); FD_ZERO(&e); FD_SET(s, &w); FD_SET(s, &e);
-    struct timeval tv = { 5, 0 };
+    struct timeval tv = { 8, 0 };
     int r = select(0, NULL, &w, &e, &tv);
     if (r <= 0 || FD_ISSET(s, &e)) {
-        _snprintf_s(why, n, _TRUNCATE, "No host answered at %s:%s.", host, port);
+        // v19: say which: nobody listening there (refused) or nothing came back at all (router / firewall)
+        int err = 0, el = sizeof err;
+        if (r > 0) getsockopt(s, SOL_SOCKET, SO_ERROR, (char *)&err, &el);
+        if (r > 0 && err == WSAECONNREFUSED)
+            _snprintf_s(why, n, _TRUNCATE, "Nobody is hosting at %s:%s.", host, port);   // the page's help line says what to check
+        else if (r > 0 && (err == WSAENETUNREACH || err == WSAEHOSTUNREACH))
+            _snprintf_s(why, n, _TRUNCATE, "This PC can't reach %s. Check the address and your network connection.", host);
+        else
+            _snprintf_s(why, n, _TRUNCATE, "No answer from %s:%s.", host, port);   // router / code advice: the page's help line
+        Log("session: connect to %s:%s failed (select %d, error %d)", host, port, r, err);
         closesocket(s); return INVALID_SOCKET;
     }
     nb = 0; ioctlsocket(s, FIONBIO, &nb);
@@ -730,7 +810,7 @@ static void PutStr(char *b, size_t n, const char *key, const char *val)
 
 static void WriteState(void)   // session thread; takes the lock itself
 {
-    static char body[12000];
+    static char body[48000];   // v19: was 12000 - a full shop log plus stats and mod lists could cut the Lua table off
     char key[40];
     body[0] = 0;
     SesLock();
@@ -796,6 +876,10 @@ static void WriteState(void)   // session thread; takes the lock itself
         S.cmdSeq, S.cmd, S.slot, S.mission, S.diff, S.loot, TFC_PORT);
     S.dirty = 0;
     SesUnlock();
+    if (strlen(body) >= sizeof body - 2) {   // cut off: dofile would fail and the page would keep the old state
+        static int warned; if (!warned++) Log("session: state text too long (%zu bytes) - not written", strlen(body));
+        return;
+    }
     if (!key[0]) return;
     CreateDirectoryA("local", NULL);
     CreateDirectoryA("local\\tfcoop", NULL);
@@ -842,23 +926,68 @@ static void SendInfo(void)
     if (t[0]) SendMsg(M_INFO, t, (unsigned)strlen(t));
 }
 
-static void PartnerGone(const char *why)
+// v19: `fmt` may hold one %s for the partner's name; short lines, as games say it ("Player Two has left the game.")
+static void PartnerGone(const char *fmt)
 {
     int wasPeer;
     SesLock();
     wasPeer = S.peer;
     S.peer = 0;
-    if (S.role == R_HOST) SesSet("left", "%s Waiting for a player to join.", why);
-    else if (S.role == R_CLIENT) SesSet("left", "%s", why);
+    char why[200];
+    _snprintf_s(why, sizeof why, _TRUNCATE, fmt, S.peerName[0] ? S.peerName : "The other player");
+    if (S.role != R_NONE) SesSet("left", "%s", why);
     int ingame = S.ingame, client = S.role == R_CLIENT;
     SesUnlock();
     CloseConn();
     if (client) TunStop();   // v18: out of the host's Steam lobby (a host keeps its own for the next player)
     if (wasPeer && ingame) LinkWrite("gone");
+    if (wasPeer) g_kitAbort = 1;   // v19: a shop run / host's-save load under way is off (game thread clears it)
+}
+
+// v19: who may send what. Before the handshake passes only hello/ping/busy count (a stranger reaching an open
+// port 5069 could otherwise overwrite slot 20 or end the mission); after it, each side only takes the
+// messages the other role sends.
+static int MsgAllowed(int type, int peer, int role)
+{
+    if (type == M_PING || type == M_PONG || type == M_HELLO) return 1;
+    if (type == M_BUSY) return !peer && role == R_CLIENT;
+    if (!peer) return 0;
+    switch (type) {
+    case M_START_SAVE: case M_START_MISSION: case M_NOTE: case M_INFO: case M_SETTINGS: case M_FRESH:
+    case M_GEARLOAD: case M_END:
+        return role == R_CLIENT;   // from the host
+    case M_READY: case M_GEAR: case M_LOADFAIL:
+        return role == R_HOST;     // from the client
+    default:
+        return 1;                  // both ways (bye, state, loot, shop, stats, stims, credits)
+    }
 }
 
 static void HandleMsg(int type, const char *p, unsigned len)
 {
+    {
+        int peer, role; SesLock(); peer = S.peer; role = S.role; SesUnlock();
+        if (!MsgAllowed(type, peer, role)) {
+            static int refused;
+            if (++refused <= 10 || refused % 100 == 0) Log("session: message %d refused (handshake %s, role %d)", type, peer ? "passed" : "not passed", role);
+            return;
+        }
+    }
+    if (type == M_BUSY) {   // v19 client: the host already has a partner
+        char t[160]; unsigned m = len < sizeof t - 1 ? len : (unsigned)sizeof t - 1;
+        memcpy(t, p, m); t[m] = 0; CleanText(t);
+        SesLock(); SesSet("failed", "%s", t[0] ? t : "That host is already playing with someone."); SesUnlock();
+        CloseConn();
+        return;
+    }
+    if (type == M_LOADFAIL) {   // v19 host: the client couldn't store or load what we sent
+        char t[200]; unsigned m = len < sizeof t - 1 ? len : (unsigned)sizeof t - 1;
+        memcpy(t, p, m); t[m] = 0; CleanText(t);
+        g_waitReadyAt = 0;
+        Log("session: the partner couldn't load: %s", t);
+        SesLock(); SesSet("ready", "%s's game couldn't load the save (%s). Try again, or ask them to leave and join again.", S.peerName, t); SesUnlock();
+        return;
+    }
     if (type == M_PING) {   // answer with the same timestamp
         if (len == 8) SendMsg(M_PONG, p, 8);
         return;
@@ -883,7 +1012,7 @@ static void HandleMsg(int type, const char *p, unsigned len)
         strcpy_s(S.modsPeer, sizeof S.modsPeer, mods);
         int count = 0; for (const char *q = S.modsMine; *q; q++) if (*q == ':') count++;
         S.modCount = count;
-        if (ok) SesSet("ready", S.role == R_HOST ? "%s joined." : "Connected to %s.", S.peerName);
+        if (ok) SesSet("ready", S.role == R_HOST ? "%s has joined the game." : "Connected to %s.", S.peerName);
         else if (S.role == R_HOST) SesSet("listening", "%s couldn't join. %s", S.peerName, why);   // free for a retry
         else SesSet("mismatch", "%s", why);
         if (ok && S.role == R_CLIENT && strcmp(S.via, "direct") == 0) RecentAdd(S.joinAddr, S.peerName);   // codes change every session
@@ -900,15 +1029,17 @@ static void HandleMsg(int type, const char *p, unsigned len)
         char path[MAX_PATH];
         SaveSlotPath(TFC_COOP_SLOT, path, sizeof path);
         int ok = WriteWholeFile(path, p + 4, len - 4);
-        Log("session: received the host's save (slot %d, %u bytes) -> %s: %s", hostSlot, len - 4, path, ok ? "written" : "WRITE FAILED");
+        DWORD err = ok ? 0 : GetLastError();
+        Log("session: received the host's save (slot %d, %u bytes) -> %s: %s (%lu)", hostSlot, len - 4, path, ok ? "written" : "WRITE FAILED", err);
         SesLock();
         if (ok) {
             strcpy_s(S.cmd, sizeof S.cmd, "load"); S.slot = TFC_COOP_SLOT; S.cmdSeq++;
             S.relayReady = hostSlot == TFC_RELAY_SLOT; S.saveWaiting = !S.relayReady;   // v11: see the shop screen's Play
             SesSet("loading", "Loading the host's save...");
-        } else SesSet("failed", "Couldn't store the host's save (%s).", path);
+        } else SesSet("ready", "Couldn't store the host's save in your saves folder (Windows error %lu). Check that the disk isn't full and that the saves folder isn't read-only, then ask the host to start again.", err);
         SesUnlock();
         if (ok) SendMsg(M_READY, NULL, 0);
+        else { const char *t = "it couldn't be stored on their PC"; SendMsg(M_LOADFAIL, t, (unsigned)strlen(t)); }   // v19: the host isn't left waiting
         return;
     }
     if (type == M_START_MISSION && len >= 12) {
@@ -921,6 +1052,7 @@ static void HandleMsg(int type, const char *p, unsigned len)
         return;
     }
     if (type == M_READY) {
+        g_waitReadyAt = 0;
         SesLock();
         if (g_sentKind == 3) {   // relay: the host is already in the mission; the client is loading it
             SesSet("loading", "%s is loading the mission.", S.peerName);
@@ -934,7 +1066,7 @@ static void HandleMsg(int type, const char *p, unsigned len)
         SesUnlock();
         return;
     }
-    if (type == M_BYE) { char t[120]; SesLock(); _snprintf_s(t, sizeof t, _TRUNCATE, "%s left.", S.peerName); SesUnlock(); PartnerGone(t); return; }
+    if (type == M_BYE) { PartnerGone("%s has left the game."); return; }
     if (type == M_STATE && len >= 4) {
         int st, page = -1; memcpy(&st, p, 4);
         if (len >= 8) memcpy(&page, p + 4, 4);
@@ -1050,7 +1182,7 @@ static void PumpRx(void)
 {
     char buf[65536];
     int k = recv(g_conn, buf, sizeof buf, 0);
-    if (k <= 0) { PartnerGone("The connection to the other player was lost."); return; }
+    if (k <= 0) { PartnerGone("%s has lost connection."); return; }
     g_lastRx = GetTickCount64();
     if (g_rxLen + (size_t)k > g_rxCap) {
         size_t cap = g_rxCap ? g_rxCap : 65536;
@@ -1062,7 +1194,12 @@ static void PumpRx(void)
     memcpy(g_rx + g_rxLen, buf, (size_t)k); g_rxLen += (size_t)k;
     while (g_rxLen >= 5) {
         unsigned total; memcpy(&total, g_rx, 4);
-        if (total == 0 || total > TFC_MAX_MSG) { PartnerGone("The other player sent something unexpected."); return; }
+        int peer; SesLock(); peer = S.peer; SesUnlock();
+        if (total == 0 || total > TFC_MAX_MSG || (!peer && total > TFC_PRE_HELLO_MAX)) {
+            Log("session: message of %u bytes refused (handshake %s)", total, peer ? "passed" : "not passed");
+            PartnerGone(peer ? "The other player sent something unexpected." : "That connection wasn't a co-op game.");
+            return;
+        }
         if (g_rxLen < 4 + (size_t)total) {
             if (total > 200000) {   // a save on its way: progress for the page
                 SesLock(); S.xferDir = 2; S.xferTotal = total - 1; S.xferDone = (unsigned)(g_rxLen - 5); S.dirty = 1; SesUnlock();
@@ -1098,7 +1235,8 @@ static void DoStart(const char *spec)
         free(msg);
         Log("session: sent save slot %d (%lu bytes): %s", slot, size, ok ? "ok" : "FAILED");
         SesLock(); if (ok) SesSet("waiting", "Waiting for %s...", S.peerName); SesUnlock();
-        if (!ok) PartnerGone("The connection to the other player was lost.");
+        if (ok) g_waitReadyAt = GetTickCount64();
+        if (!ok) PartnerGone("%s has lost connection.");
     } else if (strncmp(spec, "fresh", 5) == 0) {   // the host starts a new mission itself; its start is relayed
         g_expectSaveLoad = 0;
         SendInfo();
@@ -1112,7 +1250,14 @@ static void DoStart(const char *spec)
     } else if (strcmp(spec, "relay") == 0) {   // the host's fresh mission was saved to the relay slot: send it
         char path[MAX_PATH]; char *data = NULL; DWORD size = 0;
         SaveSlotPath(TFC_RELAY_SLOT, path, sizeof path);
-        if (!ReadWholeFile(path, &data, &size)) { Log("session: relay save missing (%s)", path); return; }
+        if (!ReadWholeFile(path, &data, &size)) {
+            Log("session: relay save missing (%s)", path);
+            // v19: tell both sides instead of leaving the partner on "the host is starting a new mission"
+            const char *note = "The host's new mission couldn't be sent. Ask the host to end the mission and start it again.";
+            SendMsg(M_NOTE, note, (unsigned)strlen(note));
+            SesLock(); SesSet("ready", "Your new mission couldn't be sent to %s (the relay save is missing). End the mission and start it again.", S.peerName); SesUnlock();
+            return;
+        }
         char *msg = (char *)malloc(size + 4);
         if (!msg) { free(data); return; }
         int rs = TFC_RELAY_SLOT;
@@ -1123,7 +1268,8 @@ static void DoStart(const char *spec)
         free(msg);
         Log("session: relayed the new mission (%lu bytes): %s", size, ok ? "ok" : "FAILED");
         SesLock(); if (ok) SesSet("waiting", "Waiting for %s to load the mission...", S.peerName); SesUnlock();
-        if (!ok) PartnerGone("The connection to the other player was lost.");
+        if (ok) g_waitReadyAt = GetTickCount64();
+        if (!ok) PartnerGone("%s has lost connection.");
     } else {
         Log("session: bad start spec \"%s\"", spec);
     }
@@ -1151,6 +1297,25 @@ static DWORD WINAPI SessionThread(LPVOID unused)
     BuildHello(g_myHello, sizeof g_myHello);
     Log("session: ready (saved games %s, game %s); my hello: %s", g_savedGames, g_gameDir, g_myHello);
     DeleteFileA("local\\tfcoop\\invite.lua");   // v18: an old run's invite
+    {   // v19: link/partner files a crashed or closed game left (two copies on one PC: only ones idle for 2 minutes)
+        static const char *const pats[] = { "tfcoop_link_p*.txt", "tfcoop_partner_p*.txt", "tfcoop_link_p*.txt.*.tmp", "tfcoop_partner_p*.txt.*.tmp" };
+        FILETIME nowFt; GetSystemTimeAsFileTime(&nowFt);
+        ULONGLONG nowT = ((ULONGLONG)nowFt.dwHighDateTime << 32) | nowFt.dwLowDateTime;
+        for (int i = 0; i < 4; i++) {
+            char pat[MAX_PATH]; WIN32_FIND_DATAA fd;
+            _snprintf_s(pat, sizeof pat, _TRUNCATE, "%s\\%s", g_savedGames, pats[i]);
+            HANDLE fh = FindFirstFileA(pat, &fd);
+            if (fh == INVALID_HANDLE_VALUE) continue;
+            do {
+                ULONGLONG t = ((ULONGLONG)fd.ftLastWriteTime.dwHighDateTime << 32) | fd.ftLastWriteTime.dwLowDateTime;
+                if (nowT > t && nowT - t > 120ull * 10000000) {
+                    char old[MAX_PATH]; _snprintf_s(old, sizeof old, _TRUNCATE, "%s\\%s", g_savedGames, fd.cFileName);
+                    if (DeleteFileA(old)) Log("session: removed a stale %s", fd.cFileName);
+                }
+            } while (FindNextFileA(fh, &fd));
+            FindClose(fh);
+        }
+    }
     TunStartThread();   // v18: catches "+connect_lobby" on the command line (launched for a Steam invite)
     UpnpStartupCleanup();
     ULONGLONG lastWrite = 0;
@@ -1196,13 +1361,31 @@ static DWORD WINAPI SessionThread(LPVOID unused)
         }
         if (settings && g_conn != INVALID_SOCKET && SesRole() == R_HOST) SendSettings();
         if (leave) {
-            if (g_conn != INVALID_SOCKET) SendMsg(M_BYE, NULL, 0);
+            if (g_conn != INVALID_SOCKET) {
+                SendMsg(M_BYE, NULL, 0);
+                // v19: a clean close, so the partner reads "X left." and not a reset connection
+                shutdown(g_conn, SD_SEND);
+                u_long nb = 1; ioctlsocket(g_conn, FIONBIO, &nb);
+                char junk[4096]; ULONGLONG t0 = GetTickCount64();
+                for (;;) {
+                    int k = recv(g_conn, junk, sizeof junk, 0);
+                    if (k == 0 || (k < 0 && WSAGetLastError() != WSAEWOULDBLOCK) || GetTickCount64() - t0 > 250) break;
+                    if (k < 0) Sleep(10);
+                }
+            }
             int oldRole = SesRole();
             if (oldRole != R_NONE) LinkClear(oldRole);
+            if (oldRole != R_NONE && g_savedGames[0]) {   // v19: the partner file too (it kept the last partner's name)
+                char pp[MAX_PATH]; _snprintf_s(pp, sizeof pp, _TRUNCATE, "%s\\tfcoop_partner_p%d.txt", g_savedGames, oldRole == R_HOST ? 1 : 2);
+                DeleteFileA(pp);
+            }
             CloseAll();
             TunStop();
-            if (g_upnpState == 1 || g_upnpState == 2) UpnpRun(0);   // v18: take the router forward away again
-            SesLock(); S.role = R_NONE; S.peer = 0; S.info[0] = 0; S.hostSettings[0] = 0; S.peerName[0] = 0; S.peerAddr[0] = 0; SesSet("idle", ""); SesUnlock();
+            // v18: take the router forward away again (v19: also after a half-done open - TCP forwarded, UDP refused)
+            if (g_upnpState != 0) UpnpRun(0);
+            g_kitAbort = 1;   // v19: a shop run or a load for this session must not carry over into a solo game
+            SesLock(); S.role = R_NONE; S.peer = 0; S.info[0] = 0; S.hostSettings[0] = 0; S.peerName[0] = 0; S.peerAddr[0] = 0; S.partnerFile[0] = 0; SesSet("idle", ""); SesUnlock();
+            InterlockedIncrement(&g_leaveCount);
         }
         if (host || join) {   // Steam is only up once the game has started: ask for the name now, not at start-up
             SesLock(); SteamName(S.myName, sizeof S.myName); SesUnlock();
@@ -1218,7 +1401,8 @@ static DWORD WINAPI SessionThread(LPVOID unused)
             S.role = R_HOST; S.peer = 0; S.peerName[0] = 0;
             strcpy_s(S.addrs, sizeof S.addrs, addrs);
             if (ok) SesSet("listening", "Waiting for a player to join.");
-            else SesSet("failed", "Couldn't open TCP port %d (is another copy hosting?).", TFC_PORT);
+            // v19: the Steam lobby (code, invites) works without the port, so this isn't the end of hosting
+            else SesSet("listening", "Port %d is already in use on this PC (another copy of the game hosting?), so joining by address won't work. The code and Steam invites still do.", TFC_PORT);
             SesUnlock();
         }
         if (join) {
@@ -1244,7 +1428,7 @@ static DWORD WINAPI SessionThread(LPVOID unused)
                 }
                 if (r == 1) {
                     TunView tv; TunGetView(&tv);
-                    g_conn = s; g_lastRx = GetTickCount64(); g_rxLen = 0;
+                    ConnTake(s);
                     SendMsg(M_HELLO, g_myHello, (unsigned)strlen(g_myHello));
                     SesLock();
                     strcpy_s(S.via, sizeof S.via, tv.kind == TK_TEST ? "test" : "steam");
@@ -1257,7 +1441,7 @@ static DWORD WINAPI SessionThread(LPVOID unused)
             SOCKET s = ConnectTo(addr, why, sizeof why, ip, sizeof ip);
             if (s == INVALID_SOCKET) { SesLock(); SesSet("failed", "%s", why); SesUnlock(); }
             else {
-                g_conn = s; g_lastRx = GetTickCount64(); g_rxLen = 0;
+                ConnTake(s);
                 SendMsg(M_HELLO, g_myHello, (unsigned)strlen(g_myHello));
                 SesLock(); SesSet("handshake", "Connected, checking versions..."); strcpy_s(S.peerAddr, sizeof S.peerAddr, ip); strcpy_s(S.via, sizeof S.via, "direct"); SesUnlock();
             }
@@ -1278,9 +1462,9 @@ static DWORD WINAPI SessionThread(LPVOID unused)
                     struct sockaddr_in from; int fl = sizeof from;
                     SOCKET c = accept(g_listen, (struct sockaddr *)&from, &fl);
                     if (c != INVALID_SOCKET) {
-                        if (g_conn != INVALID_SOCKET) { Log("session: second partner refused (one at a time)"); closesocket(c); }
+                        if (g_conn != INVALID_SOCKET) { Log("session: second partner refused (one at a time)"); RejectBusy(c); }
                         else {
-                            g_conn = c; g_lastRx = GetTickCount64(); g_rxLen = 0;
+                            ConnTake(c);
                             SendMsg(M_HELLO, g_myHello, (unsigned)strlen(g_myHello));
                             SesLock(); inet_ntop(AF_INET, &from.sin_addr, S.peerAddr, sizeof S.peerAddr); strcpy_s(S.via, sizeof S.via, "direct"); SesSet("handshake", "A player is connecting..."); SesUnlock();
                         }
@@ -1298,7 +1482,7 @@ static DWORD WINAPI SessionThread(LPVOID unused)
                 if (g_conn != INVALID_SOCKET || SesRole() != R_HOST) { Log("session: second partner (tunnel) refused (one at a time)"); closesocket(ts); }
                 else {
                     TunView tv; TunGetView(&tv);
-                    g_conn = ts; g_lastRx = GetTickCount64(); g_rxLen = 0;
+                    ConnTake(ts);
                     SendMsg(M_HELLO, g_myHello, (unsigned)strlen(g_myHello));
                     SesLock();
                     strcpy_s(S.via, sizeof S.via, tv.kind == TK_TEST ? "test" : "steam");
@@ -1308,10 +1492,31 @@ static DWORD WINAPI SessionThread(LPVOID unused)
                 }
             }
         }
+        RejectPump();
+        {   // v19: the client's "couldn't load" from the menu (tfcoop_note loadfail)
+            int lf; SesLock(); lf = S.reqLoadFail; S.reqLoadFail = 0; SesUnlock();
+            if (lf && g_conn != INVALID_SOCKET) { const char *t = "the game refused to load it"; SendMsg(M_LOADFAIL, t, (unsigned)strlen(t)); }
+        }
         ULONGLONG now = GetTickCount64();
         if (g_conn != INVALID_SOCKET) {
+            int peerNow; SesLock(); peerNow = S.peer; SesUnlock();
             if (now - g_lastPing > 2000) { g_lastPing = now; SendMsg(M_PING, &now, sizeof now); }
-            if (now - g_lastRx > 30000) PartnerGone("The other player stopped answering.");   // v18: 30 s like the tunnel (internet hiccups)
+            if (g_sendFailed) PartnerGone("%s has lost connection.");   // v19: a send failed or timed out
+            else if (now - g_lastRx > 30000) PartnerGone("%s has timed out.");   // v18: 30 s like the tunnel (internet hiccups)
+            else if (!peerNow && now - g_connAt > TFC_HANDSHAKE_MS) {   // v19: connected, but no co-op hello came back
+                Log("session: no handshake after %d s - closing", TFC_HANDSHAKE_MS / 1000);
+                if (SesRole() == R_CLIENT) {
+                    CloseConn(); TunStop();
+                    SesLock(); SesSet("failed", "Something answered at that address, but it isn't a co-op host (or it stopped answering). Check the address with the host."); SesUnlock();
+                } else {
+                    CloseConn();
+                    SesLock(); SesSet("listening", "A player started to connect but didn't finish. Waiting for a player to join."); SesUnlock();
+                }
+            } else if (g_waitReadyAt && now - g_waitReadyAt > TFC_READY_MS) {   // v19: the host isn't left waiting forever
+                g_waitReadyAt = 0;
+                Log("session: no READY %d s after the save went out", TFC_READY_MS / 1000);
+                SesLock(); SesSet("ready", "%s hasn't confirmed the save. Try starting again, or ask them to leave and join again.", S.peerName); SesUnlock();
+            }
         }
         int scanning; SesLock(); scanning = S.scanning; LanExpire(); SesUnlock();
         if (scanning && now - g_lastScan > 1500) { g_lastScan = now; LanScanSend(); }
@@ -1367,7 +1572,8 @@ static DWORD WINAPI SessionThread(LPVOID unused)
             _snprintf_s(path, sizeof path, _TRUNCATE, "%s\\tfcoop_partner_p%d.txt", g_savedGames, role == R_HOST ? 1 : 2);
             WriteWholeFile(path, pf, (DWORD)strlen(pf));
         }
-        if (dirty || now - lastWrite > 1000) { WriteState(); lastWrite = now; }   // the page also sees we're alive
+        // the page also sees we're alive; v19: at most every 100 ms (a save arriving made every chunk rewrite it)
+        if ((dirty && now - lastWrite >= 100) || now - lastWrite > 1000) { WriteState(); lastWrite = now; }
     }
 }
 
@@ -1404,6 +1610,26 @@ static void __cdecl CmdStart(const char *arg)
     SesLock(); strncpy_s(S.startSpec, sizeof S.startSpec, arg ? arg : "", _TRUNCATE); S.reqStart = 1; SesUnlock();
 }
 static void __cdecl CmdLeave(void) { SesLock(); S.reqLeave = 1; SesUnlock(); }
+// v19: tfcoop_quit (menu, just before the game's own "quit"): leave properly, so the partner reads "X left."
+// at once instead of waiting for a timeout, and the router forward comes off. Waits up to about a second on
+// the game thread; nothing to wait for outside a session.
+static void __cdecl CmdQuit(void)
+{
+    int role; SesLock(); role = S.role; SesUnlock();
+    if (role == R_NONE || !g_sesStarted) return;
+    LONG before = g_leaveCount, tunBefore = g_tunStops;
+    int tun = g_tunInit != 0;
+    Log("session: quitting the game - leaving the session first");
+    CmdLeave();
+    ULONGLONG t0 = GetTickCount64();
+    while (GetTickCount64() - t0 < 1200) {
+        if (g_leaveCount != before && (!tun || g_tunStops != tunBefore)) break;
+        Sleep(10);
+    }
+    Log("session: left for quit in %llu ms%s", GetTickCount64() - t0, g_leaveCount == before ? " (timed out)" : "");
+}
+// v19: tfcoop_note loadfail (menu, client): the host's save didn't load here; the host is told
+static void SesLoadFail(void) { SesLock(); if (S.role == R_CLIENT) S.reqLoadFail = 1; SesUnlock(); }
 static void __cdecl CmdInfo(const char *arg)   // menu (tfcoop_info) or mission script (tfcoop_mission)
 {
     if (!arg) return;

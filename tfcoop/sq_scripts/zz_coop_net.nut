@@ -165,7 +165,8 @@ function TfcGuardWatch(av)
 function TfcMarkWorld()
 {
     local n = 0, held = 0, watched = 0;
-    TfcNetLog("net: test item before marking: " + TfcDescribe(TfcTestItem()));
+    local testing = "TFC_TEST" in getroottable();   // v19: the test item lookups are two more full scans: test runs only
+    if (testing) TfcNetLog("net: test item before marking: " + TfcDescribe(TfcTestItem()));
     for (local i = 1; i < 12000; i++) {
         if (i == ::TfcNet.player || !Object.Exists(i)) continue;
         if (Object.InheritsFrom(i, "Door") && !Object.HasMetaProperty(i, "TFC_FrobClaim")) { Object.AddMetaProperty(i, "TFC_FrobClaim"); continue; }   // v18: frob claims
@@ -223,7 +224,35 @@ function TfcMarkWorld()
     }
     ::TfcNet.marked = true;
     TfcNetLog("net: marked " + n + " loose world items Hosted; " + held + " items carried by players left Local Only; " + watched + " other frobbable objects watched");
-    TfcNetLog("net: test item after marking: " + TfcDescribe(TfcTestItem()));
+    if (testing) TfcNetLog("net: test item after marking: " + TfcDescribe(TfcTestItem()));
+}
+
+// v19: is o a twin of the partner's shot (made here, so our shot watcher must not send it back)? Ids are reused:
+// an entry whose object is gone or is now something else doesn't count (before, our own next arrow could get a
+// destroyed twin's id and was never relayed - no damage on the other copy).
+function TfcIsRemote(o)
+{
+    if (!(o in ::TfcNet.remote)) return false;
+    if (!Object.Exists(o)) { delete ::TfcNet.remote[o]; return false; }
+    if (("remoteArch" in ::TfcNet) && (o in ::TfcNet.remoteArch) && Object.Archetype(o) != ::TfcNet.remoteArch[o]) {
+        delete ::TfcNet.remote[o]; delete ::TfcNet.remoteArch[o];
+        return false;
+    }
+    return true;
+}
+
+// v19 (1 Hz): the shot tables grew for the whole mission. Entries whose object is gone (or reused) go.
+function TfcPruneShots()
+{
+    foreach (o, _ in clone ::TfcNet.remote) TfcIsRemote(o);
+    if ("remoteArch" in ::TfcNet) foreach (o, _ in clone ::TfcNet.remoteArch) if (!(o in ::TfcNet.remote)) delete ::TfcNet.remoteArch[o];
+    if ("shotObjs" in ::TfcNet) foreach (o, _ in clone ::TfcNet.shotObjs) if (!Object.Exists(o)) delete ::TfcNet.shotObjs[o];
+    if ("twins" in ::TfcNet) foreach (id, tw in clone ::TfcNet.twins) {
+        if (Object.Exists(tw[0]) && Object.Archetype(tw[0]) == tw[1]) continue;
+        delete ::TfcNet.twins[id];
+        if (("shotSeq" in ::TfcNet) && (id in ::TfcNet.shotSeq)) delete ::TfcNet.shotSeq[id];
+        if (("trackOff" in ::TfcNet) && (id in ::TfcNet.trackOff)) delete ::TfcNet.trackOff[id];
+    }
 }
 
 function TfcItemState(o)
@@ -313,7 +342,17 @@ function TfcSpawnShot(d, av = 0)
     local o = Object.BeginCreate(arch);
     if (!o) { TfcNetLog("shot: could not create " + arch); return; }
     ::TfcNet.remote[o] <- true;   // our own shot watcher must not send it back
-    if (p.len() > 10) { if (!("twins" in ::TfcNet)) ::TfcNet.twins <- {}; ::TfcNet.twins[p[10].tointeger()] <- [o, arch]; }
+    if (!("remoteArch" in ::TfcNet)) ::TfcNet.remoteArch <- {};
+    ::TfcNet.remoteArch[o] <- Object.Archetype(o);   // v19: TfcIsRemote checks the id still holds this twin
+    if (p.len() > 10) {
+        local sid = p[10].tointeger();
+        if (!("twins" in ::TfcNet)) ::TfcNet.twins <- {};
+        ::TfcNet.twins[sid] <- [o, arch];
+        // v19: the shooter reuses ids too: an earlier shot's sequence/rest record under this id would make the
+        // new shot's flight reports look old and be dropped
+        if (("shotSeq" in ::TfcNet) && (sid in ::TfcNet.shotSeq)) delete ::TfcNet.shotSeq[sid];
+        if (("trackOff" in ::TfcNet) && (sid in ::TfcNet.trackOff)) delete ::TfcNet.trackOff[sid];
+    }
     Object.Teleport(o, pos, fac);
     Object.EndCreate(o);
     // v16: the shooter is to blame for what it does here (guards turn on them, the stats credit them), and its
@@ -472,15 +511,21 @@ function TfcClaimLock(o, secs)
     if (wa == 0) return;
     try { Property.SetLocal(o, "FrobInfo", "World Action", 0); } catch (e) { TfcNetLog("claim: can't lock " + o + ": " + e); return; }
     ::TfcClaims.locked[o] <- wa;
-    SetOneShotTimer(::TfcNet.player, "TfcUnclaim", secs, o + "");
+    // v19: the old value rides in the timer: a save made during the lock keeps the 0 and the timer, but a load
+    // starts with an empty table, and the door / chest / crystal stayed locked for good
+    SetOneShotTimer(::TfcNet.player, "TfcUnclaim", secs, o + " " + wa);
 }
 
-function TfcClaimUnlock(o)
+function TfcClaimUnlock(d)   // timer data "obj worldAction"
 {
-    if (!(o in ::TfcClaims.locked)) return;
-    local wa = ::TfcClaims.locked[o];
-    delete ::TfcClaims.locked[o];
-    if (Object.Exists(o)) try { Property.SetLocal(o, "FrobInfo", "World Action", wa); } catch (e) {}
+    local p = split(d.tostring(), " "), o = p[0].tointeger(), wa = null;
+    if (o in ::TfcClaims.locked) { wa = ::TfcClaims.locked[o]; delete ::TfcClaims.locked[o]; }
+    else if (p.len() > 1) {   // after a load: put it back only if it is still locked
+        local now = null;
+        try { now = Property.Get(o, "FrobInfo", "World Action"); } catch (e) {}
+        if (now == null || now.tointeger() == 0) wa = p[1].tointeger();
+    }
+    if (wa != null && Object.Exists(o)) try { Property.SetLocal(o, "FrobInfo", "World Action", wa); } catch (e) {}
 }
 
 function TfcClaimFromPartner(o)   // the partner started using o
@@ -575,6 +620,31 @@ function TfcPartnerAvatar()
 {
     local other = (Networking.MyPlayerNum() == 1) ? 2 : 1, av = Networking.PlayerNumToObj(other);
     return (av && Object.Exists(av)) ? av : 0;
+}
+
+// v19: the partner's name for messages ("Player Two has left the game.")
+function TfcPartnerName()
+{
+    if (::TfcHud.name != "") return ::TfcHud.name;
+    local p = TfcPartnerInfo();
+    return (p != null && p.name != "") ? p.name : "The other player";
+}
+
+function TfcPartnerAway() { return ("partnerAway" in ::TfcNet) && ::TfcNet.partnerAway; }
+
+// v19: the partner left the mission or the game. Their avatar stayed standing where they were (the game keeps a
+// player's avatar until the session drops them): hide it here with everything on it, and no name tag or arrow.
+function TfcHidePartner(why)
+{
+    ::TfcNet.partnerAway <- true;
+    ::TfcHud.live = false;
+    local av = TfcPartnerAvatar();
+    try { TfcAvCarryClear(); } catch (e) {}
+    foreach (slot in ["held", "belt", "bow"]) try { TfcAvHeld(av, slot, "", 0, ""); } catch (e) {}
+    Debug.Command("tfcoop_avtags", "off");
+    ::TfcAv.holding <- false; ::TfcAv.stance <- false;
+    if (av) TfcSetRenderType(av, 1);
+    TfcNetLog("partner away (" + why + "): avatar " + av + " hidden");
 }
 
 // a spot the other player passed through at least 2 s ago and is now 2.5 ft or more away from (open floor)
@@ -697,14 +767,19 @@ function TfcLinkRead()
 function TfcPartnerGone(plr, how)
 {
     local D = ::TfcDeath;
+    D.lookReq = false;   // v19: nobody watches through our eyes any more (the 10 Hz camera messages went on)
+    ::TfcNet.waitShown = false;   // v19: and no "<name> is in the mission too" after this
+    // v19: key "wait": replaces a "waiting for <name>" line still up from the mission start
+    local name = TfcPartnerName();
+    try { TfcHidePartner(how); } catch (e) { TfcNetLog("hide partner: " + e); }
     if (Networking.MyPlayerNum() == 1) {
-        TfcSay((how == "out") ? "The other player left the mission. You can carry on alone."
-                                          : "The other player's game was lost. You can carry on alone.", 8000);
+        TfcSay(name + ((how == "out") ? " has left the mission." : " has left the game."), 6000, "wait");
         D.mode = "endMission";   // alone again: dying ends the mission, as in the original game
         if (D.dead) TfcEndMissionNow("partner gone while this player was dead");
     } else if (!::TfcLink.ending) {
         ::TfcLink.ending = true;
-        TfcSay("The host has left. The guards only move on the host's computer, so this mission ends here.", 8000);
+        // the guards only move on the host's computer: the client's mission can't go on
+        TfcSay(name + " has left the game. The mission is over.", 8000, "wait");
         ::TfcLink.endAt = ::TfcNet.tick + 7;   // TfcLinkPoll ends the mission then
     }
     TfcNetLog("link: partner " + how);
@@ -715,7 +790,13 @@ function TfcLinkPoll(plr)
     if (::TfcLink.endAt && ::TfcNet.tick >= ::TfcLink.endAt) { ::TfcLink.endAt = 0; TfcEndMissionNow("the host left"); }
     local L = TfcLinkRead();
     if (L == null) return;
-    if (::TfcLink.seq < 0) { ::TfcLink.seq = L.seq; return; }   // first read of this mission
+    if (::TfcLink.seq < 0) {   // first read of this mission: normally an earlier mission's state
+        ::TfcLink.seq = L.seq;
+        // v19: but a partner lost while this mission loaded (scripts don't run during the network pause) wrote
+        // "gone" before this first look: act on it when the partner really isn't in the game
+        if ((L.state == "gone" || L.state == "out") && Networking.NumPlayers() < 2) TfcPartnerGone(plr, L.state);
+        return;
+    }
     if (L.seq == ::TfcLink.seq) return;
     ::TfcLink.seq = L.seq;
     local st = L.state;
@@ -730,8 +811,9 @@ function TfcLinkPoll(plr)
         ::TfcLink.ending = true;
         TfcEndMissionNow("the host's mission ended");
     }
-    else if (st == "hostmenu") TfcSay("The host is in the game menu. The guards wait until the host comes back.", 5000);
-    else if (st == "hostback") TfcSay("The host is back.", 2500);
+    // v19: the menu line stays until the host is back (it went after 5 s while the guards stayed frozen)
+    else if (st == "hostmenu") TfcSay("The host is in the game menu. The guards wait until the host comes back.", 600000, "host");
+    else if (st == "hostback") TfcSay("The host is back.", 2500, "host");
     else if (st == "nosave") TfcSay("In co-op only the host can save.", 4000);
     else if (st == "noload") TfcSay("Loading isn't possible during a co-op mission.", 4000);
 }
@@ -1535,7 +1617,7 @@ function TfcWaitOver()
     if (!::TfcNet.waitShown || TfcQ("tp_coop_sync") != 1) return;
     ::TfcNet.waitShown = false;
     local p = TfcPartnerInfo(), name = (p != null) ? p.name : "The other player";
-    TfcSay((Networking.MyPlayerNum() == 1) ? name + " is in the mission too." : "You're in " + name + "'s mission.", 4000, "wait");
+    TfcSay((Networking.MyPlayerNum() == 1) ? name + " has joined the game." : "You have joined " + name + "'s game.", 4000, "wait");
 }
 
 // ---- v14: co-op HUD - message panel, partner name tag and off-screen arrow -------------------------------
@@ -2271,6 +2353,7 @@ function TfcAvApply(av, data)   // the partner's "<skin> <weapon>"
     local p = split(data, " ");
     if (p.len() < 2) return;
     local A = ::TfcAv;
+    if (TfcPartnerAway()) return;   // v19: a late heartbeat must not dress the hidden avatar again
     if (("TFC_TEST" in getroottable()) && (::TFC_TEST == "skins" || ::TFC_TEST.find("probe") == 0)) return;   // these tests set the looks themselves
     A.pSkin = p[0]; A.pWeap = p[1];
     try { TfcAvCarry(av, (p.len() > 2) ? p[2].tointeger() : 0); } catch (e) { TfcNetLog("avatar carry: " + e); }
@@ -2281,9 +2364,9 @@ function TfcAvApply(av, data)   // the partner's "<skin> <weapon>"
 
 // v17: how the avatar looks with this skin and weapon. The skin meshes (make_skins.py) have the cloth as replace0
 // and, on the sword mesh, the sword as replace1: OTxtRepr0 = the cloth texture (original or a recolour), OTxtRepr1 =
-// the sword, or TFC_none (draws nothing) when the hand holds anything else. Then the sword is worn at the waist
-// (the game's sheathed-sword model on the pelvis joint, run pr6), and the blackjack is the game's HD model on the
-// right wrist (no offset: run pr4). Returns what changed, or "".
+// the sword, or TFC_none (draws nothing) when the hand holds anything else. The blackjack is the game's HD model
+// on the right wrist (no offset: run pr4). As in the first-person view, no weapon shows when the hand is empty
+// (v19; the hip sword of v17 is gone). Returns what changed, or "".
 function TfcAvLook(av, sk, weap)
 {
     local A = ::TfcAv, bow = weap == "bow", model = bow ? sk[3] : sk[2], tex = bow ? sk[6] : sk[5];
@@ -2293,7 +2376,9 @@ function TfcAvLook(av, sk, weap)
     if (tex != "") Property.SetSimple(av, "OTxtRepr0", tex);
     if (model == sk[2]) Property.SetSimple(av, "OTxtRepr1", (weap == "sword") ? "mesh/txt16/ND-plsword" : "mesh/txt16/TFC_none");
     TfcAvHeld(av, "held", (weap == "blackjack") ? "blacjack" : "", 10, "");                    // right wrist
-    TfcAvHeld(av, "belt", (weap == "sword") ? "" : "swordsbr", 4, "0.1 0.35 0 0 -45 0");       // pelvis, slanted at the left hip
+    // v19: no sword at the hip any more: like the first-person view, a sword shows only when it is in hand (the
+    // sheathed model went through the body, and its blade stuck out by the hand - the user took it for a loose sword)
+    TfcAvHeld(av, "belt", "", 4, "");
     A.applied = key; A.appliedAv = av;
     return key;
 }
@@ -2338,6 +2423,16 @@ function TfcAvMotionPoll()
     A.moving <- ("lastPos" in A) && (p - A.lastPos).Length() > 0.35;   // over ~1.4 ft/s
     A.lastPos <- p;
     if (A.moving && ("holding" in A) && A.holding) { Debug.Command("tfcoop_avtags", "off"); A.holding = false; }
+    // v19: like the first-person view: a sword or blackjack in hand is held up, ready (the guards' sword stance),
+    // while the partner stands; walking plays the normal walk. A swing or flinch plays out first (~1.2 s).
+    if (!("stance" in A)) A.stance <- false;
+    if (!("holding" in A)) A.holding <- false;
+    local since = Engine.SimTime() - (("actAt" in A) ? A.actAt : -100000);
+    local want = !A.moving && (A.pWeap == "sword" || A.pWeap == "blackjack") && !A.holding && !A.carryObj
+                 && !::TfcDeath.partnerDead && !TfcPartnerAway();
+    if (since < 1200) return;
+    if (want && !A.stance) { Debug.Command("tfcoop_avtags", "hold stand, meleecombat, " + TfcSkinRow(A.pSkin)[4]); A.stance = true; }
+    else if (!want && A.stance) { if (!A.holding) Debug.Command("tfcoop_avtags", "off"); A.stance = false; }
 }
 
 // What the partner carries: a plain creature with the body's model (TFC_BodyStandIn: no AI, so no guard can find it
@@ -2390,8 +2485,13 @@ function TfcAvAction(data)   // the partner's swing: windup / attack / end
     local moving = ("moving" in A) && A.moving;
     if (!("holding" in A)) A.holding <- false;
     local av = TfcPartnerAvatar(), sk = TfcSkinRow(A.pSkin);
-    if (data == "hit") {   // the partner was hurt: a flinch (not while a stance is held, not when dead)
-        if (!A.holding && !::TfcDeath.partnerDead) Debug.Command("tfcoop_avtags", "once receivewound, " + tags);
+    if (TfcPartnerAway()) return;   // v19
+    if (!("stance" in A)) A.stance <- false;
+    if (data == "hit") {   // the partner was hurt: a flinch (not during a wind-up, not when dead)
+        if (!A.holding && !::TfcDeath.partnerDead) {
+            Debug.Command("tfcoop_avtags", "once receivewound, " + tags);
+            A.stance = false; A.actAt <- Engine.SimTime();   // v19: the ready stance comes back after it
+        }
         return;
     }
     if (bow && sk[3] == sk[2]) TfcAvHeld(av, "bow", (data == "windup") ? "bow" : "", 9, "");   // no bow mesh: the bow in the left hand while drawing
@@ -2404,13 +2504,14 @@ function TfcAvAction(data)   // the partner's swing: windup / attack / end
         }
     } else if (data == "attack") {
         A.holding = false;
+        A.stance = false; A.actAt <- Engine.SimTime();   // v19: the swing replaces the ready stance; the poll brings it back
         if (bow) { Debug.Command("tfcoop_avtags", "off"); A.act = data; return; }
         local t;
         if (A.pWeap == "blackjack") t = "meleecombat, attack, specialattack, " + tags;   // overhead
         else { t = "meleecombat, attack, direction " + [0, 5, 6][A.dir % 3] + ", " + tags; A.dir++; }
         Debug.Command("tfcoop_avtags", "once " + t);
     } else if (data == "end") {
-        if (A.act == "windup" && A.holding) Debug.Command("tfcoop_avtags", "off");   // wound up, never swung
+        if (A.act == "windup" && A.holding) { Debug.Command("tfcoop_avtags", "off"); A.stance = false; }   // wound up, never swung
         A.holding = false;
     }
     A.act = data;
@@ -2536,7 +2637,8 @@ function TfcAvAnimTick(plr)
     local i = (t - 12) / 3;
     local av = TfcPartnerAvatar();
     if (i >= ::TFC_AVANIM.len() || !av) {
-        if (i == ::TFC_AVANIM.len()) { Debug.Command("tfcoop_avtags", "off"); TfcAvAnimSay("done"); }
+        // an empty list (test=swings: the real game drives the avatar) must not cut off the ready stance (v19)
+        if (i == ::TFC_AVANIM.len()) { if (i > 0) Debug.Command("tfcoop_avtags", "off"); TfcAvAnimSay("done"); }
         return;
     }
     local kind = ::TFC_AVANIM[i][0], arg = ::TFC_AVANIM[i][1], res = "";
@@ -2747,7 +2849,7 @@ class ZZCoopNet extends SqRootScript
     {
         local n = message().name;
         if (n == "TfcBodyLetGo") { try { TfcBodyLetGo(self); } catch (e) { TfcNetLog("body let go: " + e); } return; }
-        if (n == "TfcUnclaim") { try { TfcClaimUnlock(message().data.tointeger()); } catch (e) {} return; }   // v18
+        if (n == "TfcUnclaim") { try { TfcClaimUnlock(message().data); } catch (e) { TfcNetLog("claim: unlock error " + e); } return; }   // v18
         if (n == "TfcNetStart") {
             try { TfcTestPrintRelay(); } catch (e) {}   // v18 tests
             if (TfcQ("tp_coop_kit") == 1) {   // the client's shop run: nothing else to do in this mission
@@ -2799,14 +2901,16 @@ class ZZCoopNet extends SqRootScript
             if (!("spread" in ::TfcNet)) try { TfcSpread(self); } catch (e) { TfcNetLog("spread error " + e); }
             try { TfcKoSource(); } catch (e) { TfcNetLog("knockout stand-in error " + e); }
             if (::TfcNet.tick % 3 == 1) try { TfcMeleeReport(self); } catch (e) {}   // v16
-            ::TfcHud.live = Networking.NumPlayers() >= 2 && TfcQ("tp_coop_sync") == 1;
+            ::TfcHud.live = Networking.NumPlayers() >= 2 && TfcQ("tp_coop_sync") == 1 && !TfcPartnerAway();   // v19: not after they left
             if (::TfcHud.live && (::TfcHud.name == "" || ::TfcNet.tick % 10 == 0)) { local pi = TfcPartnerInfo(); if (pi != null) ::TfcHud.name = pi.name; }
             try { TfcLootReport(self); } catch (e) { TfcNetLog("loot report error " + e); }
             try { TfcLootMirror(self); } catch (e) { TfcNetLog("loot goals error " + e); }
             if (::TfcNet.tick % 5 == 2) try { TfcGearReport(self); } catch (e) { TfcNetLog("gear report error " + e); }
             try { TfcAvSend(self, true); } catch (e) {}   // v17 late joiners / v18 heartbeat (life, carried body): every second
+            try { TfcPruneShots(); } catch (e) { TfcNetLog("shot prune error " + e); }   // v19
+            // the pickup log below reads every watched item each second: a debugging aid, test runs only (v19)
             local who = (Networking.MyPlayerNum() == 1) ? "host" : "client";
-            foreach (o, last in ::TfcNet.watch) {
+            if ("TFC_TEST" in getroottable()) foreach (o, last in ::TfcNet.watch) {
                 local st = TfcItemState(o);
                 if (st != last) {
                     if (last != "") {
@@ -2817,7 +2921,7 @@ class ZZCoopNet extends SqRootScript
                     ::TfcNet.watch[o] <- st;
                 }
             }
-            foreach (o, st in clone ::TfcNet.watch) if (st == "gone") delete ::TfcNet.watch[o];   // ids get reused
+            if ("TFC_TEST" in getroottable()) foreach (o, st in clone ::TfcNet.watch) if (st == "gone") delete ::TfcNet.watch[o];   // ids get reused
             if (::TfcNet.tick == 10) TfcMarkWorld();   // catch objects created after load (route bonuses?)
             local D = ::TfcDeath, pav = TfcPartnerAvatar();
             if (pav && !D.partnerDead) { D.trail.append(Object.Position(pav)); if (D.trail.len() > 12) D.trail.remove(0); }
@@ -2917,7 +3021,7 @@ class ZZCoopNet extends SqRootScript
             try { Networking.Broadcast(self, "TfcLook", false, format("%.1f", Camera.GetFacing().y)); } catch (e) {}
             SetOneShotTimer("TfcLook", 0.1);
         } else if (n == "TfcRespawn") {
-            if (::TfcDeath.dead && !::TfcDeath.ending) TfcRespawn(self);
+            if (::TfcDeath.dead && !::TfcDeath.ending && !::TfcDeath.ended) TfcRespawn(self);   // v19: not after the mission ended
         } else if (n == "TfcEndBoth") {   // the mission is lost for both: tell the other machine, then end ours
             Networking.Broadcast(self, "TfcEndNow", false, "");
             TfcEndMissionNow("ending the mission for both");
@@ -3084,7 +3188,7 @@ class ZZShotWatch extends SqRootScript
     function OnTimer()
     {
         if (message().name != "TfcShotPoll") return;
-        if ((self in ::TfcNet.remote) || IsDataSet("tfcShotDone")) return;
+        if (TfcIsRemote(self) || IsDataSet("tfcShotDone")) return;
         local n = message().data;
         if (n == null) n = 0;
         if (n > 400) return;   // about 20 s without flying: not a shot

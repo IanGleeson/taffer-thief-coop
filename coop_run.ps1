@@ -121,6 +121,24 @@ try {
   } else {
     & powershell -NoProfile -File $M console $A; & powershell -NoProfile -File $M cmd $A "net_host"; & powershell -NoProfile -File $M console $A
   }
+  # v19 stranger: a raw TCP connection that skips the handshake: a fake "start save" must be refused, then a huge
+  # frame header must close it. busy (after the join): a third connection must get M_BUSY (22) with a reason.
+  function RawFrame([System.Net.Sockets.NetworkStream]$ns, [uint32]$total, [byte]$type, [byte[]]$body) {
+    $h = [BitConverter]::GetBytes($total) + @($type); $ns.Write($h, 0, 5); if ($body) { $ns.Write($body, 0, $body.Length) }; $ns.Flush()
+  }
+  if ($menu -and ($args -contains 'stranger')) {
+    "--- stranger: connects without a hello and asks the host to store a save"
+    $mk = tgLogSize "tfcoop_$A.log"
+    $tc = New-Object System.Net.Sockets.TcpClient; $tc.Connect('127.0.0.1', 5069); $ns = $tc.GetStream()
+    RawFrame $ns 9 2 ([byte[]](15, 0, 0, 0, 1, 2, 3, 4)); Start-Sleep -Milliseconds 400
+    WaitLog $A $mk 'message 2 refused' 3 'fake start-save refused'
+    "--- stranger: a 1 MB frame header before the hello"
+    RawFrame $ns (1024 * 1024) 1 $null; Start-Sleep -Milliseconds 400
+    WaitLog $A $mk 'message of 1048576 bytes refused' 3 'oversized frame refused'
+    $tc.Close(); Start-Sleep -Milliseconds 500
+    $slot20 = Test-Path "$SG\saves\game0020.sav"; "  slot 20 written by the stranger: $slot20"
+    Shot $A 'host_after_stranger'
+  }
   # fakemods: the client's proxy adds a mod to its handshake (mismatch test; environment of the 2nd copy only)
   if ($args -contains 'fakemods') { $env:TFCOOP_FAKEMODS = '1' }
   $env:TFCOOP_NAME = 'Player Two'   # both copies share one Steam account: give the 2nd its own name
@@ -147,6 +165,14 @@ try {
     WaitLog $A $markA 'session: ready - .* joined' 5 'host saw the join'
     Start-Sleep -Milliseconds 500           # the pages redraw their text
     Shot $B 'client_joined'; Shot $A 'host_joined'
+    if ($args -contains 'busy') {
+      "--- third player: connects while Player Two is in"
+      $tc = New-Object System.Net.Sockets.TcpClient; $tc.Connect('127.0.0.1', 5069); $ns = $tc.GetStream(); $ns.ReadTimeout = 3000
+      $buf = New-Object byte[] 512; $got = 0
+      try { while ($got -lt 5 -or $got -lt 4 + [BitConverter]::ToUInt32($buf, 0)) { $k = $ns.Read($buf, $got, $buf.Length - $got); if ($k -le 0) { break }; $got += $k } } catch { "  read: $($_.Exception.Message)" }
+      if ($got -ge 5) { "  reply type $($buf[4]): '" + [Text.Encoding]::ASCII.GetString($buf, 5, [math]::Min($got, 4 + [BitConverter]::ToUInt32($buf, 0)) - 5) + "'" } else { "  no reply ($got bytes)" }
+      $tc.Close()
+    }
     if ($args -contains 'leaveask') {
       "--- host: Esc on the Co-op page (should ask), then Stay"
       KeyP $A esc; Start-Sleep -Milliseconds 800; Shot $A 'host_leave_asked'
@@ -556,6 +582,22 @@ try {
     Shot $stay 'stayer1'; Shot $leaver 'leaver_menu'
     TgP $stay hold 1E 1500 | Out-Null
     Shot $stay 'stayer2'
+    if ($args -contains 'quittest') {   # v19: the leaver quits the game from the main menu, still in the session
+      "--- the leaver quits from the main menu (Quit, then confirm)"
+      $mk = tgLogSize "tfcoop_$stay.log"
+      KeyP $leaver up 3; KeyP $leaver down 7; Start-Sleep -Milliseconds 300; Shot $leaver 'leaver_quitrow'
+      KeyP $leaver enter; Start-Sleep -Milliseconds 900; Shot $leaver 'leaver_quitdialog'
+      foreach ($try in @('enter', 'left', 'right')) {
+        if (-not (Get-Process -Id $leaver -ErrorAction SilentlyContinue)) { break }
+        if ($try -ne 'enter') { KeyP $leaver $try 1; Start-Sleep -Milliseconds 300; KeyP $leaver enter }
+        else { KeyP $leaver enter }
+        $t0 = Get-Date; while (((Get-Date) - $t0).TotalSeconds -lt 4 -and (Get-Process -Id $leaver -ErrorAction SilentlyContinue)) { Start-Sleep -Milliseconds 200 }
+        "  after '$try': leaver running = $([bool](Get-Process -Id $leaver -ErrorAction SilentlyContinue))"
+      }
+      WaitLog $stay $mk 'session: left - .*has left the game' 5 'stayer read "left"'
+      $lv = "$SG\tfcoop_$leaver.log"; if (Test-Path $lv) { Select-String -Path $lv -Pattern 'quitting|left for quit' | ForEach-Object { "  leaver: " + $_.Line } }
+      Shot $stay 'stayer_afterquit'
+    }
     Start-Sleep -Seconds 15
     Shot $stay 'stayer3'
   } }
