@@ -110,7 +110,7 @@ static struct {
     int nCreditOut, nCreditIn;
     char shop[12];                        // v12: separate / shared - one shop stock for both (host's applies)
     int shopSeq; char shopLog[100][120]; int nShop;   // v12: the partner's shop moves ("+1|name|price")
-    char shopOut[200]; int reqShop;
+    char shopOut[4096]; int reqShop;   // batch D: a queue of lines (one buy or sell-back each)
     char *gearOut; int reqGear;           // v12 client: our gear for the host's saves
     char *partnerGear;                    // v12 host: the client's latest gear
     int myWhere;                          // v13: 3 = in our own briefing/shop (reported as state 3)
@@ -230,7 +230,22 @@ static void WakeOpen(void)   // session thread, at start
     g_wake = w;
 }
 static void WakeDrain(void) { char b[64]; while (recv(g_wake, b, sizeof b, 0) > 0) { } }
-static void SesRequestEnd(int how) { SesLock(); S.reqEnd = how; SesUnlock(); SesWake(); }
+// host: tell the client how our mission ended; batch D: also kept for our own menu (hostend: a failed mission's
+// Restart is relayed as a new start)
+static void SesRequestEnd(int how) { SesLock(); S.reqEnd = how; S.lastEnd = how; S.dirty = 1; SesUnlock(); SesWake(); }
+
+// Batch D: the black market's seed for a co-op New Game (tfcoop_bmseed.txt in Saved Games, read by
+// tp_blackmarket.nut when a new campaign has no seed yet). Both players start that campaign on their own copies
+// before the network game runs, so the host picks the seed and sends it with M_FRESH. 0 removes the file.
+static void BmSeedWrite(unsigned seed)
+{
+    if (!g_savedGames[0]) return;
+    char path[MAX_PATH], t[24];
+    _snprintf_s(path, sizeof path, _TRUNCATE, "%s\\tfcoop_bmseed.txt", g_savedGames);
+    if (!seed) { DeleteFileA(path); return; }
+    _snprintf_s(t, sizeof t, _TRUNCATE, "%u\n", seed);
+    WriteWholeFile(path, t, (DWORD)strlen(t));
+}
 
 // --- paths and files ---------------------------------------------------------------------------------
 static void SesPaths(void)
@@ -1133,6 +1148,7 @@ static void HandleMsg(int type, const char *p, unsigned len)
     }
     if (type == M_FRESH && len >= 12) {   // v12 client: the host starts a new mission - our own briefing and shop first
         int v[3]; memcpy(v, p, 12);
+        if (len >= 16) { unsigned seed; memcpy(&seed, p + 12, 4); BmSeedWrite(seed); Log("session: black market seed %u from the host", seed); }   // batch D
         g_partnerOutPre = 0; g_outPreSince = 0; SesLock(); if (S.myWhere < 0) S.myWhere = 0; SesUnlock();   // v20
         SesLock();
         strcpy_s(S.cmd, sizeof S.cmd, "start"); S.mission = v[0]; S.diff = v[1]; S.loot = v[2]; S.cmdSeq++;
@@ -1266,12 +1282,25 @@ static void DoStart(const char *spec)
         SesLock(); if (ok) SesSet("waiting", "Waiting for %s...", S.peerName); SesUnlock();
         if (ok) g_waitReadyAt = GetTickCount64();
         if (!ok) PartnerGone("%s has lost connection.");
+    } else if (strcmp(spec, "restart") == 0) {   // batch D: Restart on a failed mission's debrief; relayed when it begins
+        g_expectSaveLoad = 0;
+        const char *note = "The host is restarting the mission. Stay on this page; it loads by itself.";
+        SendMsg(M_NOTE, note, (unsigned)strlen(note));
+        SesLock(); SesSet("ready", "Restarting the mission. %s joins when it begins.", S.peerName); SesUnlock();
+        Log("session: the host restarts the mission");
     } else if (strncmp(spec, "fresh", 5) == 0) {   // the host starts a new mission itself; its start is relayed
         g_expectSaveLoad = 0;
         SendInfo();
-        int v[3];
-        if (sscanf_s(spec, "fresh:%d:%d:%d", &v[0], &v[1], &v[2]) == 3) SendMsg(M_FRESH, v, sizeof v);   // v12: the client shops first
-        else {
+        int v[4];
+        if (sscanf_s(spec, "fresh:%d:%d:%d", &v[0], &v[1], &v[2]) == 3) {   // v12: the client shops first
+            // batch D: one black market seed for both new campaigns (only used where the campaign has none yet)
+            unsigned seed = (unsigned)((GetTickCount64() * 2654435761ull) ^ ((ULONGLONG)GetCurrentProcessId() << 7)) & 0x7FFFFFF0u;
+            if (!seed) seed = 12345;
+            v[3] = (int)seed;
+            BmSeedWrite(seed);
+            SendMsg(M_FRESH, v, sizeof v);
+            Log("session: new mission %d sent, black market seed %u", v[0], seed);
+        } else {
             const char *note = "The host is starting a new mission. Stay on this page; it loads by itself.";
             SendMsg(M_NOTE, note, (unsigned)strlen(note));
         }
@@ -1328,10 +1357,11 @@ static DWORD WINAPI SessionThread(LPVOID unused)
     Log("session: ready (saved games %s, game %s); my hello: %s", g_savedGames, g_gameDir, g_myHello);
     DeleteFileA("local\\tfcoop\\invite.lua");   // v18: an old run's invite
     {   // v19: link/partner files a crashed or closed game left (two copies on one PC: only ones idle for 2 minutes)
-        static const char *const pats[] = { "tfcoop_link_p*.txt", "tfcoop_partner_p*.txt", "tfcoop_link_p*.txt.*.tmp", "tfcoop_partner_p*.txt.*.tmp" };
+        static const char *const pats[] = { "tfcoop_link_p*.txt", "tfcoop_partner_p*.txt", "tfcoop_link_p*.txt.*.tmp", "tfcoop_partner_p*.txt.*.tmp",
+                                            "tfcoop_bmseed.txt" };   // batch D
         FILETIME nowFt; GetSystemTimeAsFileTime(&nowFt);
         ULONGLONG nowT = ((ULONGLONG)nowFt.dwHighDateTime << 32) | nowFt.dwLowDateTime;
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < (int)(sizeof pats / sizeof pats[0]); i++) {
             char pat[MAX_PATH]; WIN32_FIND_DATAA fd;
             _snprintf_s(pat, sizeof pat, _TRUNCATE, "%s\\%s", g_savedGames, pats[i]);
             HANDLE fh = FindFirstFileA(pat, &fd);
@@ -1366,14 +1396,19 @@ static DWORD WINAPI SessionThread(LPVOID unused)
         {
             int lootReq, loot; SesLock(); lootReq = S.reqLoot; loot = S.lootToSend; S.reqLoot = 0; SesUnlock();
             if (lootReq && g_conn != INVALID_SOCKET) { SendMsg(M_LOOT, &loot, sizeof loot); Log("session: our loot this mission: %d (sent)", loot); }
-            int liveReq, live[3], shopReq, gearReq; char shopMsg[200] = ""; char *gear = NULL;
+            int liveReq, live[3], shopReq, gearReq; char shopMsg[4096] = ""; char *gear = NULL;
             SesLock();
             liveReq = S.reqLive; memcpy(live, S.liveOut, sizeof live); S.reqLive = 0;
-            shopReq = S.reqShop; strcpy_s(shopMsg, sizeof shopMsg, S.shopOut); S.reqShop = 0;
+            shopReq = S.reqShop; strcpy_s(shopMsg, sizeof shopMsg, S.shopOut); S.shopOut[0] = 0; S.reqShop = 0;
             gearReq = S.reqGear; gear = S.gearOut; S.gearOut = NULL; S.reqGear = 0;
             SesUnlock();
             if (liveReq && g_conn != INVALID_SOCKET) SendMsg(M_LOOTLIVE, live, sizeof live);
-            if (shopReq && g_conn != INVALID_SOCKET) { SendMsg(M_SHOP, shopMsg, (unsigned)strlen(shopMsg)); Log("session: our shop: %s (sent)", shopMsg); }
+            if (shopReq && g_conn != INVALID_SOCKET) {   // batch D: every queued line (a cleared cart sends several at once)
+                char *ctx = NULL;
+                for (char *ln = strtok_s(shopMsg, "\n", &ctx); ln; ln = strtok_s(NULL, "\n", &ctx)) {
+                    SendMsg(M_SHOP, ln, (unsigned)strlen(ln)); Log("session: our shop: %s (sent)", ln);
+                }
+            }
             if (gearReq && gear && g_conn != INVALID_SOCKET) SendMsg(M_GEAR, gear, (unsigned)strlen(gear));
             free(gear);
             int statsReq; char stats[800];
@@ -1409,6 +1444,7 @@ static DWORD WINAPI SessionThread(LPVOID unused)
                 char pp[MAX_PATH]; _snprintf_s(pp, sizeof pp, _TRUNCATE, "%s\\tfcoop_partner_p%d.txt", g_savedGames, oldRole == R_HOST ? 1 : 2);
                 DeleteFileA(pp);
             }
+            if (oldRole != R_NONE) BmSeedWrite(0);   // batch D: single player rolls its own again
             CloseAll();
             TunStop();
             // v18: take the router forward away again (v19: also after a half-done open - TCP forwarded, UDP refused)
@@ -1818,7 +1854,17 @@ static void SesStatsMine(const char *text)   // v15 (game thread): our stats cha
     SesUnlock();
     if (changed) SesWake();
 }
-static void SesShopSend(const char *text) { SesLock(); strncpy_s(S.shopOut, sizeof S.shopOut, text, _TRUNCATE); S.reqShop = 1; SesUnlock(); SesWake(); }
+// batch D: queued - several in one frame (a cleared cart) used to overwrite each other before the session thread
+// sent them (run d10: of three sell-backs, the Tip's was lost)
+static void SesShopSend(const char *text)
+{
+    SesLock();
+    size_t have = strlen(S.shopOut), n = strlen(text);
+    if (have + n + 2 <= sizeof S.shopOut) { memcpy(S.shopOut + have, text, n); S.shopOut[have + n] = '\n'; S.shopOut[have + n + 1] = 0; }
+    else Log("shop: queue full, dropped: %s", text);
+    S.reqShop = 1;
+    SesUnlock(); SesWake();
+}
 static void SesGearSend(const char *text)
 {
     size_t n = strlen(text) + 1;

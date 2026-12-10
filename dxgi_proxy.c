@@ -991,46 +991,93 @@ static void **ServiceIface(unsigned rvaIid)
     if ((*(QIFn **)mgr)[0](mgr, g_img + rvaIid, &i) != 0) return NULL;
     return i;
 }
-static int ShopSub(int obj, int n)   // game thread (the menu's command)
+// Batch D: the partner bought the last of an item. It leaves our storefront but is kept here ("parked", with
+// the row's name|price key), so a sell-back by the partner can return it: before, a sold-out item was destroyed
+// and never came back (stacks), and a single item (no StackCount) never returned at all. Contain system vt+0x28
+// Add(container, obj, type, flags) (decompiled 0x4599B0: removes from the old container first; flag 1 = merge
+// into a stack) and vt+0x30 Remove(container, obj). Parked items still out when Play is pressed are destroyed
+// (tfcoop_shopdone): out of every container, they would lie in the mission.
+#define SHOP_PARK_MAX 48
+static struct { int obj, front, stack; char key[96]; } g_park[SHOP_PARK_MAX];
+static int g_nPark;
+static void ShopRebuild(unsigned char *img, int front)
+{
+    ((void (*)(void))(img + RVA_FN_LOADOUT_CLEAR))();
+    typedef void (*ListFn)(void *, int, int);
+    ((ListFn)(img + RVA_FN_LOADOUT_LIST))(NULL, 0, *(volatile int *)(img + RVA_LOADOUT_START));
+    ((ListFn)(img + RVA_FN_LOADOUT_LIST))(NULL, 1, *(volatile int *)(img + RVA_LOADOUT_CART));
+    ((ListFn)(img + RVA_FN_LOADOUT_LIST))(NULL, 2, front);
+    *(volatile int *)(img + RVA_LOADOUT_DIRTY) = 1;
+}
+static int ShopSub(int obj, int n, const char *key)   // game thread (the menu's command); obj 0: the row is gone here
 {
     unsigned char *img = g_img;
     int front = *(volatile int *)(img + RVA_LOADOUT_FRONT);
-    if (!front || obj == 0 || n == 0) return 0;   // n < 0: the partner sold that many back
-    int onFront = 0, left = -1;
+    if (!front || n == 0 || (obj == 0 && n > 0)) return 0;   // n < 0: the partner sold that many back
+    int onFront = 0, left = -1, back = 0, parked = 0;
     void **cs = NULL, **os = NULL;
     __try {
         cs = ServiceIface(RVA_IID_CONTAINSYS);
         if (!cs) return 0;
-        int *it = (*(int *(***)(void *, int))cs)[0xC0 / 8](cs, front);
-        while (it && it[0] == 0) {
-            if (it[3] == obj) onFront = 1;
-            (*(void (***)(void *, int *))cs)[0xE0 / 8](cs, it);
+        if (obj) {
+            int *it = (*(int *(***)(void *, int))cs)[0xC0 / 8](cs, front);
+            while (it && it[0] == 0) {
+                if (it[3] == obj) onFront = 1;
+                (*(void (***)(void *, int *))cs)[0xE0 / 8](cs, it);
+            }
+            if (it) (*(void (***)(void *, int *))cs)[0xE8 / 8](cs, it);
         }
-        if (it) (*(void (***)(void *, int *))cs)[0xE8 / 8](cs, it);
-        if (onFront) {
-            void **cnt = *(void ** volatile *)(img + RVA_LOADOUT_COUNT);
-            int have = 0;
-            int found = cnt ? (*(int (***)(void *, int, int *, int))cnt)[0xB8 / 8](cnt, obj, &have, 0) : 0;
-            if (n < 0) {   // back on the shelf: only a stack can grow again (a sold-out item is gone here)
-                if (found && have > 0) { (*(int (***)(void *, int, int))cnt)[0x90 / 8](cnt, obj, have - n); left = have - n; }
-            } else if (found && have > n) { (*(int (***)(void *, int, int))cnt)[0x90 / 8](cnt, obj, have - n); left = have - n; }
-            else {
+        void **cnt = *(void ** volatile *)(img + RVA_LOADOUT_COUNT);
+        int have = 0;
+        int found = (onFront && cnt) ? (*(int (***)(void *, int, int *, int))cnt)[0xB8 / 8](cnt, obj, &have, 0) : 0;
+        if (n < 0 && onFront && found && have > 0) {   // a stack still on the shelf grows again
+            (*(int (***)(void *, int, int))cnt)[0x90 / 8](cnt, obj, have - n); left = have - n; back = -n;
+        } else if (n < 0) {   // the row is gone here, or a single item: bring parked ones back
+            int want = -n;
+            for (int i = g_nPark - 1; i >= 0 && want > 0; i--) {
+                if (g_park[i].front != front || strcmp(g_park[i].key, key) != 0) continue;
+                int o = g_park[i].obj, st = g_park[i].stack;
+                g_park[i] = g_park[--g_nPark];
+                (*(int (***)(void *, int, int, int, int))cs)[0x28 / 8](cs, front, o, 0, 0);
+                if (st && cnt) { (*(int (***)(void *, int, int))cnt)[0x90 / 8](cnt, o, want); back += want; left = want; want = 0; }
+                else { back++; want--; left = 0; }
+            }
+        } else if (onFront && found && have > n) {
+            (*(int (***)(void *, int, int))cnt)[0x90 / 8](cnt, obj, have - n); left = have - n;
+        } else if (onFront) {   // the last of it: off the shelf, kept for a sell-back
+            if (g_nPark < SHOP_PARK_MAX) {
+                (*(int (***)(void *, int, int))cs)[0x30 / 8](cs, front, obj);
+                g_park[g_nPark].obj = obj; g_park[g_nPark].front = front; g_park[g_nPark].stack = found;
+                strcpy_s(g_park[g_nPark].key, sizeof g_park[0].key, key);
+                g_nPark++; parked = 1;
+            } else {
                 os = ServiceIface(RVA_IID_OBJSYS);
                 if (os) (*(int (***)(void *, int))os)[0x30 / 8](os, obj);
-                left = 0;
             }
-            ((void (*)(void))(img + RVA_FN_LOADOUT_CLEAR))();
-            typedef void (*ListFn)(void *, int, int);
-            ((ListFn)(img + RVA_FN_LOADOUT_LIST))(NULL, 0, *(volatile int *)(img + RVA_LOADOUT_START));
-            ((ListFn)(img + RVA_FN_LOADOUT_LIST))(NULL, 1, *(volatile int *)(img + RVA_LOADOUT_CART));
-            ((ListFn)(img + RVA_FN_LOADOUT_LIST))(NULL, 2, front);
-            *(volatile int *)(img + RVA_LOADOUT_DIRTY) = 1;
+            left = 0;
         }
-    } __except (EXCEPTION_EXECUTE_HANDLER) { Log("shop: taking item %d off the shop faulted", obj); left = -2; }
+        if (onFront || back) ShopRebuild(img, front);
+    } __except (EXCEPTION_EXECUTE_HANDLER) { Log("shop: changing item %d (%s) faulted", obj, key); left = -2; }
     QuestRelease(cs); QuestRelease(os);
-    Log("shop: the partner %s %d of storefront item %d: %s (count here now %d)", n > 0 ? "bought" : "sold back", n > 0 ? n : -n, obj,
-        !onFront ? "not on our storefront" : left >= 0 ? "done" : "failed", left);
-    return onFront;
+    if (n > 0)
+        Log("shop: the partner bought %d of storefront item %d (%s): %s (count here now %d)", n, obj, key,
+            !onFront ? "not on our storefront" : left < 0 ? "failed" : parked ? "sold out - kept for a sell-back" : "done", left);
+    else
+        Log("shop: the partner sold %d of %s back: %d back on our shelf%s", -n, key, back, back ? "" : " (nothing kept for it)");
+    return onFront || back;
+}
+// tfcoop_shopdone (menu: Play): parked shop items nobody sold back are destroyed before the mission runs
+static void ShopParkDone(void)
+{
+    if (!g_nPark) return;
+    void **os = NULL; int k = 0;
+    __try {
+        os = ServiceIface(RVA_IID_OBJSYS);
+        if (os) for (int i = 0; i < g_nPark; i++) { (*(int (***)(void *, int))os)[0x30 / 8](os, g_park[i].obj); k++; }
+    } __except (EXCEPTION_EXECUTE_HANDLER) { Log("shop: removing the kept items faulted"); }
+    QuestRelease(os);
+    Log("shop: %d sold-out item(s) kept for a sell-back removed (Play)", k);
+    g_nPark = 0;
 }
 // tfcoop_slog <text> (mission script): a line in this copy's proxy log (a second copy's darkscript.log is lost)
 static void __cdecl CmdScriptLog(const char *arg) { Log("script: %s", arg ? arg : ""); }
@@ -1217,8 +1264,16 @@ static void KexSaved(void) { char a[8]; KexArgs(a, sizeof a); if (SesRole() == 1
 // tfcoop_shopbuy <+1|-1> <name>|<price> (menu): we bought / sold back a shop item; the partner's shop follows
 static void SesShopSend(const char *text);
 static void KexShopBuy(void) { char a[200]; KexArgs(a, sizeof a); if (a[0]) SesShopSend(a); }
-// tfcoop_shopsub <objid> <n> (menu): the partner bought n of what is our storefront item objid
-static void KexShopSub(void) { char a[40]; int obj = 0, n = 0; KexArgs(a, sizeof a); if (sscanf_s(a, "%d %d", &obj, &n) == 2) ShopSub(obj, n); }
+// tfcoop_shopsub <objid> <n> <name>|<price> (menu): the partner bought n of what is our storefront item objid (n < 0: sold
+// back; objid 0 when the row is gone here)
+static void KexShopSub(void)
+{
+    char a[200], key[96] = ""; int obj = 0, n = 0;
+    KexArgs(a, sizeof a);
+    if (sscanf_s(a, "%d %d %95[^\n]", &obj, &n, key, (unsigned)sizeof key) >= 2) ShopSub(obj, n, key);
+}
+// tfcoop_shopdone (menu, Play on the shop screen): batch D
+static void KexShopDone(void) { ShopParkDone(); }
 // tfcoop_stats (menu, the post-mission pages): this player's mission stats, as the game wrote them at the
 // mission end (the engine keeps its counters inside and writes the DrS* quest values then; they read 0 during
 // the mission, run s1). On the host the stand-in purses for the partner's loot (tp_coop_m*, TfcLootMirror) are
@@ -1267,7 +1322,7 @@ static void KexKitArm(void)
     QuestRelease(q);
     Log("kit: shop run armed (the client pressed Play)");
 }
-#define KEX_CMDS 21
+#define KEX_CMDS 22
 static KexCmd g_kexCmds[KEX_CMDS] = {
     { "tfcoop_ui", NULL, KexUi, NULL }, { "tfcoop_host", NULL, KexHost, NULL }, { "tfcoop_join", NULL, KexJoin, NULL },
     { "tfcoop_start", NULL, KexStart, NULL }, { "tfcoop_leave", NULL, KexLeave, NULL }, { "tfcoop_note", NULL, KexNote, NULL },
@@ -1275,7 +1330,7 @@ static KexCmd g_kexCmds[KEX_CMDS] = {
     { "tfcoop_set", NULL, KexSet, NULL }, { "tfcoop_copy", NULL, KexCopy, NULL }, { "tfcoop_scan", NULL, KexScan, NULL },
     { "tfcoop_loadslot", NULL, KexLoadSlot, NULL },
     { "tfcoop_kitarm", NULL, KexKitArm, NULL },
-    { "tfcoop_saved", NULL, KexSaved, NULL }, { "tfcoop_shopbuy", NULL, KexShopBuy, NULL }, { "tfcoop_shopsub", NULL, KexShopSub, NULL },
+    { "tfcoop_saved", NULL, KexSaved, NULL }, { "tfcoop_shopbuy", NULL, KexShopBuy, NULL }, { "tfcoop_shopsub", NULL, KexShopSub, NULL }, { "tfcoop_shopdone", NULL, KexShopDone, NULL },
     { "tfcoop_where", NULL, KexWhere, NULL }, { "tfcoop_stats", NULL, KexStats, NULL },
     { "tfcoop_invite", NULL, KexInvite, NULL },
     { "tfcoop_quit", NULL, KexQuit, NULL },   // v19

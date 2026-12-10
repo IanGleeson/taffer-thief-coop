@@ -55,6 +55,18 @@ function DebriefStats([int]$id) {
   throw "debrief $id`: View Stats never highlighted - nothing confirmed"
 }
 
+# batch D: Load Game on a failed mission's debrief (its first button), with the same care: Enter only when it is
+# highlighted. Throws otherwise.
+function DebriefLeft([int]$id) {
+  for ($k = 0; $k -lt 8; $k++) {
+    $old = $env:TG_PID; $env:TG_PID = "$id"
+    try { $n = tgBox 215 590 495 630 'green' } finally { $env:TG_PID = $old }
+    if ($n -gt 340) { KeyP $id enter; "  (debrief $id`: first button highlighted ($n), Enter)"; return }
+    KeyP $id left 1; Start-Sleep -Milliseconds 300
+  }
+  throw "debrief $id`: Load Game never highlighted - nothing confirmed"
+}
+
 # main menu -> Co-op page (Continue, New Game, Load Game, Co-op); waits for the page's own log line
 function OpenCoop([int]$id) {
   $mark = tgLogSize "tfcoop_$id.log"
@@ -488,6 +500,17 @@ try {
       TgP $B toobj; KeyP $B enter; Start-Sleep -Milliseconds 1500
       TgP $A toobj; KeyP $A enter; Start-Sleep -Milliseconds 1500
       Shot $B 'econ_client_shop'; Shot $A 'econ_host_shop'
+      if ($args -contains 'shopsold') {   # batch D: sold out on the host's shelf, then sold back
+      "--- client buys the single Tip (2nd row): the host's row goes"
+      KeyP $B down 1; KeyP $B enter 1; Start-Sleep -Milliseconds 1800
+      Shot $B 'sold_client_tip'; Shot $A 'sold_host_tip'
+      "--- client buys both Black Market smoke bombs (now the 2nd row): the host's row goes"
+      KeyP $B up 6; KeyP $B down 1; KeyP $B enter 2; Start-Sleep -Milliseconds 1800
+      Shot $B 'sold_client_smoke'; Shot $A 'sold_host_smoke'
+      "--- client clears its cart (Backspace): both rows come back on the host's shelf"
+      KeyP $B '0E' 1; Start-Sleep -Milliseconds 2000
+      Shot $B 'sold_client_cleared'; Shot $A 'sold_host_cleared'
+      } else {
       "--- client buys two of the 7th item; the host's shop should follow"
       KeyP $B down 6; KeyP $B enter 2; Start-Sleep -Milliseconds 1800
       Shot $B 'econ_client_bought'; Shot $A 'econ_host_after_client'
@@ -497,6 +520,7 @@ try {
       "--- client clears its cart (Backspace); the host's shop should get them back"
       KeyP $B '0E' 1; Start-Sleep -Milliseconds 1800
       Shot $B 'econ_client_cleared'; Shot $A 'econ_host_after_clear'
+      }
       KeyP $B esc; Start-Sleep -Milliseconds 800; KeyP $A esc; Start-Sleep -Milliseconds 800
       "--- client: Play before the host (waiting dialog)"
       KeyP $B right 3; KeyP $B enter; Start-Sleep -Milliseconds 1200; Shot $B 'econ_client_waiting'
@@ -554,6 +578,59 @@ try {
       & powershell -NoProfile -File $M console $A | Out-Null; & powershell -NoProfile -File $M cmd $A "tfcoop_saved 15" | Out-Null; & powershell -NoProfile -File $M console $A | Out-Null
       Start-Sleep -Seconds 1
     }
+  } elseif (($args -contains 'failrestart') -or ($args -contains 'failload')) {
+    # batch D, with test=fail: the host fails the mission ~6 s in; both copies get the failed mission's debrief
+    WaitLog $B 0 "the host's mission ended \(failed\)" 40 'host failed the mission'
+    Start-Sleep -Seconds 4
+    Shot $A 'fail_host_debrief'; Shot $B 'fail_client_debrief'
+    if ($args -contains 'failrestart') {
+      "--- client: Restart on its debrief (to the Co-op page), then 12 s (longer than the 10 s menus count-out)"
+      DebriefContinue $B; Start-Sleep -Seconds 12; Shot $B 'fail_client_page'
+      $markB = tgLogSize "tfcoop_$B.log"
+      "--- host: Restart on its debrief"
+      DebriefContinue $A; Start-Sleep -Seconds 4; Shot $A 'fail_host_restart'
+      "--- host: the restart plays the briefing like a new mission: skip it, Play"; TgP $A toplay
+    } else {
+      "--- host: Load Game on its debrief > Quick Save; the client stays on its debrief"
+      $markB = tgLogSize "tfcoop_$B.log"
+      DebriefLeft $A; Start-Sleep -Milliseconds 1200; Shot $A 'failload_list'
+      TgP $A listload
+      WaitLog $B $markB 'received the host''s save' 20 'client got the save'
+      Start-Sleep -Seconds 6; Shot $A 'failload_host_wait'; Shot $B 'failload_client_debrief'
+      "--- client: Restart on its debrief (its Co-op page loads the host's save)"
+      DebriefContinue $B
+      $r = TgP $A waitplay 40; "  host: $r"
+    }
+    WaitLog $B $markB 'hook: synch done' 60 'client synched'
+    Start-Sleep -Seconds 3
+    Shot $A 'fail_host_again'; Shot $B 'fail_client_again'
+    "--- host walks"; TgP $A hold 11 2000 | Out-Null
+    Start-Sleep -Seconds 1; Shot $B 'fail_client_sees'
+  } elseif ($args -contains 'carryd') {   # batch D, test=carryd: a killed guard; the first put-down has no room
+    $markB = tgLogSize "tfcoop_$B.log"; $markA = tgLogSize "tfcoop_$A.log"
+    WaitLog $A $markA 'carry test: guard' 40 'guard killed'
+    Start-Sleep -Milliseconds 1500; Shot $B 'carryd_0'; Shot $A 'carryd_0host'
+    $k = 0
+    foreach ($step in 'picks up', 'drops', 'drops', 'picks up', 'drops') {
+      WaitLog $B $markB "carry test: client $step" 30 "client $step"; $markB = tgLogSize "tfcoop_$B.log"
+      Start-Sleep -Milliseconds 400; $k++; $n = "$k" + ($step -replace ' ', ''); Shot $A "carryd_$($n)_host_a"
+      Start-Sleep -Milliseconds 600; Shot $A "carryd_$($n)_host_b"
+      Start-Sleep -Milliseconds 1000; Shot $B "carryd_$n"; Shot $A "carryd_$($n)_host"
+    }
+    foreach ($step in 'picks up', 'drops') {
+      WaitLog $A $markA "carry test: host $step" 30 "host $step"; $markA = tgLogSize "tfcoop_$A.log"
+      Start-Sleep -Milliseconds 2000; $k++; $n = "$k" + "host" + ($step -replace ' ', ''); Shot $B "carryd_$n"; Shot $A "carryd_$($n)_host"
+    }
+    WaitLog $A $markA 'carry test: done' 40 'done'
+  } elseif ($args -contains 'twinpick') {   # batch D, test=twinpick: pickups of shots at rest (both copies' arrows go)
+    $markB = tgLogSize "tfcoop_$B.log"; $markA = tgLogSize "tfcoop_$A.log"
+    WaitLog $B $markB 'twinpick: client shoots' 40 'first arrow'; Start-Sleep -Milliseconds 2500
+    Shot $B 'tp_client_a'; Shot $A 'tp_host_a'
+    WaitLog $B $markB 'twinpick: client picks up' 20 'client picks it up'; Start-Sleep -Milliseconds 1500
+    Shot $A 'tp_host_after_a'
+    WaitLog $A $markA 'twinpick: host picks up' 30 'host picks up the twin'; Start-Sleep -Milliseconds 1500
+    Shot $B 'tp_client_after_b'
+    WaitLog $A $markA 'twinpick: done' 20 'done'
   } elseif ($args -contains 'manual') {
     # hand over to the user: no input from here; wait until both windows are closed (or wait=N seconds)
     $limit = if ($wait -gt 0) { $wait } else { 900 }
@@ -702,7 +779,7 @@ try {
   Remove-Item "$G\steam_appid.txt", "$G\dxgi.dll", "$SG\tfcoop_nopause.txt", "$SG\tfcoop_aighost.txt" -Force -ErrorAction SilentlyContinue
   Remove-Item "$G\res", "$G\local" -Recurse -Force -ErrorAction SilentlyContinue
   Remove-Item "$SG\saves\game0020.sav", "$SG\saves\game0021.sav" -Force -ErrorAction SilentlyContinue   # hidden co-op slots (client's copy, host's relay)
-  Remove-Item "$SG\tfcoop_slowsend.txt", "$SG\tfcoop_kit.txt", "$SG\tfcoop_testlink.txt", "$SG\tfcoop_netsim.txt", "$SG\tfcoop_seqwrap.txt", "$SG\tfcoop_noackfix.txt" -Force -ErrorAction SilentlyContinue
+  Remove-Item "$SG\tfcoop_slowsend.txt", "$SG\tfcoop_kit.txt", "$SG\tfcoop_testlink.txt", "$SG\tfcoop_netsim.txt", "$SG\tfcoop_seqwrap.txt", "$SG\tfcoop_noackfix.txt", "$SG\tfcoop_bmseed.txt" -Force -ErrorAction SilentlyContinue
   if (Test-Path $GEAR) { "gear file at the end:"; Get-Content $GEAR | Select-Object -First 4 }
   if ($hadGear) { Copy-Item $GEARB $GEAR -Force } else { Remove-Item $GEAR -Force -ErrorAction SilentlyContinue }
   if ($hadCfg) { Copy-Item $CFGB $CFG -Force } else { Remove-Item $CFG -Force -ErrorAction SilentlyContinue }

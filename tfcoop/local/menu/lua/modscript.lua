@@ -240,7 +240,7 @@ function tfcoop.shop_apply()
                 if tfcoop.row_key(row) == d[1] then hit = row break end
             end
             if hit ~= nil then
-                kex.execute("tfcoop_shopsub " .. tostring(hit:GetAttribute("objid")) .. " " .. tostring(d[2]))
+                kex.execute("tfcoop_shopsub " .. tostring(hit:GetAttribute("objid")) .. " " .. tostring(d[2]) .. " " .. d[1])
             elseif (d[3] or 0) < 8 then   -- not redrawn yet: try again next tick (2 s at most)
                 d[3] = (d[3] or 0) + 1
                 table.insert(left, d)
@@ -277,7 +277,10 @@ function tfcoop.shop_apply()
                 end
             end
             if hit ~= nil then
-                kex.execute("tfcoop_shopsub " .. tostring(hit:GetAttribute("objid")) .. " " .. tostring(sums[key]))
+                kex.execute("tfcoop_shopsub " .. tostring(hit:GetAttribute("objid")) .. " " .. tostring(sums[key]) .. " " .. key)
+            elseif sums[key] < 0 then
+                -- batch D: the partner sold back something sold out here: the proxy kept it off the shelf
+                kex.execute("tfcoop_shopsub 0 " .. tostring(sums[key]) .. " " .. key)
             elseif sums[key] > 0 and st ~= nil and st.role == 2 then
                 -- v18: both players bought the last of it within the network's delay. The host's purchase stands:
                 -- ours goes back (money refunded, nothing sent to the host), then off our shelf on the next tick
@@ -422,6 +425,12 @@ if not tfcoop.wrapped and thief ~= nil then
             return
         end
         if on and st.role == 1 then
+            -- Batch D: Restart on a failed mission's debrief starts the mission again from the beginning. The new
+            -- start is relayed like any fresh one; telling the partner now also clears an earlier "went to the
+            -- menus" count (the client's Restart takes it to the Co-op page, where it waits for this).
+            if st.hostend == 1 then
+                kex.execute("tfcoop_start restart")
+            end
             kex.execute("tfcoop_where 3")   -- v13: the host goes to its briefing/shop (or restarts the mission)
         end
         return tfcoop.orig_continue(...)
@@ -465,6 +474,9 @@ if not tfcoop.wrapped and thief ~= nil then
         local on, st = tfcoop.in_session()
         if on then
             kex.execute("tfcoop_where 0")
+        end
+        if on and (st.role == 1 or st.kitready) then
+            kex.execute("tfcoop_shopdone")   -- batch D: sold-out items kept for a sell-back go now
         end
         if on and st.role == 2 and st.ingame ~= true then
             if st.kitready then
@@ -525,6 +537,10 @@ if not tfcoop.wrapped and thief ~= nil then
                     local key = tfcoop.row_key(row)
                     if not string.find(key, "|$") then   -- starting gear has no price
                         local n = tonumber(tfcoop.plain(row:QuerySelector("shop_count") and row:QuerySelector("shop_count").inner_rml)) or 1
+                        -- batch D: a single item's count cell reads "-1" (run d9 sent "--1|Hot Tip|300", which the
+                        -- partner couldn't read: a single item never went back on their shelf)
+                        n = math.abs(n)
+                        if n < 1 then n = 1 end
                         kex.execute("tfcoop_shopbuy -" .. tostring(n) .. "|" .. key)
                     end
                 end
