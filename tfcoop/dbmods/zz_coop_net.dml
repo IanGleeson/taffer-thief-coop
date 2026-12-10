@@ -10,6 +10,12 @@ CreateArch "MetaProperty" "TFC_NetHosted"
 	+ObjProp "NetworkCategory" = Hosted
 }
 
+// v20: objects the co-op script makes for its own use (avatar items, a carried-body stand-in, the knockout
+// stand-in, the watch camera). They end up in the host's saves; the script removes them when a mission starts.
+CreateArch "MetaProperty" "TFC_Temp"
+{
+}
+
 // Garrett: ZZCoopNet marks the world items, relays shots and logs pickups.
 CreateArch "MetaProperty" "ZZ_CoopNetMP"
 {

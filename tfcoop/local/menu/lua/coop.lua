@@ -500,6 +500,8 @@ local function partner_state_text(st)
         return "in the game menu"
     elseif st.pstate == 3 then
         return "in the briefing or the shop"
+    elseif st.pstate == 4 then
+        return "loading the mission"
     elseif st.phase == "loading" or st.phase == "waiting" then
         return "loading"
     elseif st.ppage then

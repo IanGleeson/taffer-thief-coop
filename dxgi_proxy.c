@@ -166,6 +166,18 @@ extern unsigned long long g_jmpZero, g_jmpNonZero;
 
 static unsigned char *g_img;
 static volatile int g_armed = 1, g_nudged = 0;
+// v20: the time between our StartSynch and the synch's end (both copies loading): a partner lost there left
+// this copy paused for good ("PAUSED" and nothing else)
+static volatile int g_synchWithPeer;     // a partner was connected when this mission's synch began
+static volatile int g_partnerOutPre;     // the partner left for the menus before the synch finished
+static volatile ULONGLONG g_outPreSince; // when they went to the menus (End Game); counted out after 10 s
+static ULONGLONG g_preStuckSince;        // the partner has been in a mission (or loading one) while we wait
+static int g_preAloneLog;
+static int g_noSynchTest = -1;           // test: TFCOOP_NOSYNCH in this copy's environment
+static void PreSynchWatch(unsigned char *img, void *net, int playerObj);
+static int SesPartnerState(void);
+static void SesRequestDrop(void);
+static void LinkWrite(const char *state);   // tfc_session.c
 static ULONGLONG g_nudgedAt;   // v9: when this mission's synch nudge ran (PartnerOutCheck waits for it)
 // v9: set when EndMission goes through (End Game, mission over, death, a load from the menu); cleared by the
 // next mission's synch. The player object id stays set after End Game (run c11), so it can't tell.
@@ -299,6 +311,7 @@ void TfcHook(void *netFromRdi)
         if (!g_armed) Log("hook: mission ended -> re-armed for the next mission (synchDone %d)", done);
         g_armed = 1; g_nudged = 0; g_aiGhosted = 0; g_playerSince = 0;
         if (g_kit == 5) { g_kit = 0; Log("kit: the failed shop run's mission ended"); }
+        g_synchWithPeer = 0;   // v20
     }
     KitAbortCheck();
     if (g_kit == 5) return;   // v19: a shop run whose load failed: this copy isn't the host's mission - never synch it
@@ -338,18 +351,35 @@ void TfcHook(void *netFromRdi)
     } else if (!g_playerSince) {
         // v7: give mission scripts 1.5 s (net marking) before the synch; v9: counted from game mode, so a
         // stale player id at the menu after End Game starts nothing
-        if (*(volatile int *)(img + RVA_LOCAL_INGAME)) g_playerSince = GetTickCount64();
+        if (*(volatile int *)(img + RVA_LOCAL_INGAME)) {
+            g_playerSince = GetTickCount64();
+            // v20: a fresh link state for this mission, before the script's first look: a "gone"/"out" the
+            // script finds at that first look then belongs to this mission. A partner who backed out or was lost
+            // while it loaded (the game still lists them) is reported right away.
+            if (SesRole()) {
+                int players = net ? *(volatile int *)((unsigned char *)net + 0x1CC) : 0;
+                LinkWrite("start");
+                if (g_partnerOutPre) LinkWrite("out");
+                else if (!SesPeer() && players >= 2) LinkWrite("gone");
+            }
+        }
     } else if (net && g_armed && !synching && !done && GetTickCount64() - g_playerSince >= 1500) {
         g_armed = 0;
+        g_synchWithPeer = SesPeer(); g_preStuckSince = 0;   // v20
         if (SesRole() == 1 && SesPeer()) {
             if (!g_expectSaveLoad) RelaySave();   // a fresh mission: the client gets it as a save
             g_expectSaveLoad = 0;
         }
+        if (g_noSynchTest < 0) { char e[4]; g_noSynchTest = GetEnvironmentVariableA("TFCOOP_NOSYNCH", e, sizeof e) ? 1 : 0; }
+        if (g_noSynchTest) Log("hook: StartSynch NOT called (test: TFCOOP_NOSYNCH - a copy that never finishes loading)");
+        else {
         Log("hook: calling StartSynch(netman %p)", net);
         ((void (*)(void *))(img + RVA_FN_STARTSYNCH))(net);
         Log("hook: StartSynch returned, synching=%d gameModeOk=%d", *(volatile int *)(img + RVA_SYNCHING),
             *(volatile int *)(img + RVA_GAMEMODE_OK));
+        }
     }
+    PreSynchWatch(img, net, playerObj);   // v20
     done = *(volatile int *)(img + RVA_SYNCH_DONE);
     if (done && !g_nudged && !g_armed && net && playerObj) {   // v9: only after our own StartSynch for this mission
         int players = *(volatile int *)((unsigned char *)net + 0x1CC);
@@ -455,6 +485,44 @@ static void PartnerOutCheck(void)
     if (++g_outDone <= 10 || g_outDone % 50 == 0)
         Log("partner out of game mode (menu, or left the mission; remoteInGame %d of %d) - pause lifted (#%d)", remote, players, g_outDone);
     // whether they left the mission or only opened the menu comes over the control channel (M_STATE)
+}
+
+// v20 (game thread, every frame): our StartSynch is out and the synch hasn't finished. If the partner is gone
+// (connection lost, or they backed out to the menus), nothing would ever lift the network pause: count them in
+// as after a synch, so this copy plays on (the script then says they left; a client's mission ends there). If
+// they sit in a mission or a load of one for 45 s while ours waits, their game is stuck: drop them.
+static void PreSynchWatch(unsigned char *img, void *net, int playerObj)
+{
+    // from the moment this mission is playable here until its synch finishes, in a co-op session
+    if (g_nudged || !net || !playerObj || !g_playerSince || !SesRole()) { g_preStuckSince = 0; g_preAloneLog = 0; return; }
+    ULONGLONG now = GetTickCount64();
+    int players = *(volatile int *)((unsigned char *)net + 0x1CC);
+    if (!g_partnerOutPre && g_outPreSince && now - g_outPreSince > 10000 && SesPartnerState() == 5) {
+        g_partnerOutPre = 1; g_outPreSince = 0;
+        Log("synch: the partner has been in the menus for 10 s - not waiting for them");
+        LinkWrite("out");
+    }
+    if (g_partnerOutPre || (!SesPeer() && (players >= 2 || g_synchWithPeer))) {
+        static ULONGLONG last;
+        if (now - last < 1000) return;
+        last = now;
+        int want = players > 1 ? players - 1 : 0;
+        if (*(volatile int *)(img + RVA_REMOTE_INGAME) < want) *(volatile int *)(img + RVA_REMOTE_INGAME) = want;
+        ((void (*)(void))(img + RVA_FN_PAUSECHECK))();
+        if (!g_preAloneLog++) Log("synch: the partner %s before the synch finished - pause lifted, this copy plays on (players %d)",
+                                  g_partnerOutPre ? "went to the menus" : "is gone", players);
+        return;
+    }
+    if (g_armed || !g_synchWithPeer) { g_preStuckSince = 0; return; }   // the stuck check starts with our StartSynch
+    int ps = SesPartnerState();
+    if (ps == 1 || ps == 2 || ps == 4) {
+        if (!g_preStuckSince) g_preStuckSince = now;
+        else if (now - g_preStuckSince > (SesRole() == 1 ? 45000u : 90000u)) {   // the host decides; the client only as a fallback
+            Log("synch: the partner has been in the mission %llu s and the synch hasn't finished - dropping them", (now - g_preStuckSince) / 1000);
+            g_preStuckSince = 0;
+            SesRequestDrop();
+        }
+    } else g_preStuckSince = 0;
 }
 
 static void CombatTick(void);   // v16

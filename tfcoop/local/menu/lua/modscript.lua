@@ -408,7 +408,7 @@ if not tfcoop.wrapped and thief ~= nil then
     tfcoop.orig_end_game = thief.end_game
     thief.end_game = function(...)
         if tfcoop.in_session() then
-            kex.execute("tfcoop_where 0")
+            kex.execute("tfcoop_where -1")   -- v20: back to the menus (a partner waiting in the mission plays on)
         end
         return tfcoop.orig_end_game(...)
     end

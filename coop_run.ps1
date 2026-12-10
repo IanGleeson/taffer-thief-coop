@@ -142,7 +142,9 @@ try {
   # fakemods: the client's proxy adds a mod to its handshake (mismatch test; environment of the 2nd copy only)
   if ($args -contains 'fakemods') { $env:TFCOOP_FAKEMODS = '1' }
   $env:TFCOOP_NAME = 'Player Two'   # both copies share one Steam account: give the 2nd its own name
+  if ($args -contains 'nosynch') { $env:TFCOOP_NOSYNCH = '1' }   # v20: the client never calls StartSynch
   & powershell -NoProfile -File $M launchB | Out-Null
+  $env:TFCOOP_NOSYNCH = $null
   $env:TFCOOP_FAKEMODS = $null; $env:TFCOOP_NAME = $null
   $t0 = Get-Date; while (((Get-Date) - $t0).TotalSeconds -lt 40) { $ps = @(Get-Process -Name Thief1Remastered -ErrorAction SilentlyContinue | Sort-Object StartTime); if ($ps.Count -ge 2 -and $ps[-1].MainWindowHandle -ne 0) { break }; Start-Sleep -Milliseconds 200 }
   $B = (Get-Process -Name Thief1Remastered | Sort-Object StartTime | Select-Object -Last 1).Id; "client B pid $B"
@@ -230,14 +232,26 @@ try {
       TgP $B waitplay 20
     } else {
     "--- host: Load Game > Quick Save"
+    $markB = tgLogSize "tfcoop_$B.log"
     KeyP $A 1C; Start-Sleep -Milliseconds 300     # Load Game (first button)
     TgP $A listload
     if ($args -contains 'slow') { Shot $B 'client_xfer'; Shot $A 'host_xfer' }
+    if ($args -contains 'dropload=client') {   # v20: the client's game dies while it loads the host's save
+      WaitLog $B $markB 'received the host''s save' 20 'client got the save'
+      Start-Sleep -Milliseconds 1200
+      "--- killing the client ($B) while it loads"; Stop-Process -Id $B -Force
+      $markA = tgLogSize "tfcoop_$A.log"
+      TgP $A waitplay 60
+      WaitLog $A 0 'synch: the partner is gone' 40 'host plays on alone'
+      Start-Sleep -Seconds 3; Shot $A 'dropload_host1'
+      TgP $A hold 11 1500 | Out-Null; Start-Sleep -Seconds 1; Shot $A 'dropload_host2'
+    } else {
     Start-Sleep -Seconds 1
     Shot $A 'host_wait'
     "--- both loading"
     TgP $A waitplay 60
     TgP $B waitplay 30
+    }
     }
   } else {
     & powershell -NoProfile -File $M console $B; & powershell -NoProfile -File $M cmd $B "net_client 127.0.0.1:5069"; & powershell -NoProfile -File $M console $B
@@ -252,6 +266,20 @@ try {
   if ($cerr) { "SCRIPT COMPILE ERROR:"; $cerr | ForEach-Object { '  ' + $_.Line }; throw 'a script did not compile' }
   if ($args -contains 'joinonly') {
     Shot $B 'client_end'; Shot $A 'host_end'
+  } elseif ($args -contains 'dropload=client') {
+    "--- (dropload: done above)"
+  } elseif ($args -contains 'guardleave') {   # v20, with test=guard: the client stands in a guard's way, then leaves the mission
+    Start-Sleep -Seconds 10; Shot $A 'gl_host0'; Shot $B 'gl_client0'
+    "--- the client ends its game (Esc > End Game); the guard walks on to where its avatar stood"
+    KeyP $B 01; Start-Sleep -Milliseconds 1200; KeyP $B 150 5; Start-Sleep -Milliseconds 300
+    KeyP $B 1C; Start-Sleep -Milliseconds 800; KeyP $B 1C
+    for ($k = 1; $k -le 6; $k++) { Start-Sleep -Seconds 5; Shot $A "gl_host$k" }
+  } elseif ($args -contains 'nosynch') {   # v20: the client never finishes loading (TFCOOP_NOSYNCH): the host drops it after 45 s
+    Shot $A 'nosynch_host_wait'; Shot $B 'nosynch_client'
+    WaitLog $A 0 'dropping them' 70 'host gave up on the client'
+    WaitLog $A 0 'synch: the partner is gone' 10 'host plays on alone'
+    Start-Sleep -Seconds 3; Shot $A 'nosynch_host1'; Shot $B 'nosynch_client2'
+    TgP $A hold 11 1500 | Out-Null; Start-Sleep -Seconds 1; Shot $A 'nosynch_host2'
   } elseif ($args -contains 'test=hudtag') {
     # the name tag (small letters, no box): the client steps 8 ft ahead of the host
     $markB = tgLogSize "tfcoop_$B.log"
@@ -614,6 +642,18 @@ try {
     WaitLog $B 0 "the host's mission ended" 60 'host ended the mission'; Start-Sleep -Seconds 2   # v18: under lag the win comes later
     foreach ($id in @($B, $A)) { DebriefContinue $id; Start-Sleep -Milliseconds 800 }
     Shot $B 'next_client0'; Shot $A 'next_host0'
+    if ($args -contains 'shopend') {   # v20: the host waits in its new mission; the client backs out of its briefing (End Game)
+      $markA = tgLogSize "tfcoop_$A.log"
+      "--- host to play first (waits for the client)"; TgP $A toplay
+      WaitLog $A $markA 'calling StartSynch' 30 'host waiting in the mission'
+      Start-Sleep -Seconds 2; Shot $A 'shopend_host_wait'
+      "--- client: briefing, then Esc and confirm (End Game)"; TgP $B toobj; Shot $B 'shopend_client_obj'
+      KeyP $B esc; Start-Sleep -Milliseconds 900; Shot $B 'shopend_client_esc'
+      KeyP $B enter; Start-Sleep -Milliseconds 1500; Shot $B 'shopend_client_after'
+      WaitLog $A $markA 'synch: the partner went to the menus' 15 'host plays on'
+      Start-Sleep -Seconds 3; Shot $A 'shopend_host1'
+      TgP $A hold 11 1500 | Out-Null; Start-Sleep -Seconds 1; Shot $A 'shopend_host2'
+    } else {
     "--- client: its own briefing, Play (waits for the host)"; TgP $B toobj; KeyP $B right 3; KeyP $B enter
     "--- host to play (its fresh start is relayed to the client)"
     $markB = tgLogSize "tfcoop_$B.log"; TgP $A toplay
@@ -623,6 +663,7 @@ try {
     "--- host walks"; TgP $A hold 11 2000 | Out-Null
     Start-Sleep -Seconds 2
     Shot $B 'next_client2'; Shot $A 'next_host2'
+    }
   }
   "--- run took {0:N0} s (launch to here)" -f $runClock.Elapsed.TotalSeconds
   & powershell -NoProfile -File $M list

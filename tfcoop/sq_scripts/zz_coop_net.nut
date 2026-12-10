@@ -158,8 +158,8 @@ function TfcGuardWatch(av)
         s += format(" | %d %.0f ft alert %s mode %s", g, near[k][0], al + "", md + "");
     }
     local hp = "?"; try { hp = Property.Get(av, "HitPoints"); } catch (e) {}
-    s += " | avatar hp " + hp;
-    TfcNetLog(s);
+    s += " | avatar hp " + hp + (TfcPartnerAway() ? " (hidden: partner away, at " + Object.Position(av) + ")" : "");
+    TfcSlog(s);   // v20: in the proxy log, where the harness reads
 }
 
 function TfcMarkWorld()
@@ -377,7 +377,7 @@ function TfcKoSource()
     if (!K || !Object.Exists(K)) {
         local arch = Object.Named("Marker");
         if (!arch) return;
-        K = Object.Create(arch);
+        K = TfcTempMake(arch);   // v20: local only (it was networked and teleported 4 times a second), cleared on load
         if (!K) return;
         ::TfcNet.koSrc <- K;
         try { Link.Create(LinkTools.LinkKindNamed("CulpableFor"), av, K); } catch (e) {}
@@ -626,17 +626,44 @@ function TfcPartnerAvatar()
 function TfcPartnerName()
 {
     if (::TfcHud.name != "") return ::TfcHud.name;
+    if (("name" in ::TfcLink) && ::TfcLink.name != "") return ::TfcLink.name;
     local p = TfcPartnerInfo();
     return (p != null && p.name != "") ? p.name : "The other player";
 }
 
 function TfcPartnerAway() { return ("partnerAway" in ::TfcNet) && ::TfcNet.partnerAway; }
 
+// v20: an object the script makes for itself: local only (a networked one is copied to the partner) and marked,
+// so the copies a host save took along are removed when a mission starts (TfcTempSweep)
+function TfcTempMake(arch)
+{
+    local o = Object.BeginCreate(arch);
+    if (!o) return 0;
+    Property.SetSimple(o, "NetworkCategory", 0);
+    Object.AddMetaProperty(o, "TFC_Temp");
+    Object.EndCreate(o);
+    return o;
+}
+
+function TfcTempSweep()
+{
+    local mp = Object.Named("TFC_Temp"), n = 0;
+    if (!mp) return;
+    local A = ::TfcAv, keep = {};   // ones this run already made (a partner message can come first)
+    foreach (k in ["held", "belt", "bow", "standin"]) if ((k in A) && A[k]) keep[A[k]] <- true;
+    if ("koSrc" in ::TfcNet) keep[::TfcNet.koSrc] <- true;
+    if (::TfcDeath.cam) keep[::TfcDeath.cam] <- true;
+    for (local i = 1; i < 12000; i++)
+        if (!(i in keep) && Object.Exists(i) && Object.HasMetaProperty(i, "TFC_Temp")) { Object.Destroy(i); n++; }
+    if (n) TfcSlog("temp: " + n + " leftover helper objects from the save removed");
+}
+
 // v19: the partner left the mission or the game. Their avatar stayed standing where they were (the game keeps a
 // player's avatar until the session drops them): hide it here with everything on it, and no name tag or arrow.
 function TfcHidePartner(why)
 {
     ::TfcNet.partnerAway <- true;
+    ::TfcNet.awayAt <- Engine.SimTime();
     ::TfcHud.live = false;
     local av = TfcPartnerAvatar();
     try { TfcAvCarryClear(); } catch (e) {}
@@ -644,7 +671,32 @@ function TfcHidePartner(why)
     Debug.Command("tfcoop_avtags", "off");
     ::TfcAv.holding <- false; ::TfcAv.stance <- false;
     if (av) TfcSetRenderType(av, 1);
-    TfcNetLog("partner away (" + why + "): avatar " + av + " hidden");
+    if (av) { ::TfcNet.awayPos <- Object.Position(av); ::TfcNet.awayH <- Object.Facing(av).z; }   // where they stood (tests)
+    // v20: hidden isn't gone for the guards: with the host far off, a guard 5 ft from the hidden avatar went to full
+    // alert in a second and stayed (runs g4/g5). Moving the avatar doesn't last (the game puts a remote player's
+    // avatar back where they last were, g3) and a zero AI_Visibility changes nothing (g5). Guards fight by team:
+    // the hidden avatar goes to the servants' team (Neutral), here only.
+    local team = "untouched";
+    if (av && !(("TFC_TEST" in getroottable()) && ::TFC_TEST == "guard2raw")) {
+        local was = Property.Get(av, "AI_Team");
+        try { Property.SetLocal(av, "AI_Team", "", 1); } catch (e) { try { Property.SetLocal(av, "AI_Team", 1); } catch (e2) { team = "error " + e2; } }
+        if (team == "untouched") team = was + " -> " + Property.Get(av, "AI_Team");
+    }
+    TfcSlog("partner away (" + why + "): avatar " + av + " hidden; team " + team);
+}
+
+// v20: the partner came back into this mission: their avatar as it was
+function TfcShowPartner()
+{
+    ::TfcNet.partnerAway <- false;
+    local av = TfcPartnerAvatar();
+    if (av) {
+        TfcSetRenderType(av, 0);
+        try { Property.SetLocal(av, "AI_Team", "", 0); } catch (e) { try { Property.SetLocal(av, "AI_Team", 0); } catch (e2) {} }   // Good, as players are
+    }
+    ::TfcAv.applied = "";   // dress it again (TfcAvLook)
+    TfcSay(TfcPartnerName() + " has joined the game.", 4000, "wait");
+    TfcSlog("partner back in the mission: avatar " + av + " shown");
 }
 
 // a spot the other player passed through at least 2 s ago and is now 2.5 ft or more away from (open floor)
@@ -664,9 +716,8 @@ function TfcWatchPartner(plr)
 {
     local D = ::TfcDeath, av = TfcPartnerAvatar();
     if (!av || D.cam) return;
-    local cam = Object.BeginCreate(Object.Named("Marker"));
+    local cam = TfcTempMake(Object.Named("Marker"));   // v20: local only, cleared on load
     Object.Teleport(cam, Object.Position(av), Object.Facing(av));
-    Object.EndCreate(cam);
     local first = (D.view == "firstPerson");
     try {
         local l = Link.Create(LinkTools.LinkKindNamed("DetailAttachement"), cam, av);
@@ -758,8 +809,10 @@ function TfcLinkRead()
     if (sp == null) return null;
     local seq = 0;
     try { seq = text.slice(0, sp).tointeger(); } catch (e) { return null; }
-    local state = strip(text.slice(sp + 1));
-    return { seq = seq, state = state };
+    // v20: "<seq> <state>" then the partner's name on the next line
+    local rest = text.slice(sp + 1), nl = rest.find("\n"), name = "";
+    if (nl != null) { name = strip(rest.slice(nl + 1)); rest = rest.slice(0, nl); }
+    return { seq = seq, state = strip(rest), name = name };
 }
 
 // The other player is gone (game lost, or left the mission). The host owns the guards and the world, so it
@@ -790,11 +843,12 @@ function TfcLinkPoll(plr)
     if (::TfcLink.endAt && ::TfcNet.tick >= ::TfcLink.endAt) { ::TfcLink.endAt = 0; TfcEndMissionNow("the host left"); }
     local L = TfcLinkRead();
     if (L == null) return;
-    if (::TfcLink.seq < 0) {   // first read of this mission: normally an earlier mission's state
+    if (L.name != "") ::TfcLink.name <- L.name;   // v20: for the leave lines (the partner file is empty by then)
+    if (::TfcLink.seq < 0) {   // first read of this mission
         ::TfcLink.seq = L.seq;
-        // v19: but a partner lost while this mission loaded (scripts don't run during the network pause) wrote
-        // "gone" before this first look: act on it when the partner really isn't in the game
-        if ((L.state == "gone" || L.state == "out") && Networking.NumPlayers() < 2) TfcPartnerGone(plr, L.state);
+        // v20: the proxy writes "start" as this mission begins (before the network pause lets scripts run), so a
+        // "gone"/"out" here is this mission's: the partner was lost or backed out while it loaded
+        if (L.state == "gone" || L.state == "out") TfcPartnerGone(plr, L.state);
         return;
     }
     if (L.seq == ::TfcLink.seq) return;
@@ -2353,7 +2407,12 @@ function TfcAvApply(av, data)   // the partner's "<skin> <weapon>"
     local p = split(data, " ");
     if (p.len() < 2) return;
     local A = ::TfcAv;
-    if (TfcPartnerAway()) return;   // v19: a late heartbeat must not dress the hidden avatar again
+    if (TfcPartnerAway()) {
+        // v20: they are in this mission after all (the Co-op page loaded it for them after they had gone to the
+        // menus, run e1): show them again. A heartbeat still on its way as they left doesn't count (5 s).
+        if (Engine.SimTime() - ::TfcNet.awayAt < 5000) return;
+        TfcShowPartner();
+    }
     if (("TFC_TEST" in getroottable()) && (::TFC_TEST == "skins" || ::TFC_TEST.find("probe") == 0)) return;   // these tests set the looks themselves
     A.pSkin = p[0]; A.pWeap = p[1];
     try { TfcAvCarry(av, (p.len() > 2) ? p[2].tointeger() : 0); } catch (e) { TfcNetLog("avatar carry: " + e); }
@@ -2394,9 +2453,7 @@ function TfcAvHeld(av, slot, model, joint, xf)
     }
     A[slot] <- 0;
     if (model == "" || !av) return;
-    local o = Object.BeginCreate(Object.Named("Marker"));
-    Property.SetSimple(o, "NetworkCategory", 0);
-    Object.EndCreate(o);
+    local o = TfcTempMake(Object.Named("Marker"));
     Property.SetSimple(o, "ModelName", model);
     Property.SetSimple(o, "RenderType", 0);
     try { Property.Set(o, "ExtraLight", "Amount (-1..1)", 0.3); Property.Set(o, "ExtraLight", "Additive?", true); } catch (e) {}
@@ -2454,9 +2511,7 @@ function TfcAvCarry(av, o)
     if (!o || !Object.Exists(o)) return;
     // local only from the start: a networked stand-in and its link would be copied to the partner, whose copy of
     // our avatar is their own player (run ca4: the client's Garrett got the creature attached and fell out of the world)
-    local s = Object.BeginCreate(Object.Named("TFC_BodyStandIn"));
-    Property.SetSimple(s, "NetworkCategory", 0);
-    Object.EndCreate(s);
+    local s = TfcTempMake(Object.Named("TFC_BodyStandIn"));
     local model = Property.Get(o, "ModelName");
     if (model) Property.SetSimple(s, "ModelName", model);
     Object.Teleport(s, Object.Position(av) + vector(0, 0, -60.0), vector(0, 0, 0));
@@ -2858,6 +2913,7 @@ class ZZCoopNet extends SqRootScript
                 SetOneShotTimer("TfcKitTake", 0.1);
                 return;
             }
+            try { TfcTempSweep(); } catch (e) { TfcNetLog("temp sweep: " + e); }   // v20: before anything new is made
             SetOneShotTimer("TfcKitPut", 0.05);   // after a shop run (client): our own gear
             ::TfcDeath.start = Object.Position(self); ::TfcDeath.startH = Object.Facing(self).z;
             if (("TFC_TEST" in getroottable()) && ::TFC_TEST.find("die_") == 0) {   // die_end / die_watch / die_respawn
@@ -2993,6 +3049,39 @@ class ZZCoopNet extends SqRootScript
                 try { TfcEconTick(self); } catch (e) { TfcNetLog("econ error " + e); }
             if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "guard" && Networking.MyPlayerNum() == 1 && ::TfcNet.tick >= 8) {
                 local av = Networking.PlayerNumToObj(2);
+                if (av) try { TfcGuardWatch(av); } catch (e) { TfcNetLog("guard watch error " + e); }
+            }
+            // v20 test=tempsweep: two helper objects as a save would bring them, then the sweep a load runs
+            if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "tempsweep" && ::TfcNet.tick == 3) try {
+                local a = TfcTempMake(Object.Named("Marker")), b = TfcTempMake(Object.Named("Marker"));
+                TfcSlog("tempsweep: made " + a + " and " + b + " (local only " + Networking.LocalOnly(a) + ")");
+                TfcTempSweep();
+                TfcSlog("tempsweep: after the sweep " + a + " exists " + Object.Exists(a) + ", " + b + " exists " + Object.Exists(b)
+                        + "; knockout stand-in kept " + (("koSrc" in ::TfcNet) && Object.Exists(::TfcNet.koSrc)));
+            } catch (e) { TfcSlog("tempsweep error " + e); }
+            // v20 test=guard2: once the partner has left the mission, an armed guard stands 5 ft in front of their
+            // hidden avatar, facing it - does it still see someone there?
+            if (("TFC_TEST" in getroottable()) && (::TFC_TEST == "guard2" || ::TFC_TEST == "guard2raw") && Networking.MyPlayerNum() == 1 && ::TfcNet.tick >= 8) {
+                local av = Networking.PlayerNumToObj(2);
+                if (av && TfcPartnerAway() && !("g2" in ::TfcNet)) try {
+                    local best = 0, bd = 1e9, ap = ("awayPos" in ::TfcNet) ? ::TfcNet.awayPos : Object.Position(av);
+                    for (local i = 2; i < 6000; i++) {
+                        if (!Object.Exists(i) || !Object.InheritsFrom(i, "Creature") || Object.InheritsFrom(i, "Avatar")) continue;
+                        local an = Object.GetName(Object.Archetype(i)).tolower();
+                        if (an.find("guard") == null || Property.Get(i, "HitPoints") < 20) continue;
+                        local d = (Object.Position(i) - ap).Length();
+                        if (d < bd) { bd = d; best = i; }
+                    }
+                    ::TfcNet.g2 <- best;
+                    // the host goes far off first (160 ft, the open street of the follow-cam probe): the guard must
+                    // only have the hidden avatar in front of it
+                    Object.Teleport(::TfcNet.player, vector(-45.3, -4.0, 3.6), vector(0, 0, 270));
+                    if (best) {
+                        local f = ("awayH" in ::TfcNet) ? ::TfcNet.awayH : Object.Facing(av).z, r = f * 3.14159265 / 180.0;
+                        Object.Teleport(best, ap + vector(5.0 * cos(r), 5.0 * sin(r), 0), vector(0, 0, f + 180));
+                        TfcSlog(format("guard2: guard %d %s placed 5 ft in front of the hidden avatar %d", best, Object.GetName(Object.Archetype(best)), av));
+                    } else TfcSlog("guard2: no armed guard found");
+                } catch (e) { TfcSlog("guard2 error " + e); }
                 if (av) try { TfcGuardWatch(av); } catch (e) { TfcNetLog("guard watch error " + e); }
             }
             SetOneShotTimer("TfcNetWatch", 1.0);

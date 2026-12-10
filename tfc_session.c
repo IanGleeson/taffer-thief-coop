@@ -124,6 +124,7 @@ static struct {
     char key[40];
     int reqHost, reqJoin, reqLeave, reqStart, reqEnd, reqInfo, reqSettings;   // reqEnd: 1 mission failed, 2 complete
     int reqLoadFail;   // v19 client: the menu couldn't load the host's save
+    int reqDrop;       // v20: the game thread gave up on a partner whose load never finished
     char joinAddr[128];
     char startSpec[64];
     int dirty;
@@ -164,17 +165,19 @@ static int WriteWholeFile(const char *path, const char *data, DWORD size);
 static char g_linkLast[32];
 static ULONGLONG g_linkLastAt;
 static SRWLOCK g_linkLock = SRWLOCK_INIT;   // v19: the game thread and the session thread both write the link file
-static void LinkWriteLocked(const char *state, int role);
+static void LinkWriteLocked(const char *state, int role, const char *name);
 static void LinkWrite(const char *state)
 {
-    int role; SesLock(); role = S.role; SesUnlock();
+    int role; char name[64]; SesLock(); role = S.role; strcpy_s(name, sizeof name, S.peerName); SesUnlock();
     if (role == R_NONE || !g_savedGames[0]) return;
     AcquireSRWLockExclusive(&g_linkLock);
-    LinkWriteLocked(state, role);
+    LinkWriteLocked(state, role, name);
     ReleaseSRWLockExclusive(&g_linkLock);
 }
-static void LinkWriteLocked(const char *state, int role)
+// "<seq> <state>\n<partner name>\n" (v20: the name too - the partner file is empty once they are gone)
+static void LinkWriteLocked(const char *state, int role, const char *name)
 {
+    if (strcmp(state, "start") == 0) { g_linkLast[0] = 0; goto write; }   // v20: a new mission: nothing earlier counts
     // the script reads only the newest line (once a second): a note must not hide a recent end/gone/out
     int major = strncmp(state, "end", 3) == 0 || strcmp(state, "gone") == 0 || strcmp(state, "out") == 0;
     int lastMajor = strncmp(g_linkLast, "end", 3) == 0 || strcmp(g_linkLast, "gone") == 0 || strcmp(g_linkLast, "out") == 0;
@@ -184,9 +187,10 @@ static void LinkWriteLocked(const char *state, int role)
     if ((strcmp(state, "gone") == 0 || strcmp(state, "out") == 0) && strncmp(g_linkLast, "end", 3) == 0 && GetTickCount64() - g_linkLastAt < 15000) {
         Log("link: %s skipped (keeps %s)", state, g_linkLast); return;
     }
-    char path[MAX_PATH], body[64];
+write:;
+    char path[MAX_PATH], body[160];
     _snprintf_s(path, sizeof path, _TRUNCATE, "%s\\tfcoop_link_p%d.txt", g_savedGames, role == R_HOST ? 1 : 2);
-    _snprintf_s(body, sizeof body, _TRUNCATE, "%ld %s\n", InterlockedIncrement(&g_linkSeq), state);
+    _snprintf_s(body, sizeof body, _TRUNCATE, "%ld %s\n%s\n", InterlockedIncrement(&g_linkSeq), state, name);
     // v19: the script may have the file open for its once-a-second read: try a few times, and only count a
     // state as written (it then outranks later notes) when it really is on disk
     int ok = 0;
@@ -940,7 +944,8 @@ static void PartnerGone(const char *fmt)
     SesUnlock();
     CloseConn();
     if (client) TunStop();   // v18: out of the host's Steam lobby (a host keeps its own for the next player)
-    if (wasPeer && ingame) LinkWrite("gone");
+    // v20: also while this mission loads (our synch started, not finished): the script reads it once it runs
+    if (wasPeer && (ingame || (g_playerSince && !g_nudged))) LinkWrite("gone");
     if (wasPeer) g_kitAbort = 1;   // v19: a shop run / host's-save load under way is off (game thread clears it)
 }
 
@@ -984,6 +989,7 @@ static void HandleMsg(int type, const char *p, unsigned len)
         char t[200]; unsigned m = len < sizeof t - 1 ? len : (unsigned)sizeof t - 1;
         memcpy(t, p, m); t[m] = 0; CleanText(t);
         g_waitReadyAt = 0;
+        if (!g_nudged) { g_partnerOutPre = 1; if (g_playerSince) LinkWrite("out"); }   // v20: a mission of ours waits for nothing
         Log("session: the partner couldn't load: %s", t);
         SesLock(); SesSet("ready", "%s's game couldn't load the save (%s). Try again, or ask them to leave and join again.", S.peerName, t); SesUnlock();
         return;
@@ -1018,7 +1024,7 @@ static void HandleMsg(int type, const char *p, unsigned len)
         if (ok && S.role == R_CLIENT && strcmp(S.via, "direct") == 0) RecentAdd(S.joinAddr, S.peerName);   // codes change every session
         SesUnlock();
         if (!ok) { CloseConn(); return; }
-        g_hostEnd = 0;
+        g_hostEnd = 0; g_partnerOutPre = 0; g_outPreSince = 0;   // v20
         SesLock(); S.partnerState = 0; S.myState = -1; S.myPageSent = -1; SesUnlock();   // -1: send ours on the next loop
         if (SesRole() == R_HOST) { SendSettings(); SendInfo(); }
         LinkWrite("ok");
@@ -1026,6 +1032,7 @@ static void HandleMsg(int type, const char *p, unsigned len)
     }
     if (type == M_START_SAVE && len >= 4) {
         int hostSlot; memcpy(&hostSlot, p, 4);
+        g_partnerOutPre = 0; g_outPreSince = 0; SesLock(); if (S.myWhere < 0) S.myWhere = 0; SesUnlock();   // v20: coming along again
         char path[MAX_PATH];
         SaveSlotPath(TFC_COOP_SLOT, path, sizeof path);
         int ok = WriteWholeFile(path, p + 4, len - 4);
@@ -1044,6 +1051,7 @@ static void HandleMsg(int type, const char *p, unsigned len)
     }
     if (type == M_START_MISSION && len >= 12) {
         int v[3]; memcpy(v, p, 12);
+        g_partnerOutPre = 0; g_outPreSince = 0; SesLock(); if (S.myWhere < 0) S.myWhere = 0; SesUnlock();   // v20
         SesLock();
         strcpy_s(S.cmd, sizeof S.cmd, "start"); S.mission = v[0]; S.diff = v[1]; S.loot = v[2]; S.cmdSeq++;
         SesSet("loading", "Starting the host's mission...");
@@ -1074,6 +1082,11 @@ static void HandleMsg(int type, const char *p, unsigned len)
         SesLock(); prev = S.partnerState; S.partnerState = st; if (page >= 0) S.partnerPage = page; S.dirty = 1;
         role = S.role; ingame = S.ingame; SesUnlock();
         if (prev != st) Log("session: partner state %d -> %d (page %d)", prev, st, page);
+        // v20: they went back to the menus (End Game: state 5) while our mission waits for them to load it
+        // Only after 10 s there (PreSynchWatch): the Co-op page can load our mission for them right away (run e1:
+        // End Game in their briefing, back in 2 s). Sticky until they come back.
+        if (st == 5 && prev != 5 && !g_nudged) g_outPreSince = GetTickCount64();
+        else if (st >= 1 && st <= 4) { g_partnerOutPre = 0; g_outPreSince = 0; }
         if (!ingame || prev == st) return;
         if ((prev == 1 || prev == 2) && st != 1 && st != 2) {   // the partner left the mission (End Game, debrief, ...)
             if (!(role == R_CLIENT && g_hostEnd)) LinkWrite("out");
@@ -1107,6 +1120,7 @@ static void HandleMsg(int type, const char *p, unsigned len)
     }
     if (type == M_FRESH && len >= 12) {   // v12 client: the host starts a new mission - our own briefing and shop first
         int v[3]; memcpy(v, p, 12);
+        g_partnerOutPre = 0; g_outPreSince = 0; SesLock(); if (S.myWhere < 0) S.myWhere = 0; SesUnlock();   // v20
         SesLock();
         strcpy_s(S.cmd, sizeof S.cmd, "start"); S.mission = v[0]; S.diff = v[1]; S.loot = v[2]; S.cmdSeq++;
         SesSet("loading", "The host is starting a new mission. Your own briefing and shop open first.");
@@ -1217,6 +1231,7 @@ static void PumpRx(void)
 
 static void DoStart(const char *spec)
 {
+    g_partnerOutPre = 0; g_outPreSince = 0;   // v20: the partner is asked along again
     if (g_conn == INVALID_SOCKET || !S.peer) { SesLock(); SesSet(NULL, "Nobody has joined yet."); SesUnlock(); return; }
     int slot;
     if (sscanf_s(spec, "save:%d", &slot) == 1) {
@@ -1493,6 +1508,10 @@ static DWORD WINAPI SessionThread(LPVOID unused)
             }
         }
         RejectPump();
+        {   // v20: the game thread gave up waiting for the partner's load
+            int dr; SesLock(); dr = S.reqDrop; S.reqDrop = 0; SesUnlock();
+            if (dr && g_conn != INVALID_SOCKET) PartnerGone("The mission didn't start for both players, so %s was disconnected.");
+        }
         {   // v19: the client's "couldn't load" from the menu (tfcoop_note loadfail)
             int lf; SesLock(); lf = S.reqLoadFail; S.reqLoadFail = 0; SesUnlock();
             if (lf && g_conn != INVALID_SOCKET) { const char *t = "the game refused to load it"; SendMsg(M_LOADFAIL, t, (unsigned)strlen(t)); }
@@ -1533,11 +1552,15 @@ static DWORD WINAPI SessionThread(LPVOID unused)
             unsigned char *net = g_img ? *(unsigned char * volatile *)(g_img + RVA_NETMAN_PTR) : NULL;
             if (net && *(volatile int *)(g_img + RVA_NET_ACTIVE)) players = *(volatile int *)(net + 0x1CC);
         } __except (EXCEPTION_EXECUTE_HANDLER) { players = 0; }
-        int gameMode = 0;
-        __try { gameMode = g_img && *(volatile int *)(g_img + RVA_LOCAL_INGAME) != 0; } __except (EXCEPTION_EXECUTE_HANDLER) { gameMode = 0; }
-        int mine = ingame ? (gameMode ? 1 : 2) : 0, sendState = 0, page;
+        int gameMode = 0, loading = 0;
+        __try {
+            gameMode = g_img && *(volatile int *)(g_img + RVA_LOCAL_INGAME) != 0;
+            loading = gameMode && *(volatile int *)(g_img + RVA_PLAYER_OBJ) != 0 && !g_armed && !g_nudged;   // v20: synching
+        } __except (EXCEPTION_EXECUTE_HANDLER) { gameMode = 0; }
+        int mine = ingame ? (gameMode ? 1 : 2) : loading ? 4 : 0, sendState = 0, page;
         SesLock();
-        if (!ingame && S.myWhere) mine = 3;   // v13: in our own briefing or shop
+        // v13: in our own briefing or shop (3); v20: back in the menus by End Game (5)
+        if (!ingame && !loading && S.myWhere) mine = (S.myWhere < 0) ? 5 : 3;
         page = S.myPage;
         if (S.peer && (mine != S.myState || page != S.myPageSent)) { S.myState = mine; S.myPageSent = page; sendState = 1; }
         SesUnlock();
@@ -1843,4 +1866,6 @@ static void KitFromText(const char *t)   // client, session thread: gear for the
 }
 
 // v13: tfcoop_where 3|0 (menu): we are in our own briefing/shop (3) or not (0)
-static void SesWhere(int w) { SesLock(); S.myWhere = w; S.dirty = 1; SesUnlock(); }
+static void SesWhere(int w) { SesLock(); S.myWhere = w; S.dirty = 1; SesUnlock(); }   // 3 briefing/shop, 0 none, -1 End Game (v20)
+static int SesPartnerState(void) { int s; SesLock(); s = S.peer ? S.partnerState : 0; SesUnlock(); return s; }   // v20
+static void SesRequestDrop(void) { SesLock(); S.reqDrop = 1; SesUnlock(); }   // v20
