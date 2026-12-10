@@ -1540,10 +1540,13 @@ static int InstallLoopHook(unsigned char *img)
 
 // --- physics null guard (v9) ---------------------------------------------------------------------------
 // Runs c16 and c22 (Cragscleft, client, 2 s after the synch): the ghost code (0x1927D0) moves a remote object
-// (id 0x43E both times) through 0x516C60, which for physics models with flag 0x10000000 reads a float through
-// the pointer at model+0x248 - null on the client's network copy of that object (the host's local one has it).
+// (id 0x43E both times) through 0x516C60, which for physics models with flag 0x10000000 reads the sphere radius
+// array at model+0x248. Ghost setup (0x1914FD) sets that flag on every remote non-player ghost, assuming a creature
+// sphere; 0x43E is a security camera (SecCamera2, Cragscleft has 942 and 1086): an AI with a box model, no radius
+// array, so the pointer is null. The host never takes this path (the flag is for remote ghosts only).
 // Detour at 0x516D27: when the pointer is null, take the routine's other branch (per-submodel positions,
-// 0x516D66) instead of reading through it.
+// 0x516D66) instead of reading through it. Harmless: 0x516C60 only answers "does this position fit" and the
+// ghost mover (0x1927D0) ignores the answer; the camera's position is set by 0x19C4E0 either way.
 #define RVA_PHYS_SITE   0x516D27u
 #define RVA_PHYS_ALT    0x516D66u
 #define RVA_PHYS_RESUME 0x516D37u

@@ -1,0 +1,6 @@
+// Written by make_hud_art.py: the name tag letter sheet intrface/TFC_font.png (Podkova, 5 px per
+// canvas unit). Cells cellW x cellH pixels, cols per row, letters first..last in blocks of rows rows:
+// block (colour * phases + phase), colour 0 in sight / 1 behind a wall, phase = the letter moved right
+// by phase/phases of a canvas unit. adv = advance per letter in pixels; pad = outline room left of each letter.
+::TFC_FONT <- { px = 5, cellW = 45, cellH = 50, cols = 32, rows = 3, phases = 4, first = 32, last = 126, pad = 2, w = 1620, h = 1350,
+    adv = [10.00, 8.25, 13.25, 23.75, 17.75, 30.75, 28.00, 7.75, 8.50, 8.75, 16.25, 18.75, 8.50, 15.75, 9.00, 14.00, 23.75, 19.75, 22.00, 20.25, 22.00, 20.50, 22.00, 20.50, 21.25, 21.75, 8.50, 8.25, 18.75, 18.75, 18.75, 14.75, 30.00, 26.25, 22.25, 23.00, 26.00, 23.50, 22.50, 23.75, 28.50, 13.75, 20.50, 26.75, 22.00, 34.00, 28.75, 25.50, 21.75, 26.50, 24.50, 21.50, 23.50, 27.00, 26.50, 37.00, 26.50, 26.25, 21.50, 9.25, 14.00, 9.50, 18.75, 23.25, 11.50, 21.25, 20.75, 18.75, 22.50, 19.75, 14.00, 21.50, 24.00, 12.25, 10.25, 22.25, 11.75, 35.25, 25.00, 20.75, 22.50, 20.75, 16.75, 18.25, 14.50, 24.25, 23.50, 30.00, 23.50, 22.25, 18.25, 9.50, 11.25, 9.50, 18.75] };

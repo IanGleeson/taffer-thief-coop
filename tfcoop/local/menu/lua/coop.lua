@@ -942,7 +942,8 @@ function coop.refresh_settings(doc, st)
         rows = rows .. '<coop_row id="coop_row_' .. key .. '" onclick="coop.cycle(\'' .. key .. '\')">' .. esc(label) .. '<coop_rowval>'
             .. esc(choice_label(key, value)) .. '</coop_rowval></coop_row>'
     end
-    if st.role ~= 2 then
+    if st.role ~= 2 then   -- v19: two groups, so the host sees which lines are theirs to decide for both
+        rows = rows .. '<coop_heading>For both players (the host decides)</coop_heading>'
         row("onDeath", "When a player dies", st.onDeath)
         if st.onDeath == "respawn" then
             row("respawnDelay", "They come back after", st.respawnDelay)
@@ -951,6 +952,7 @@ function coop.refresh_settings(doc, st)
         row("gold", "Each player's shop money", st.gold)
         row("shop", "The shop's stock", st.shop)
         row("upnp", "Ask the router to forward port " .. tostring(st.port), st.upnp or "on")
+        rows = rows .. '<coop_heading>Just for you (each player picks their own)</coop_heading>'
     end
     row("watchView", "While dead, watch the other player", st.watchView)
     row("partnerMarker", "Show where the other player is", st.partnerMarker or "both")
@@ -972,7 +974,7 @@ function coop.refresh_settings(doc, st)
     -- v17: a picture of the chosen look (make_skins.py previews: with a sword, and drawing a bow)
     local look = skin
     if colour ~= "original" then look = skin .. "_" .. colour end
-    set_html(doc, "coop_extra", '<coop_skinprev><img src="/menu/skins/' .. look .. '.png" /></coop_skinprev>'
+    set_html(doc, "coop_extra", '<coop_skinprev><img src="/menu/skins/' .. look .. '.png" /><coop_frame /></coop_skinprev>'
         .. "<coop_help>" .. help .. "</coop_help>")
     set_buttons(doc, { { "Done", "coop.settings_done()" } })
 end

@@ -1,4 +1,4 @@
-# One co-op test run on this PC: host via Steam, client from the exe, both join, both load the Quick Save.
+﻿# One co-op test run on this PC: host via Steam, client from the exe, both join, both load the Quick Save.
 # usage: coop_run.ps1 <tag> [menu] [probe] [nopause] [aighost] [manual] [test=<name>] [wait=N]
 #   menu:  start the session through the Co-op pages (Host / Join / Load Game) instead of console commands
 #   probe: also install the probe scripts (on-screen/log probe, door and loot watch)
@@ -15,7 +15,8 @@ $M = "$G\mods-src\_coop\mp2.ps1"   # NOTE: PowerShell names ignore case - never 
 $SG = Join-Path $env:USERPROFILE 'Saved Games\Nightdive Studios\Thief Remastered'
 . $T   # the harness, loaded once into this process: tg / tgp run its commands without starting a process each
 # a picture of that copy's own window (no focus change; works while the other copy covers it)
-function Shot([int]$id, [string]$name) { if (Get-Process -Id $id -ErrorAction SilentlyContinue) { $r = tgp $id wshot "$Q\$tag`_$name.png" 1280; "shot $name $(Get-Date -Format HH:mm:ss.fff)" + $(if ($TGRC) { " ($r)" } else { '' }) } }
+$shotW = 1280; foreach ($opt in $args) { if ("$opt" -match '^shotw=(\d+)$') { $shotW = [int]$Matches[1] } }   # shotw=N: picture width (borders need full size)
+function Shot([int]$id, [string]$name) { if (Get-Process -Id $id -ErrorAction SilentlyContinue) { $r = tgp $id wshot "$Q\$tag`_$name.png" $shotW; "shot $name $(Get-Date -Format HH:mm:ss.fff)" + $(if ($TGRC) { " ($r)" } else { '' }) } }
 function CoopLog([int]$id) { $f = "$SG\tfcoop_$id.log"; if (Test-Path $f) { $fs = [System.IO.File]::Open($f, 'Open', 'Read', 'ReadWrite'); $sr = New-Object System.IO.StreamReader -ArgumentList $fs; $t = $sr.ReadToEnd(); $sr.Close(); $t } }
 # TgP <pid> <cmd> ... below is the harness's own tgp (PowerShell names ignore case)
 # keys: names (up/down/left/right/enter/esc/tab) or hex scan codes IN QUOTES ('14D' unquoted is the number 14)
@@ -108,7 +109,8 @@ try {
   $A = (Get-Process -Name Thief1Remastered | Sort-Object StartTime | Select-Object -First 1).Id; "host A pid $A"
   if ($menu) {
     "--- host: Co-op > Host"
-    OpenCoop $A; $mark = tgLogSize "tfcoop_$A.log"; KeyP $A enter
+    OpenCoop $A; Start-Sleep -Milliseconds 400; Shot $A 'coop_first'   # the page before Host / Join
+    $mark = tgLogSize "tfcoop_$A.log"; KeyP $A enter
     WaitLog $A $mark 'session: listening' 5 'host listening'; Start-Sleep -Milliseconds 300
     Shot $A 'host_page'
     if ($args -contains 'invite') {   # v18: Invite Friend (first button) opens the Steam overlay's invite list
@@ -154,8 +156,8 @@ try {
       "--- host: Settings, change the first line, back"
       KeyP $A 150 2; KeyP $A 1C; Start-Sleep -Seconds 1          # Load Game, New Game, Settings
       Shot $A 'host_settings'
-      if ($args -contains 'skinpage') {   # v17: Tab to the skin row (8th), Enter twice: the picture follows the choice
-        KeyP $A 0F 8; Start-Sleep -Milliseconds 400; Shot $A 'host_skin0'
+      if ($args -contains 'skinpage') {   # v17: Tab to the skin row (9th since the UPnP row), Enter twice: the picture follows the choice
+        KeyP $A 0F 9; Start-Sleep -Milliseconds 400; Shot $A 'host_skin0'
         KeyP $A 1C; Start-Sleep -Milliseconds 900; Shot $A 'host_skin1'
         KeyP $A 1C; Start-Sleep -Milliseconds 900; Shot $A 'host_skin2'
         KeyP $A 0F 1; KeyP $A 1C; Start-Sleep -Milliseconds 900; Shot $A 'host_colour1'   # Tab to Colour, Enter
@@ -219,6 +221,12 @@ try {
   if ($cerr) { "SCRIPT COMPILE ERROR:"; $cerr | ForEach-Object { '  ' + $_.Line }; throw 'a script did not compile' }
   if ($args -contains 'joinonly') {
     Shot $B 'client_end'; Shot $A 'host_end'
+  } elseif ($args -contains 'test=hudtag') {
+    # the name tag (small letters, no box): the client steps 8 ft ahead of the host
+    $markB = tgLogSize "tfcoop_$B.log"
+    WaitLog $B $markB 'hud test: client stepped' 30 'client stepped ahead'
+    Start-Sleep -Seconds 2
+    Shot $A 'tag_host'; Shot $B 'tag_client'
   } elseif ($args -contains 'hudtest') {
     # with test=hud (v14 HUD): the client steps 8 ft ahead on the open street, then the host's script turns it a
     # quarter left every 3 s - the client is on its right, behind, on its left, then ahead (name tag) again

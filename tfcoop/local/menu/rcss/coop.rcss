@@ -135,8 +135,8 @@ coop_row {
     nav: auto;
     tab-index: auto;
     display: block;
-    height: 42dp;
-    line-height: 42dp;
+    height: 38dp;
+    line-height: 38dp;
     padding: 0dp 12dp;
     font-size: 25dp;
     color: var(--button-color);
@@ -169,6 +169,14 @@ coop_lists, coop_extra {
     display: block;
 }
 
+/* v19: the Settings groups (host's lines, your own lines) */
+coop_lists coop_heading {
+    margin-top: 10dp;
+    margin-bottom: 4dp;
+    font-size: 22dp;
+    color: #b8ab8c;
+}
+
 coop_help {
     display: block;
     margin-top: 14dp;
@@ -195,7 +203,18 @@ coop_thumb {
     top: 0dp;
     width: 200dp;
     height: 150dp;
-    border: 1dp #6b5a33;
+}
+
+/* a picture's frame: its own layer drawn over the picture (as a border of the box, the picture covered its right
+   and bottom edges) */
+coop_frame {
+    display: block;
+    position: absolute;
+    left: 0dp;
+    top: 0dp;
+    right: 0dp;
+    bottom: 0dp;
+    border: 2dp #6b5a33;
 }
 
 coop_thumb thief_saveimg {
@@ -327,10 +346,20 @@ coop_skinprev {
     width: 300dp;
     height: 230dp;
     margin: 10dp 16dp 4dp 0dp;
-    border: 1dp #6b5a33;
+    position: relative;
+    overflow: hidden;
 }
 
 coop_skinprev img {
+    display: block;
     width: 300dp;
     height: 230dp;
+}
+
+/* v19: a page with one button (Settings: Done) - it is first AND last, and the game's .last rule gave it the bottom
+   tile only: no top. This tile has both ends (make_hud_art.py, from the game's own @2x tiles). */
+main_link.first.last {
+    decorator: image(/menu/assets/coop_buttontile_single.png);
+    padding: 27dp 65dp 27dp 65dp;
+    line-height: 58dp;
 }

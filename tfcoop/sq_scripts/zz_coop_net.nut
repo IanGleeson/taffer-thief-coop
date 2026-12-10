@@ -349,27 +349,45 @@ function TfcKoSource()
 }
 
 // v16 (user, hands-on session u2: "host is stuck"): both players start on the same spot of the same save, so the
-// client's solid avatar stands inside the host. Once the partner is in, the client steps 3 ft aside, to the first
-// side with clear floor and no wall in between.
+// client's solid avatar stands inside the host. v19 (user: "when we spawn in co-op we occupy the same space"): the
+// client steps 4 ft aside as its mission starts (TfcSpreadEarly, from BeginScript: the level is enough, the host
+// starts on this same spot), before anyone sees the two together; was 3 ft (shoulder to shoulder), and only after
+// the partner was in and a second had passed. TfcSpread stays as the check once the partner is in.
+const TFC_SPREAD_FT = 4.0;
+
+// one step to the first side with no wall in between and floor below; true if it moved
+function TfcSpreadStep(plr, av, why)
+{
+    local me = Object.Position(plr), f = TFC_SPREAD_FT;
+    foreach (off in [vector(0, -f, 0), vector(0, f, 0), vector(-f, 0, 0), vector(f, 0, 0)]) {   // right, left, back, ahead
+        local to = Object.ObjectToWorld(plr, off), hit = vector(), obj = object();
+        if (Engine.ObjRaycast(me, to, hit, obj, 1, 0, plr, av) != 0) continue;                      // something in the way
+        local fl = vector();
+        if (Engine.ObjRaycast(to, to - vector(0, 0, 6), fl, obj, 1, 0, plr, av) != 1) continue;     // no floor below
+        Object.Teleport(plr, to, Object.Facing(plr));
+        TfcNetLog(format("spread: %s - stepped %s", why, (off.y < 0) ? "right" : (off.y > 0) ? "left" : (off.x < 0) ? "back" : "ahead"));
+        return true;
+    }
+    TfcNetLog("spread: " + why + " - no clear spot beside");
+    return false;
+}
+
+function TfcSpreadEarly(plr)
+{
+    if (Networking.MyPlayerNum() != 2 || TfcQ("tp_coop_kit") == 1) return;   // the client's shop run isn't a mission
+    TfcSpreadStep(plr, 0, "mission start, the host starts on this spot");
+}
+
 function TfcSpread(plr)
 {
     if (Networking.MyPlayerNum() != 2) { ::TfcNet.spread <- true; return; }
     local av = TfcPartnerAvatar();
     if (!av || TfcQ("tp_coop_sync") != 1) return;   // not in yet: try again next second
     ::TfcNet.spread <- true;
-    local me = Object.Position(plr), d = me - Object.Position(av);
+    local d = Object.Position(plr) - Object.Position(av);
     d.z = 0;
-    if (d.Length() > 2.0) return;   // not on top of each other
-    foreach (off in [vector(0, -3, 0), vector(0, 3, 0), vector(-3, 0, 0), vector(3, 0, 0)]) {   // right, left, back, ahead
-        local to = Object.ObjectToWorld(plr, off), hit = vector(), obj = object();
-        if (Engine.ObjRaycast(me, to, hit, obj, 1, 0, plr, av) != 0) continue;                      // something in the way
-        local fl = vector();
-        if (Engine.ObjRaycast(to, to - vector(0, 0, 6), fl, obj, 1, 0, plr, av) != 1) continue;     // no floor below
-        Object.Teleport(plr, to, Object.Facing(plr));
-        TfcNetLog(format("spread: the client started inside the host - stepped %s", (off.y < 0) ? "right" : (off.y > 0) ? "left" : (off.x < 0) ? "back" : "ahead"));
-        return;
-    }
-    TfcNetLog("spread: no clear spot beside the host");
+    if (d.Length() > 2.5) return;   // not on top of each other
+    TfcSpreadStep(plr, av, "still inside the host");
 }
 
 // v16: our shots' flights, 10 times a second, until each comes to rest. Each copy flies its own twin of a shot from
@@ -485,7 +503,7 @@ function TfcClaimFromPartner(o)   // the partner started using o
 // Each machine handles its own player's death and tells the other one (TfcDead / TfcAlive broadcasts).
 // v14 HUD state (the HUD itself is further down, before ZZCoopNet)
 ::TfcHud <- { marker = "both", msgs = [], bms = null, arrows = {}, live = false, name = "", seen = true, seenAt = 0, drawn = 0,
-              logged = {} };
+              logged = {}, fontBm = null, fontK = 0.0 };
 
 function TfcHudSetMarker(v, from)
 {
@@ -1559,6 +1577,8 @@ function TfcHudRelease()
     H.bms = null;
     foreach (i, bm in H.arrows) if (bm >= 0) try { DarkOverlay.FlushBitmap(bm); } catch (e) {}
     H.arrows = {};
+    if (H.fontBm != null && H.fontBm >= 0) try { DarkOverlay.FlushBitmap(H.fontBm); } catch (e) {}
+    H.fontBm = null;
 }
 
 function TfcTextSize(s)
@@ -1697,22 +1717,68 @@ function TfcDrawMarker()
     // partner behind a wall still gets the greyed name)
     local sx = int_ref(), sy = int_ref(), on = false;
     if (TfcCamSpace(head)[2] > 0.5) {
-        try { on = DarkOverlay.WorldToScreen(head, sx, sy); } catch (e) { on = false; }
+        // the tag's foot: just above the top of the head (helmets reach about 0.5 ft over this point)
+        try { on = DarkOverlay.WorldToScreen(head + vector(0, 0, 0.6), sx, sy); } catch (e) { on = false; }
         if (on) on = sx.tointeger() >= 0 && sx.tointeger() <= cw && sy.tointeger() >= 0 && sy.tointeger() <= ch;
     }
     if (on) {
         if (H.marker == "arrow") return;
-        local n = (H.name != "") ? H.name : "Partner", sz = TfcTextSize(n);
-        local top = sy.tointeger() - sz[1] - 8;
+        local n = (H.name != "") ? H.name : "Partner", small = TfcSmallSize(n);
+        local sz = (small != null) ? small : TfcTextSize(n);
+        local top = sy.tointeger() - sz[1];
         if (top < 2) top = 2; else if (top > ch - sz[1] - 2) top = ch - sz[1] - 2;
         local x = sx.tointeger() - sz[0] / 2;
         if (x < 2) x = 2; else if (x + sz[0] > cw - 2) x = cw - 2 - sz[0];
-        local bms = TfcHudBitmaps();
-        TfcBox(bms[H.seen ? 1 : 2], x - 5, top - 2, sz[0] + 10, sz[1] + 4);
-        if (H.seen) DarkOverlay.SetTextColor(240, 232, 212); else DarkOverlay.SetTextColor(150, 146, 136);
-        DarkOverlay.DrawString(n, x, top);
-        TfcHudLogOnce("tag", "name tag drawn (" + n + ") at " + x + "," + top + (H.seen ? "" : " behind a wall"));
+        if (small != null) TfcSmallDraw(n, x, top, !H.seen);
+        else {   // a letter the sheet doesn't have: the overlay's own (bigger) text
+            if (H.seen) DarkOverlay.SetTextColor(240, 232, 212); else DarkOverlay.SetTextColor(150, 146, 136);
+            DarkOverlay.DrawString(n, x, top);
+        }
+        TfcHudLogOnce("tag", "name tag drawn (" + n + ", " + ((small != null) ? "small letters" : "overlay text") + ") at " + x + "," + top + (H.seen ? "" : " behind a wall"));
     } else if (H.marker != "tag") TfcDrawArrow(head, cw, ch);
+}
+
+// The name tag's small letters: intrface/TFC_font.png, laid out by zz_coop_font.nut (make_hud_art.py). The overlay
+// can't size its text (no SetFont in the remaster), so the tag draws letter by letter with DrawSubBitmap. The
+// sheet's .mtl scales it to canvas units, and the source rectangle is taken in whatever units GetBitmapSize gives.
+function TfcFontBitmap()
+{
+    local H = ::TfcHud;
+    if (H.fontBm == null) {
+        local bm = -1;
+        try { bm = DarkOverlay.GetBitmap("TFC_font", "intrface\\"); } catch (e) {}
+        local w = int_ref(), h = int_ref(), k = 0.0;
+        if (bm >= 0) { DarkOverlay.GetBitmapSize(bm, w, h); k = w.tointeger().tofloat() / ::TFC_FONT.w; }
+        H.fontBm = bm; H.fontK = k;
+        TfcHudLogOnce("font", format("letter sheet bitmap %d, size %dx%d (source units %.2f per pixel)", bm, w.tointeger(), h.tointeger(), k));
+    }
+    return (H.fontBm >= 0 && H.fontK > 0) ? H.fontBm : -1;
+}
+
+// [width, height] in canvas units, or null when the sheet is missing or lacks a letter
+function TfcSmallSize(s)
+{
+    if (!("TFC_FONT" in getroottable()) || TfcFontBitmap() < 0) return null;
+    local F = ::TFC_FONT, w = 0.0;
+    foreach (c in s) { if (c < F.first || c > F.last) return null; w += F.adv[c - F.first]; }
+    return [(w / F.px + 0.5).tointeger(), F.cellH / F.px];
+}
+
+function TfcSmallDraw(s, x, y, grey)
+{
+    local F = ::TFC_FONT, H = ::TfcHud, bm = H.fontBm, k = H.fontK, at = x.tofloat() - F.pad.tofloat() / F.px;
+    local sw = (F.cellW * k + 0.5).tointeger(), sh = (F.cellH * k + 0.5).tointeger();
+    foreach (c in s) {
+        local i = c - F.first;
+        if (c != ' ') {
+            // whole canvas units only: the rest of the position picks the copy of the letter moved by that much
+            local ux = floor(at), ph = ((at - ux) * F.phases + 0.5).tointeger();
+            if (ph >= F.phases) { ux += 1; ph = 0; }
+            local row = ((grey ? F.phases : 0) + ph) * F.rows + i / F.cols, col = i % F.cols;
+            DarkOverlay.DrawSubBitmap(bm, ux.tointeger(), y, (col * F.cellW * k + 0.5).tointeger(), (row * F.cellH * k + 0.5).tointeger(), sw, sh);
+        }
+        at += F.adv[i] / F.px;
+    }
 }
 
 class TfcHudOverlay extends IDarkOverlayHandler
@@ -1722,6 +1788,13 @@ class TfcHudOverlay extends IDarkOverlayHandler
         ::TfcHud.drawn++;
         try { TfcDrawMarker(); } catch (e) { TfcHudLogOnce("markerr", "marker error " + e); }
         try { TfcDrawPanel(); } catch (e) { TfcHudLogOnce("panelerr", "panel error " + e); }
+        if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "hudtag" && TfcFontBitmap() >= 0)   // every letter, both colours (sheet edges)
+            for (local g = 0; g < 2; g++)
+                for (local k = 0; k < 2; k++) {
+                    local t = "";
+                    for (local c = 33 + k * 47; c < 80 + k * 47 && c <= 126; c++) t += c.tochar();
+                    TfcSmallDraw(t, 10, 40 + (g * 2 + k) * 12, g == 1);
+                }
     }
 }
 
@@ -2665,6 +2738,7 @@ class ZZCoopNet extends SqRootScript
         }
         TfcSlog("begin script: multiplayer " + Networking.IsMultiplayer() + ", player " + Networking.MyPlayerNum() + ", tp_coop_kit " + TfcQ("tp_coop_kit"));
         if (Networking.IsMultiplayer()) try { TfcWaitMessage(); } catch (e) { TfcSlog("wait message: " + e); }
+        if (Networking.IsMultiplayer()) try { TfcSpreadEarly(self); } catch (e) { TfcNetLog("spread error " + e); }   // v19
         if (Networking.IsMultiplayer()) try { Debug.Command("tfcoop_ids", Object.Named("Knockout") + ""); } catch (e) {}   // v16
         if (Networking.IsMultiplayer() || TfcQ("tp_coop_kit")) SetOneShotTimer("TfcNetStart", 0.05);
     }
@@ -2722,7 +2796,7 @@ class ZZCoopNet extends SqRootScript
             try { TfcBodyList(self); } catch (e) { TfcNetLog("body list error " + e); }
             try { TfcLinkPoll(self); } catch (e) { TfcNetLog("link poll error " + e); }
             try { TfcWaitOver(); } catch (e) {}
-            if (::TfcNet.tick >= 2 && !("spread" in ::TfcNet)) try { TfcSpread(self); } catch (e) { TfcNetLog("spread error " + e); }
+            if (!("spread" in ::TfcNet)) try { TfcSpread(self); } catch (e) { TfcNetLog("spread error " + e); }
             try { TfcKoSource(); } catch (e) { TfcNetLog("knockout stand-in error " + e); }
             if (::TfcNet.tick % 3 == 1) try { TfcMeleeReport(self); } catch (e) {}   // v16
             ::TfcHud.live = Networking.NumPlayers() >= 2 && TfcQ("tp_coop_sync") == 1;
@@ -2779,14 +2853,14 @@ class ZZCoopNet extends SqRootScript
                     // the mission and the client's mission must end as complete too
                     if (Networking.MyPlayerNum() == 2) { TfcNetLog("test: client quick save"); Debug.Command("quick_save", ""); }
                     else SetOneShotTimer("TfcTestWin", 8.0);
-                } else if (::TFC_TEST == "hud") {
+                } else if (::TFC_TEST == "hud" || ::TFC_TEST == "hudtag") {
                     // HUD test: the client steps 8 ft ahead on the open street (the die_body spot), then the host
                     // turns a quarter left every 3 s: the client is on its right, behind, left, then ahead again
                     if (Networking.MyPlayerNum() == 2) {
                         Object.Teleport(self, Object.ObjectToWorld(self, vector(8.0, 0, 0)), Object.Facing(self));
                         TfcSlog("hud test: client stepped 8 ft ahead");
-                    } else { ::TfcNet.hudPhase <- 0; ::TfcNet.hudH <- Object.Facing(self).z; }
-                } else if (::TFC_TEST != "econ" && ::TFC_TEST.find("combat") != 0 && ::TFC_TEST.find("extras") != 0 && ::TFC_TEST != "kit" && ::TFC_TEST != "testbed" && ::TFC_TEST.find("modshots") != 0 && ::TFC_TEST.find("carry") != 0 && ::TFC_TEST.find("stats") != 0 && ["avanim", "skins", "swings", "carrylook", "carryfit", "carrypose", "carryshow", "probe17", "probe17b", "probe17c", "probe18", "probe18b"].find(::TFC_TEST) == null) TfcPlaceTest(self, ::TFC_TEST);
+                    } else if (::TFC_TEST == "hud") { ::TfcNet.hudPhase <- 0; ::TfcNet.hudH <- Object.Facing(self).z; }
+                } else if (::TFC_TEST != "econ" && ::TFC_TEST.find("combat") != 0 && ::TFC_TEST.find("extras") != 0 && ::TFC_TEST != "kit" && ::TFC_TEST != "testbed" && ::TFC_TEST.find("modshots") != 0 && ::TFC_TEST.find("carry") != 0 && ::TFC_TEST.find("stats") != 0 && ["avanim", "skins", "swings", "carrylook", "carryfit", "carrypose", "carryshow", "probe17", "probe17b", "probe17c", "probe18", "probe18b", "spread"].find(::TFC_TEST) == null) TfcPlaceTest(self, ::TFC_TEST);
             }
             if (("hudPhase" in ::TfcNet) && ::TfcNet.hudPhase < 4 && ::TfcNet.tick >= 11 + 3 * ::TfcNet.hudPhase) {
                 local ph = ++::TfcNet.hudPhase;
