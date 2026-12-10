@@ -10,6 +10,7 @@
 #pragma comment(lib, "uuid.lib")
 
 static volatile LONG g_upnpState;    // 0 off, 1 working, 2 port open, 3 couldn't
+static volatile LONG g_upnpFail;     // v21, with state 3: 1 no router answered, 2 the router refused the forward
 static char g_upnpExt[64];           // the router's public address, when it says
 static volatile LONG g_upnpBusy;
 static volatile LONG g_upnpWant;     // what the session wants now: 1 forwarded, 0 not (the worker follows changes)
@@ -52,7 +53,7 @@ static void UpnpDo(int open)
     char marker[MAX_PATH]; UpnpMarker(marker, sizeof marker);
     if (FAILED(hr) || !col) {
         Log("upnp: no UPnP router answered (hr %08lX)", (unsigned long)hr);
-        if (open) InterlockedExchange(&g_upnpState, 3);
+        if (open) { InterlockedExchange(&g_upnpFail, 1); InterlockedExchange(&g_upnpState, 3); }
     } else if (open) {
         char ip[64]; wchar_t wip[64];
         OutboundIp(ip, sizeof ip);
@@ -76,6 +77,7 @@ static void UpnpDo(int open)
             }
             SysFreeString(proto); SysFreeString(client); SysFreeString(desc);
         }
+        InterlockedExchange(&g_upnpFail, ok ? 0 : ip[0] ? 2 : 1);
         InterlockedExchange(&g_upnpState, ok ? 2 : 3);
         Log("upnp: port %d %s (this PC %s, public address %s)", TFC_PORT, ok ? "forwarded" : "not forwarded", ip, g_upnpExt[0] ? g_upnpExt : "unknown");
     } else {

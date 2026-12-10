@@ -208,21 +208,34 @@ static void LinkClear(int role)
 }
 static int SesRole(void) { int r; SesLock(); r = S.role; SesUnlock(); return r; }
 static int SesPeer(void) { int r; SesLock(); r = S.peer; SesUnlock(); return r; }
-static void SesRequestEnd(int how) { SesLock(); S.reqEnd = how; SesUnlock(); }
+// v21: requests from the game thread (knockouts, stats, the mission's end, a leave) went out at the session
+// thread's next pass, up to 100 ms later. A loopback UDP socket in its select set wakes it at once.
+static SOCKET g_wake = INVALID_SOCKET;
+static struct sockaddr_in g_wakeAddr;
+static void SesWake(void)
+{
+    if (g_wake != INVALID_SOCKET) sendto(g_wake, "w", 1, 0, (struct sockaddr *)&g_wakeAddr, sizeof g_wakeAddr);
+}
+static void WakeOpen(void)   // session thread, at start
+{
+    SOCKET w = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (w == INVALID_SOCKET) return;
+    struct sockaddr_in a = { 0 }; int al = sizeof a;
+    a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(INADDR_LOOPBACK); a.sin_port = 0;
+    u_long nb = 1;
+    if (bind(w, (struct sockaddr *)&a, sizeof a) != 0 || getsockname(w, (struct sockaddr *)&a, &al) != 0 || ioctlsocket(w, FIONBIO, &nb) != 0) {
+        Log("session: no wake socket (error %d) - requests go out within 100 ms", WSAGetLastError()); closesocket(w); return;
+    }
+    g_wakeAddr = a;
+    g_wake = w;
+}
+static void WakeDrain(void) { char b[64]; while (recv(g_wake, b, sizeof b, 0) > 0) { } }
+static void SesRequestEnd(int how) { SesLock(); S.reqEnd = how; SesUnlock(); SesWake(); }
 
 // --- paths and files ---------------------------------------------------------------------------------
 static void SesPaths(void)
 {
-    PWSTR w = NULL;
-    char sg[MAX_PATH] = "";
-    if (SUCCEEDED(SHGetKnownFolderPath(&FOLDERID_SavedGames, 0, NULL, &w)) && w) {
-        WideCharToMultiByte(CP_ACP, 0, w, -1, sg, sizeof sg, NULL, NULL);
-        CoTaskMemFree(w);
-    } else {
-        char up[MAX_PATH];
-        if (GetEnvironmentVariableA("USERPROFILE", up, sizeof up)) _snprintf_s(sg, sizeof sg, _TRUNCATE, "%s\\Saved Games", up);
-    }
-    _snprintf_s(g_savedGames, sizeof g_savedGames, _TRUNCATE, "%s\\Nightdive Studios\\Thief Remastered", sg);
+    strcpy_s(g_savedGames, sizeof g_savedGames, SaveDir());   // v21: the folder Windows reports (dxgi_proxy.c)
     GetModuleFileNameA(NULL, g_gameDir, sizeof g_gameDir);
     char *slash = strrchr(g_gameDir, '\\');
     if (slash) *slash = 0;
@@ -859,7 +872,7 @@ static void WriteState(void)   // session thread; takes the lock itself
     PutStr(body, sizeof body, "skin", S.skin);
     PutStr(body, sizeof body, "colour", S.colour);
     PutStr(body, sizeof body, "upnp", S.upnp);
-    Put(body, sizeof body, "upnpstate = %ld, ", (long)g_upnpState);
+    Put(body, sizeof body, "upnpstate = %ld, upnpfail = %ld, ", (long)g_upnpState, (long)g_upnpFail);
     PutStr(body, sizeof body, "extip", g_upnpExt);
     PutStr(body, sizeof body, "mystats", S.myStats); PutStr(body, sizeof body, "pstats", S.pStats);
     Put(body, sizeof body, "plive = { %d, %d, %d }, ", S.pLive[0], S.pLive[1], S.pLive[2]);
@@ -1196,7 +1209,8 @@ static void PumpRx(void)
 {
     char buf[65536];
     int k = recv(g_conn, buf, sizeof buf, 0);
-    if (k <= 0) { PartnerGone("%s has lost connection."); return; }
+    // v21: the Steam link dropped the partner after 30 s of silence: say so, like the direct connection does
+    if (k <= 0) { PartnerGone(g_tunDownWhy == 1 ? "%s has timed out." : "%s has lost connection."); return; }
     g_lastRx = GetTickCount64();
     if (g_rxLen + (size_t)k > g_rxCap) {
         size_t cap = g_rxCap ? g_rxCap : 65536;
@@ -1292,7 +1306,7 @@ static void DoStart(const char *spec)
 
 static void SesRequestRelay(void)   // game thread: the relay save is written
 {
-    SesLock(); strcpy_s(S.startSpec, sizeof S.startSpec, "relay"); S.reqStart = 1; SesUnlock();
+    SesLock(); strcpy_s(S.startSpec, sizeof S.startSpec, "relay"); S.reqStart = 1; SesUnlock(); SesWake();
 }
 
 static DWORD WINAPI SessionThread(LPVOID unused)
@@ -1301,6 +1315,7 @@ static DWORD WINAPI SessionThread(LPVOID unused)
     WSADATA wd;
     if (WSAStartup(MAKEWORD(2, 2), &wd) != 0) { Log("session: WSAStartup failed"); return 0; }
     CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    WakeOpen();   // v21
     SesPaths();
     CleanOldStateFiles();
     SesLock();
@@ -1470,9 +1485,11 @@ static DWORD WINAPI SessionThread(LPVOID unused)
         if (g_conn != INVALID_SOCKET) FD_SET(g_conn, &r);
         if (g_lanHost != INVALID_SOCKET) FD_SET(g_lanHost, &r);
         if (g_lanScan != INVALID_SOCKET) FD_SET(g_lanScan, &r);
+        if (g_wake != INVALID_SOCKET) FD_SET(g_wake, &r);   // v21
         struct timeval tv = { 0, 100000 };
         if (r.fd_count) {
             if (select(0, &r, NULL, NULL, &tv) > 0) {
+                if (g_wake != INVALID_SOCKET && FD_ISSET(g_wake, &r)) WakeDrain();
                 if (g_listen != INVALID_SOCKET && FD_ISSET(g_listen, &r)) {
                     struct sockaddr_in from; int fl = sizeof from;
                     SOCKET c = accept(g_listen, (struct sockaddr *)&from, &fl);
@@ -1618,7 +1635,7 @@ static void __cdecl CmdUi(const char *arg)
     Log("session: page key %s", k);
 }
 static void __cdecl CmdPage(const char *arg) { SesLock(); S.myPage = arg && arg[0] == '1'; SesUnlock(); }
-static void __cdecl CmdHost(void) { SesLock(); S.reqHost = 1; SesUnlock(); }
+static void __cdecl CmdHost(void) { SesLock(); S.reqHost = 1; SesUnlock(); SesWake(); }
 static void __cdecl CmdJoin(const char *arg)
 {
     SesLock();
@@ -1627,12 +1644,13 @@ static void __cdecl CmdJoin(const char *arg)
     for (size_t n = strlen(p); n && p[n - 1] == ' '; n--) p[n - 1] = 0;
     S.reqJoin = 1;
     SesUnlock();
+    SesWake();
 }
 static void __cdecl CmdStart(const char *arg)
 {
-    SesLock(); strncpy_s(S.startSpec, sizeof S.startSpec, arg ? arg : "", _TRUNCATE); S.reqStart = 1; SesUnlock();
+    SesLock(); strncpy_s(S.startSpec, sizeof S.startSpec, arg ? arg : "", _TRUNCATE); S.reqStart = 1; SesUnlock(); SesWake();
 }
-static void __cdecl CmdLeave(void) { SesLock(); S.reqLeave = 1; SesUnlock(); }
+static void __cdecl CmdLeave(void) { SesLock(); S.reqLeave = 1; SesUnlock(); SesWake(); }
 // v19: tfcoop_quit (menu, just before the game's own "quit"): leave properly, so the partner reads "X left."
 // at once instead of waiting for a timeout, and the router forward comes off. Waits up to about a second on
 // the game thread; nothing to wait for outside a session.
@@ -1652,12 +1670,12 @@ static void __cdecl CmdQuit(void)
     Log("session: left for quit in %llu ms%s", GetTickCount64() - t0, g_leaveCount == before ? " (timed out)" : "");
 }
 // v19: tfcoop_note loadfail (menu, client): the host's save didn't load here; the host is told
-static void SesLoadFail(void) { SesLock(); if (S.role == R_CLIENT) S.reqLoadFail = 1; SesUnlock(); }
+static void SesLoadFail(void) { SesLock(); if (S.role == R_CLIENT) S.reqLoadFail = 1; SesUnlock(); SesWake(); }
 static void __cdecl CmdInfo(const char *arg)   // menu (tfcoop_info) or mission script (tfcoop_mission)
 {
     if (!arg) return;
     Log("session: playing \"%s\"", arg);
-    SesLock(); strncpy_s(S.info, sizeof S.info, arg, _TRUNCATE); CleanText(S.info); S.reqInfo = 1; S.dirty = 1; SesUnlock();
+    SesLock(); strncpy_s(S.info, sizeof S.info, arg, _TRUNCATE); CleanText(S.info); S.reqInfo = 1; S.dirty = 1; SesUnlock(); SesWake();
 }
 static void __cdecl CmdScan(const char *arg)
 {
@@ -1729,7 +1747,7 @@ static void SesKitArmed(void)   // the client pressed Play on its own shop scree
     SesSet("loading", "Loading the host's mission...");
     SesUnlock();
 }
-static void SesLootFinal(int loot) { SesLock(); S.reqLoot = 1; S.lootToSend = loot; SesUnlock(); }
+static void SesLootFinal(int loot) { SesLock(); S.reqLoot = 1; S.lootToSend = loot; SesUnlock(); SesWake(); }
 static int GoldCode(const char *g) { return !strcmp(g, "shared") ? 1 : !strcmp(g, "split") ? 2 : 0; }
 static int SesGoldMode(void)   // the host's setting applies to both
 {
@@ -1750,7 +1768,7 @@ static void KitFilePath(char *out, size_t n) { _snprintf_s(out, n, _TRUNCATE, "%
 // --- v12 -------------------------------------------------------------------------------------------------
 static void SesLootLive(int gold, int gems, int art)
 {
-    SesLock(); S.liveOut[0] = gold; S.liveOut[1] = gems; S.liveOut[2] = art; S.reqLive = 1; SesUnlock();
+    SesLock(); S.liveOut[0] = gold; S.liveOut[1] = gems; S.liveOut[2] = art; S.reqLive = 1; SesUnlock(); SesWake();
 }
 static void SesPartnerLive(int *v3) { SesLock(); v3[0] = S.pLive[0]; v3[1] = S.pLive[1]; v3[2] = S.pLive[2]; SesUnlock(); }
 static void SesLootMine(int *v3) { SesLock(); v3[0] = S.liveOut[0]; v3[1] = S.liveOut[1]; v3[2] = S.liveOut[2]; SesUnlock(); }
@@ -1760,6 +1778,7 @@ static void SesStimSend(int obj, int stim, float inten)
     SesLock();
     if (S.nStimOut < 16) { S.stimOut[S.nStimOut].obj = obj; S.stimOut[S.nStimOut].stim = stim; S.stimOut[S.nStimOut].inten = inten; S.nStimOut++; }
     SesUnlock();
+    SesWake();
 }
 static int SesStimTake(int *obj, int *stim, float *inten)
 {
@@ -1777,6 +1796,7 @@ static void SesCreditSend(const char *name, int amount)
     SesLock();
     if (S.nCreditOut < 32) { strcpy_s(S.creditOut[S.nCreditOut].name, sizeof S.creditOut[0].name, name); S.creditOut[S.nCreditOut].amount = amount; S.nCreditOut++; }
     SesUnlock();
+    SesWake();
 }
 static int SesCreditTake(char *name, size_t n, int *amount)
 {
@@ -1793,17 +1813,19 @@ static int SesCreditTake(char *name, size_t n, int *amount)
 static void SesStatsMine(const char *text)   // v15 (game thread): our stats changed -> partner + state file
 {
     SesLock();
-    if (strcmp(S.myStats, text) != 0) { strcpy_s(S.myStats, sizeof S.myStats, text); S.reqStats = 1; S.dirty = 1; }
+    int changed = strcmp(S.myStats, text) != 0;
+    if (changed) { strcpy_s(S.myStats, sizeof S.myStats, text); S.reqStats = 1; S.dirty = 1; }
     SesUnlock();
+    if (changed) SesWake();
 }
-static void SesShopSend(const char *text) { SesLock(); strncpy_s(S.shopOut, sizeof S.shopOut, text, _TRUNCATE); S.reqShop = 1; SesUnlock(); }
+static void SesShopSend(const char *text) { SesLock(); strncpy_s(S.shopOut, sizeof S.shopOut, text, _TRUNCATE); S.reqShop = 1; SesUnlock(); SesWake(); }
 static void SesGearSend(const char *text)
 {
     size_t n = strlen(text) + 1;
     char *c = (char *)malloc(n);
     if (!c) return;
     memcpy(c, text, n);
-    SesLock(); free(S.gearOut); S.gearOut = c; S.reqGear = 1; SesUnlock();
+    SesLock(); free(S.gearOut); S.gearOut = c; S.reqGear = 1; SesUnlock(); SesWake();
 }
 static void GearPath(int slot, char *out, size_t n) { _snprintf_s(out, n, _TRUNCATE, "%s\\tfcoop_gear_%d.txt", g_savedGames, slot); }
 static void GearSaveFor(int slot)   // host: keep the client's latest gear with this save
@@ -1840,6 +1862,7 @@ static void GearLoadFor(int slot)   // host, session thread: before the save goe
 }
 static void KitFromText(const char *t)   // client, session thread: gear for the save that is about to load
 {
+    static KitQ parsed[KIT_MAXQ];   // session thread only; goes into g_kitQ under its lock (v21)
     char gear[4096] = "", loot[64] = "0,0,0";
     int nq = 0;
     for (const char *ln = t; ln && *ln; ) {
@@ -1852,12 +1875,12 @@ static void KitFromText(const char *t)   // client, session thread: gear for the
         else if (line[0] == 'q' && nq < KIT_MAXQ) {
             int ty, v; char nm[48];
             if (sscanf_s(line, "q %d %d %47s", &ty, &v, nm, (unsigned)sizeof nm) == 3) {
-                strcpy_s(g_kitQ[nq].name, sizeof g_kitQ[0].name, nm); g_kitQ[nq].value = v; g_kitQ[nq].type = ty; nq++;
+                strcpy_s(parsed[nq].name, sizeof parsed[0].name, nm); parsed[nq].value = v; parsed[nq].type = ty; nq++;
             }
         }
         ln = e ? e + 1 : NULL;
     }
-    g_kitQn = nq;
+    KitQSet(parsed, nq);
     char path[MAX_PATH]; KitFilePath(path, sizeof path);
     char body[4300]; _snprintf_s(body, sizeof body, _TRUNCATE, "gear=%s\nloot=%s\n", gear, loot);
     WriteWholeFile(path, body, (DWORD)strlen(body));
@@ -1868,4 +1891,4 @@ static void KitFromText(const char *t)   // client, session thread: gear for the
 // v13: tfcoop_where 3|0 (menu): we are in our own briefing/shop (3) or not (0)
 static void SesWhere(int w) { SesLock(); S.myWhere = w; S.dirty = 1; SesUnlock(); }   // 3 briefing/shop, 0 none, -1 End Game (v20)
 static int SesPartnerState(void) { int s; SesLock(); s = S.peer ? S.partnerState : 0; SesUnlock(); return s; }   // v20
-static void SesRequestDrop(void) { SesLock(); S.reqDrop = 1; SesUnlock(); }   // v20
+static void SesRequestDrop(void) { SesLock(); S.reqDrop = 1; SesUnlock(); SesWake(); }   // v20

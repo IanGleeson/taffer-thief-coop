@@ -98,14 +98,48 @@ function tfcoop.fill_notice(doc)
     end
 end
 
--- The waiting dialog (dialog_coop_wait.rml) on the client's own shop screen.
-function tfcoop.fill_wait(doc)
-    local st = tfcoop.read_state()
+-- The waiting dialog (dialog_coop_wait.rml) on the client's own shop screen. v21: says what the host is doing
+-- (their reported state) and how long this has taken; Leave ends the co-op session and keeps the shop.
+local function wait_text(st)
     local host = (st ~= nil and st.peername ~= nil and st.peername ~= "") and st.peername or "The host"
+    host = string.gsub(string.gsub(string.gsub(host, "&", "&amp;"), "<", "&lt;"), ">", "&gt;")
+    local ps = st ~= nil and st.pstate or 0
+    local t
+    if ps == 3 then
+        t = host .. " is still in the briefing or the shop. Your mission starts when theirs does."
+    elseif ps == 4 then
+        t = host .. " is loading the mission. Yours starts in a moment."
+    elseif ps == 1 or ps == 2 then
+        t = host .. " is in the mission. Yours starts as soon as it arrives."
+    else
+        t = host .. " is in the menus. Your mission starts when theirs does."
+    end
+    local secs = math.floor((tfcoop.wait_ticks or 0) / 4)
+    if secs >= 5 then
+        t = t .. string.format("<br/><br/>Waiting %d:%02d", math.floor(secs / 60), secs % 60)
+    end
+    return t
+end
+
+function tfcoop.fill_wait(doc)
+    tfcoop.wait_ticks = 0
+    tfcoop.wait_doc = doc
+    tfcoop.wait_last = nil
     local el = doc:GetElementById("coop_wait_text")
     if el ~= nil then
-        el.inner_rml = host .. " is still getting ready. Your mission starts as soon as theirs does."
+        tfcoop.wait_last = wait_text(tfcoop.read_state())
+        el.inner_rml = tfcoop.wait_last
     end
+end
+
+function tfcoop.wait_leave()
+    kex.close_dialog()
+    local st = tfcoop.read_state()
+    if st ~= nil and st.role ~= 0 then
+        kex.execute("tfcoop_leave")
+        kex.execute("net_leave")
+    end
+    tfcoop.refuse("You left the co-op game. Play starts this mission on your own.")
 end
 
 function tfcoop.wait_tick(ele)
@@ -116,6 +150,7 @@ function tfcoop.wait_tick(ele)
         ele:SetClass("b", false)
         ele:SetClass("a", true)
     end
+    tfcoop.wait_ticks = (tfcoop.wait_ticks or 0) + 1
     local on, st = tfcoop.in_session()
     if not on then   -- the host left: stay on the shop screen (Play now starts a mission alone)
         kex.close_dialog()
@@ -123,6 +158,15 @@ function tfcoop.wait_tick(ele)
     elseif st.kitready or st.savewaiting then
         kex.close_dialog()
         thief.loadout_play()
+    elseif tfcoop.wait_doc ~= nil then
+        local t = wait_text(st)
+        if t ~= tfcoop.wait_last then
+            local el = tfcoop.wait_doc:GetElementById("coop_wait_text")
+            if el ~= nil then
+                el.inner_rml = t
+                tfcoop.wait_last = t
+            end
+        end
     end
 end
 

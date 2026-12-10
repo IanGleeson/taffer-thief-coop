@@ -584,6 +584,20 @@ try {
     Start-Sleep -Seconds 20
     Shot $surv 'survivor3'
   } }
+  # v21 closewin=client|host: that copy's window is closed (as the X button / Alt+F4 do); the other should read
+  # "<name> has left the game." at once, not after the 30 s timeout
+  foreach ($opt in $args) { if ("$opt" -match '^closewin=(client|host)$') {
+    $victim = if ($Matches[1] -eq 'client') { $B } else { $A }; $surv = if ($victim -eq $A) { $B } else { $A }
+    $mk = tgLogSize "tfcoop_$surv.log"
+    "--- closing the $($Matches[1])'s window ($victim)"
+    $t0 = Get-Date
+    $ok = (Get-Process -Id $victim).CloseMainWindow()
+    while (((Get-Date) - $t0).TotalSeconds -lt 10 -and (Get-Process -Id $victim -ErrorAction SilentlyContinue)) { Start-Sleep -Milliseconds 100 }
+    "  close sent $ok; the $($Matches[1]) ran for $([int]((Get-Date) - $t0).TotalMilliseconds) ms more; still running = $([bool](Get-Process -Id $victim -ErrorAction SilentlyContinue))"
+    WaitLog $surv $mk 'has left the game' 5 'survivor read "left"'
+    $lv = "$SG\tfcoop_$victim.log"; if (Test-Path $lv) { Select-String -Path $lv -Pattern 'window:|quitting|left for quit' | ForEach-Object { "  closed copy: " + $_.Line } }
+    for ($k = 1; $k -le 5; $k++) { Start-Sleep -Seconds 2; Shot $surv "closewin_survivor$k" }
+  } }
   # menupause=client|host: that copy opens the game menu for 10 s; the other should keep playing
   foreach ($opt in $args) { if ("$opt" -match '^menupause=(client|host)$') {
     $pauser = if ($Matches[1] -eq 'client') { $B } else { $A }; $other = if ($pauser -eq $A) { $B } else { $A }
@@ -655,6 +669,17 @@ try {
       TgP $A hold 11 1500 | Out-Null; Start-Sleep -Seconds 1; Shot $A 'shopend_host2'
     } else {
     "--- client: its own briefing, Play (waits for the host)"; TgP $B toobj; KeyP $B right 3; KeyP $B enter
+    Start-Sleep -Milliseconds 1500; Shot $B 'next_client_wait'   # v21: the waiting dialog says what the host is doing
+    if ($args -contains 'waitleave') {   # v21: the client gives up waiting (Leave co-op) and stays in its own shop
+      $mkA = tgLogSize "tfcoop_$A.log"
+      Start-Sleep -Seconds 5; Shot $B 'waitleave_timer'
+      KeyP $B left 1; Start-Sleep -Milliseconds 300; Shot $B 'waitleave_focus'; KeyP $B enter
+      Start-Sleep -Milliseconds 1200; Shot $B 'waitleave_notice'
+      WaitLog $A $mkA 'has left the game' 8 'host read "left"'
+      Start-Sleep -Seconds 1; Shot $A 'waitleave_host'
+      KeyP $B enter; Start-Sleep -Milliseconds 800; KeyP $B enter   # notice closed, then Play alone
+      Start-Sleep -Seconds 12; Shot $B 'waitleave_client_alone'
+    } else {
     "--- host to play (its fresh start is relayed to the client)"
     $markB = tgLogSize "tfcoop_$B.log"; TgP $A toplay
     WaitLog $B $markB 'hook: synch done' 60 'client synched'
@@ -663,6 +688,7 @@ try {
     "--- host walks"; TgP $A hold 11 2000 | Out-Null
     Start-Sleep -Seconds 2
     Shot $B 'next_client2'; Shot $A 'next_host2'
+    }
     }
   }
   "--- run took {0:N0} s (launch to here)" -f $runClock.Elapsed.TotalSeconds

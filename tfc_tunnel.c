@@ -200,6 +200,7 @@ static volatile int g_tunGameReliable = 0;   // 1 = game datagrams on reliable c
 
 static CRITICAL_SECTION g_tunCs;
 static volatile LONG g_tunInit;
+static volatile LONG g_tunDownWhy;   // v21: why the last link went down: 1 nothing for 30 s (the session says "timed out")
 static volatile LONG g_tunStops;   // v19: stops handled (tfcoop_quit waits for its own)
 static struct {
     int kind;              // TK_*: what the current host/join uses
@@ -497,6 +498,7 @@ static int LinkUp(uint64_t peer)   // both sides: the partner is there -> socket
     if (!MakeBridge()) { closesocket(mine); closesocket(theirs); return 0; }
     SimLoad();
     T.mine = mine; T.lastRx = NowMs(); T.gameRel = -1; T.serial++;
+    InterlockedExchange(&g_tunDownWhy, 0);
     TunLock();
     T.up = 1; T.peer = peer; T.sesSide = theirs; T.sesReady = 1; T.relayed = -1;
     TunUnlock();
@@ -766,9 +768,15 @@ static void JoinPoll(void)
         }
         if (failed || r.response != 1) {
             Log("tunnel: lobby enter response %u (failed %d)", r.response, failed);
+            // EChatRoomEnterResponse; v21: the ones a player can do something about get their own line
             Fail(r.response == 2 ? "No game with that code. Codes change every time the host clicks Host: check it with them."
                  : r.response == 4 ? "That game is full."
                  : r.response == 3 || r.response == 6 ? "Steam doesn't let you join that game."
+                 : r.response == 7 ? "Steam doesn't let limited accounts join games this way. Join by address instead."
+                 : r.response == 10 ? "Steam won't let you join: the host has blocked you."
+                 : r.response == 11 ? "Steam won't let you join while you have the host blocked. Unblock them in Steam first."
+                 : r.response >= 12 && r.response <= 15 ? "Steam is turning away joins for the moment. Wait a minute and try again."
+                 : r.response == 5 ? "Steam had a problem joining that game. Try again in a moment."
                  : "Steam couldn't join that game (code %u).", r.response);
             return;
         }
@@ -1025,7 +1033,7 @@ static DWORD WINAPI TunnelThread(LPVOID unused)
         ControlPump();
         QueuePump();
         if (T.up && T.broken) LinkDown("the Steam session to the partner failed", 0);
-        if (T.up && NowMs() - T.lastRx > 30000) LinkDown("nothing from the partner for 30 s", 1);
+        if (T.up && NowMs() - T.lastRx > 30000) { InterlockedExchange(&g_tunDownWhy, 1); LinkDown("nothing from the partner for 30 s", 1); }
         // wait a little: for the bridge, the session's socket or the test link
         fd_set r; FD_ZERO(&r);
         if (T.bridge != INVALID_SOCKET) FD_SET(T.bridge, &r);

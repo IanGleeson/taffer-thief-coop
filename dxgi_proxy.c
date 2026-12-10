@@ -34,6 +34,7 @@
 #include <share.h>
 #include <tlhelp32.h>
 #include <stdlib.h>
+#pragma comment(lib, "advapi32.lib")
 
 #define FWD(name) __pragma(comment(linker, "/export:" #name "=C:\\Windows\\System32\\dxgi." #name))
 FWD(ApplyCompatResolutionQuirking)
@@ -118,17 +119,36 @@ static void Log(const char *fmt, ...)
     ReleaseSRWLockExclusive(&g_logLock);
 }
 
+// v21: the game's Saved Games folder. Windows lets the user move Saved Games (another drive, OneDrive), and the
+// game follows the move, so %USERPROFILE%\Saved Games could be the wrong folder: cam_mod.ini wasn't found there
+// and co-op stayed off without a word. The folder comes from the shell's own setting (User Shell Folders,
+// expanded); registry only, because this runs inside DllMain.
+static char g_saveDir[MAX_PATH];   // ...\Nightdive Studios\Thief Remastered
+static const char *SaveDir(void)
+{
+    if (g_saveDir[0]) return g_saveDir;
+    char sg[MAX_PATH] = ""; DWORD n = sizeof sg;
+    if (RegGetValueA(HKEY_CURRENT_USER, "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders",
+                     "{4C5C32FF-BB9D-43b0-B5B4-2D72E54EAAA4}", RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ, NULL, sg, &n) != ERROR_SUCCESS || !sg[0]) {
+        char up[MAX_PATH];
+        if (!GetEnvironmentVariableA("USERPROFILE", up, sizeof up)) return "";
+        _snprintf_s(sg, sizeof sg, _TRUNCATE, "%s\\Saved Games", up);
+    }
+    _snprintf_s(g_saveDir, sizeof g_saveDir, _TRUNCATE, "%s\\Nightdive Studios\\Thief Remastered", sg);
+    return g_saveDir;
+}
+
 static void OpenLog(void)
 {
-    char dir[MAX_PATH], path[MAX_PATH];
-    if (!GetEnvironmentVariableA("USERPROFILE", dir, sizeof dir)) return;
-    _snprintf_s(path, sizeof path, _TRUNCATE, "%s\\Saved Games\\Nightdive Studios\\Thief Remastered\\tfcoop_%lu.log",
-                dir, GetCurrentProcessId());
+    const char *dir = SaveDir();
+    char path[MAX_PATH];
+    if (!dir[0]) return;
+    _snprintf_s(path, sizeof path, _TRUNCATE, "%s\\tfcoop_%lu.log", dir, GetCurrentProcessId());
     g_log = _fsopen(path, "w", _SH_DENYNO);   // readable while the game runs
     g_logStart = GetTickCount64();
     // v9: one log per game start; remove this proxy's logs older than three days
     char pat[MAX_PATH]; WIN32_FIND_DATAA fd;
-    _snprintf_s(pat, sizeof pat, _TRUNCATE, "%s\\Saved Games\\Nightdive Studios\\Thief Remastered\\tfcoop_*.log", dir);
+    _snprintf_s(pat, sizeof pat, _TRUNCATE, "%s\\tfcoop_*.log", dir);
     HANDLE h = FindFirstFileA(pat, &fd);
     if (h != INVALID_HANDLE_VALUE) {
         FILETIME now; GetSystemTimeAsFileTime(&now);
@@ -137,7 +157,7 @@ static void OpenLog(void)
             ULONGLONG t = ((ULONGLONG)fd.ftLastWriteTime.dwHighDateTime << 32) | fd.ftLastWriteTime.dwLowDateTime;
             if (n > t && n - t > 3ull * 24 * 3600 * 10000000) {
                 char old[MAX_PATH];
-                _snprintf_s(old, sizeof old, _TRUNCATE, "%s\\Saved Games\\Nightdive Studios\\Thief Remastered\\%s", dir, fd.cFileName);
+                _snprintf_s(old, sizeof old, _TRUNCATE, "%s\\%s", dir, fd.cFileName);
                 DeleteFileA(old);
             }
         } while (FindNextFileA(h, &fd));
@@ -248,9 +268,9 @@ static volatile unsigned long g_ghostSends;
 
 static int FlagFile(const char *name)
 {
-    char dir[MAX_PATH], path[MAX_PATH];
-    if (!GetEnvironmentVariableA("USERPROFILE", dir, sizeof dir)) return 0;
-    _snprintf_s(path, sizeof path, _TRUNCATE, "%s\\Saved Games\\Nightdive Studios\\Thief Remastered\\%s", dir, name);
+    char path[MAX_PATH];
+    if (!SaveDir()[0]) return 0;
+    _snprintf_s(path, sizeof path, _TRUNCATE, "%s\\%s", SaveDir(), name);
     return GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES;
 }
 
@@ -742,8 +762,27 @@ static volatile int g_kit;   // 0 none, 1 shop run armed, 2 kit taken - load pen
 static ULONGLONG g_kitSince;
 static int g_kitLeft;        // 3: the shop run's game mode ended (the load is under way)
 #define KIT_MAXQ 300
-static struct { char name[48]; int value, type; } g_kitQ[KIT_MAXQ];
+typedef struct { char name[48]; int value, type; } KitQ;
+// v21: g_kitQ is written on the session thread (KitFromText, the host's gear for its save) and read on the game
+// thread (KitRestore); g_kitLock covers both. Nothing that can fault runs while it is held.
+static KitQ g_kitQ[KIT_MAXQ];
 static int g_kitQn;
+static SRWLOCK g_kitLock = SRWLOCK_INIT;
+static void KitQSet(const KitQ *src, int n)
+{
+    AcquireSRWLockExclusive(&g_kitLock);
+    if (n > 0) memcpy(g_kitQ, src, (size_t)n * sizeof *src);
+    g_kitQn = n > 0 ? n : 0;
+    ReleaseSRWLockExclusive(&g_kitLock);
+}
+static int KitQGet(KitQ *dst)
+{
+    AcquireSRWLockShared(&g_kitLock);
+    int n = g_kitQn;
+    if (n) memcpy(dst, g_kitQ, (size_t)n * sizeof *dst);
+    ReleaseSRWLockShared(&g_kitLock);
+    return n;
+}
 static volatile int g_myLoot;   // our Garrett's loot this mission (the script reports it)
 static void SesKitArmed(void);
 static void SesLootFinal(int loot);
@@ -751,11 +790,11 @@ static int SesGoldMode(void);
 static int SesPartnerLoot(void);
 static void KitFilePath(char *out, size_t n);
 
-typedef struct { char name[48]; int value, type; } KitQ;
 static int QuestSnapshot(void **q, KitQ *out, int max);
+static KitQ g_kitUse[KIT_MAXQ];   // game thread's copy
 static void KitSnapshot(void **q)   // the client's own per-player values, before the host's mission loads
 {
-    g_kitQn = QuestSnapshot(q, (KitQ *)g_kitQ, KIT_MAXQ);
+    KitQSet(g_kitUse, QuestSnapshot(q, g_kitUse, KIT_MAXQ));
 }
 static int QuestSnapshot(void **q, KitQ *out, int max)
 {
@@ -776,6 +815,7 @@ static int QuestSnapshot(void **q, KitQ *out, int max)
             }
             (*(void (***)(void *))it)[0x20 / 8](it);
         }
+        (*(unsigned long (***)(void *))it)[0x10 / 8](it);   // v21: IQuestDataIter is an IUnknown: Release (was leaked)
     }
     return count;
 }
@@ -791,28 +831,29 @@ static void __cdecl CmdKit(const char *arg)
     void **q = NULL;
     __try { q = QuestIface(); if (q) KitSnapshot(q); } __except (EXCEPTION_EXECUTE_HANDLER) { Log("kit: reading quest values faulted"); }
     QuestRelease(q);
-    int money = 0, spent = 0;
-    for (int i = 0; i < g_kitQn; i++) {
-        if (!strcmp(g_kitQ[i].name, "DrSMoneyStart")) money = g_kitQ[i].value;
-        if (!strcmp(g_kitQ[i].name, "DrSMoneySpent")) spent = g_kitQ[i].value;
+    int money = 0, spent = 0, nk = KitQGet(g_kitUse);
+    for (int i = 0; i < nk; i++) {
+        if (!strcmp(g_kitUse[i].name, "DrSMoneyStart")) money = g_kitUse[i].value;
+        if (!strcmp(g_kitUse[i].name, "DrSMoneySpent")) spent = g_kitUse[i].value;
     }
-    Log("kit: own gear %s; %d own values (shop money %d, spent %d) - loading the host's mission", inv[0] ? inv : "(none)", g_kitQn, money, spent);
+    Log("kit: own gear %s; %d own values (shop money %d, spent %d) - loading the host's mission", inv[0] ? inv : "(none)", nk, money, spent);
     g_kit = 2;
 }
 
 static void KitRestore(void)   // game thread: the host's mission has loaded on the client
 {
     void **q = NULL;
+    int nk = KitQGet(g_kitUse);
     __try {
         q = QuestIface();
         if (q) {
-            for (int i = 0; i < g_kitQn; i++) QuestPut(q, g_kitQ[i].name, g_kitQ[i].value, g_kitQ[i].type);
+            for (int i = 0; i < nk; i++) QuestPut(q, g_kitUse[i].name, g_kitUse[i].value, g_kitUse[i].type);
             QuestPut(q, "tp_coop_kit", 2, 1);
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) { Log("kit: restoring quest values faulted"); }
     QuestRelease(q);
     __try { FadeIn(); } __except (EXCEPTION_EXECUTE_HANDLER) { }   // v12: after the black shop run
-    Log("kit: %d own values restored; the script puts the own gear back", g_kitQn);
+    Log("kit: %d own values restored; the script puts the own gear back", nk);
 }
 
 // v19 (game thread, every frame): the session ended while a shop run or the load of the host's save was
@@ -824,7 +865,7 @@ static void KitAbortCheck(void)
     g_kitAbort = 0;
     if (!g_kit || g_kit == 5) return;
     int was = g_kit;
-    g_kit = 0; g_kitQn = 0; g_kitSince = 0;
+    g_kit = 0; KitQSet(NULL, 0); g_kitSince = 0;
     void **q = NULL;
     __try { q = QuestIface(); if (q) QuestPut(q, "tp_coop_kit", 0, 1); } __except (EXCEPTION_EXECUTE_HANDLER) { }
     QuestRelease(q);
@@ -869,6 +910,11 @@ static void EconSync(void)
                 if (inSession) SesPartnerLive(live);
                 for (int i = 0; i < 3; i++) if (!QuestExists(q, lv[i]) || QuestGet(q, lv[i]) != live[i]) QuestPut(q, lv[i], live[i], 1);
             }
+            // v21: our session role for the script (1 host, 2 client): once the partner has gone the engine numbers
+            // the one player left 1, so the script can't tell a lone client from the host by its player number
+            int role = SesRole();
+            if (role || QuestExists(q, "tp_coop_role"))
+                if (!QuestExists(q, "tp_coop_role") || QuestGet(q, "tp_coop_role") != role) QuestPut(q, "tp_coop_role", role, 1);
             int sync = (g_nudged && !g_missionEnded && *(volatile int *)(g_img + RVA_PLAYER_OBJ)) ? 1 : 0;
             if (inSession || QuestExists(q, "tp_coop_sync"))
                 if (!QuestExists(q, "tp_coop_sync") || QuestGet(q, "tp_coop_sync") != sync) QuestPut(q, "tp_coop_sync", sync, 1);
@@ -1871,6 +1917,41 @@ static void ProxyProblem(const char *fmt, ...)   // the first problem is the one
     ProxyStatusWrite();
 }
 
+// --- v21: closing the window (X, Alt+F4, Windows shutting down) leaves the session first ----------------------
+// Only the menu's Quit said goodbye (tfcoop_quit); a closed window left the partner waiting for the timeout and
+// the router forward in place. The game window's procedure is wrapped: WM_CLOSE / WM_ENDSESSION run CmdQuit
+// (up to about a second) before the game's own handling. The worker checks once a second that the window it
+// wrapped is still the game's window and wraps a new one (never the same window twice: that would loop).
+static HWND g_wndHooked;
+static WNDPROC g_wndOrig;
+static int g_wndWide;
+static LRESULT CALLBACK CoopWndProc(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+    if (m == WM_CLOSE || (m == WM_ENDSESSION && w)) {
+        static volatile LONG once;
+        if (InterlockedExchange(&once, 1) == 0) {
+            Log("window: %s - leaving the session first", m == WM_CLOSE ? "closed" : "Windows is ending the session");
+            CmdQuit();
+        }
+    }
+    return g_wndWide ? CallWindowProcW(g_wndOrig, h, m, w, l) : CallWindowProcA(g_wndOrig, h, m, w, l);
+}
+static void WindowHookCheck(void)   // worker thread, once a second
+{
+    if (g_wndHooked && IsWindow(g_wndHooked)) return;
+    HWND w = NULL; EnumWindows(FindOwnWindow, (LPARAM)&w);
+    if (!w || w == g_wndHooked) return;
+    int wide = IsWindowUnicode(w) != 0;
+    WNDPROC orig = (WNDPROC)(wide ? GetWindowLongPtrW(w, GWLP_WNDPROC) : GetWindowLongPtrA(w, GWLP_WNDPROC));
+    if (!orig || orig == CoopWndProc) return;
+    g_wndOrig = orig; g_wndWide = wide;   // set before the swap: messages may arrive at once
+    LONG_PTR prev = wide ? SetWindowLongPtrW(w, GWLP_WNDPROC, (LONG_PTR)CoopWndProc) : SetWindowLongPtrA(w, GWLP_WNDPROC, (LONG_PTR)CoopWndProc);
+    char cls[64] = ""; GetClassNameA(w, cls, sizeof cls);
+    if (!prev) { Log("window: couldn't wrap the game window (%s, error %lu)", cls, GetLastError()); g_wndHooked = w; return; }
+    g_wndHooked = w;
+    Log("window: closing the game window now leaves the session first (class %s, %s)", cls, wide ? "unicode" : "ansi");
+}
+
 static DWORD WINAPI Worker(LPVOID unused)
 {
     (void)unused;
@@ -1891,6 +1972,13 @@ static DWORD WINAPI Worker(LPVOID unused)
         return 0;
     }
     Log("exe build matches; keeping the network player limit at %d", MAX_PLAYERS);
+    // v21: the join check itself reads a constant (mov ecx,4; nop2 for movzx ecx,[limit byte]): the game sets
+    // the byte back to 0 at start-up and on Close, and a join arriving before the poll below put it back was
+    // refused with "Maximum players reached". The byte is still kept at 4 for anything else that reads it.
+    {
+        static const unsigned char LIMIT_NEW[7] = { 0xB9, MAX_PLAYERS, 0x00, 0x00, 0x00, 0x66, 0x90 };
+        PatchVerified(img + RVA_LIMIT_CHECK, CHECK_BYTES, LIMIT_NEW, sizeof LIMIT_NEW, "join: player limit check (v21)");
+    }
 
     g_img = img;
     // v9: the 2-second diagnostics (queues, ghost tables, message flow) only for test runs (-multiplayer)
@@ -1929,6 +2017,7 @@ static DWORD WINAPI Worker(LPVOID unused)
             writes++;
             if (writes <= 20 || writes % 100 == 0) Log("limit byte was 0 -> set to %d (write #%lu)", MAX_PLAYERS, writes);
         }
+        if (tick % 10 == 3) WindowHookCheck();   // v21
         if (++tick % 5 == 0) {   // every 0.5 s: log the net state when it changes
             unsigned char *net = *(unsigned char * volatile *)(img + RVA_NETMAN_PTR);
             int players = -1, starts = -1, finishes = -1;
@@ -2107,9 +2196,9 @@ static int EarlyPatch(unsigned char *at, const unsigned char *expect, const unsi
 // 1 when cam_mod.ini's mod_path lists kpf:/mods/tfcoop (kernel32 only: this runs inside DllMain)
 static int CoopModEnabled(void)
 {
-    char up[MAX_PATH], path[MAX_PATH];
-    if (!GetEnvironmentVariableA("USERPROFILE", up, sizeof up)) return 0;
-    _snprintf_s(path, sizeof path, _TRUNCATE, "%s\\Saved Games\\Nightdive Studios\\Thief Remastered\\cam_mod.ini", up);
+    char path[MAX_PATH];
+    if (!SaveDir()[0]) return 0;
+    _snprintf_s(path, sizeof path, _TRUNCATE, "%s\\cam_mod.ini", SaveDir());
     char *text = NULL; DWORD size = 0;
     if (!ReadWholeFile(path, &text, &size)) return 0;
     char line[300];
@@ -2587,7 +2676,8 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
             OpenLog();
             g_verbose = viaArg || FlagFile("tfcoop_debug.txt");   // v19: before the first lines (the log limit reads it)
             unsigned char *img = (unsigned char *)GetModuleHandleW(NULL);
-            Log("tfcoop proxy v19 loaded (%s), image base %p", viaMod ? "tfcoop mod enabled" : "-multiplayer", img);
+            Log("tfcoop proxy v21 loaded (%s), image base %p", viaMod ? "tfcoop mod enabled" : "-multiplayer", img);
+            Log("start-up: Saved Games folder %s", SaveDir());
             int ok = 1;
             // the engine stops at start-up with an error dialog when it mounts a <game>\local that isn't there
             // (seen 2026-12-09 in a one-copy test without the menu files): only mount it when it exists

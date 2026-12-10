@@ -1,6 +1,7 @@
 <rml>
     <!-- Taffer's Co-op: the client pressed Play on its own shop screen before the host's mission began.
-         Polls the proxy's state and starts by itself when the host's mission arrives (modscript.lua). -->
+         Polls the proxy's state and starts by itself when the host's mission arrives (modscript.lua). v21: shows
+         what the host is doing; Leave co-op ends the session and keeps this shop. -->
     <head>
         <link type="text/template" href="tpl_dialog.rml" />
         <link type="text/rcss" href="rcss/coop.rcss" />
@@ -10,6 +11,7 @@
         <dialog_message><span id="coop_wait_text"></span></dialog_message>
         <dialog_links>
             <dialog_link onclick="kex.close_dialog()" autofocus>$back</dialog_link>
+            <dialog_link onclick="tfcoop.wait_leave()">Leave co-op</dialog_link>
         </dialog_links>
         <coop_poll class="a" onanimationend="tfcoop.wait_tick(element)" />
     </body>

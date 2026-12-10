@@ -802,6 +802,18 @@ function coop.refresh()
                 fwd = "Your router forwards port " .. tostring(st.port) .. " to this PC, so from elsewhere they can use " .. esc(st.extip) .. "."
             elseif st.upnpstate == 1 then
                 fwd = "Asking your router to forward port " .. tostring(st.port) .. "..."
+            elseif st.upnpstate == 3 then   -- v21: say why, and what still works
+                local port = tostring(st.port)
+                if st.upnpfail == 2 then
+                    fwd = "Your router refused to forward port " .. port .. " to this PC."
+                else
+                    fwd = "Your router didn't answer the request to forward port " .. port .. " (UPnP may be off in its settings)."
+                end
+                if have_code then
+                    fwd = fwd .. " From outside your network, use the code."
+                else
+                    fwd = fwd .. " From outside your network, forward port " .. port .. " (TCP and UDP) to this PC in the router's settings."
+                end
             end
             if have_code then
                 info = "Invite a Steam friend with Invite Friend, or give the other player this code: <coop_addr_text>"
