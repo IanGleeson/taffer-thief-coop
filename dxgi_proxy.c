@@ -1402,6 +1402,74 @@ static void RegisterCommands(void)   // game thread only
     Log("commands: %d tfcoop_* commands registered (command set %d)", (int)(sizeof g_cmds / sizeof g_cmds[0]), *sets - 1);
 }
 
+// Achievement log: every achievement call that would go to Steam (kexSocialAchievementsSteam Unlock, SetProgress,
+// IncrementAchievementStat, SetStat) is written to this copy's log, before the game's own checks (cheats on,
+// mods from -file) decide whether Steam is told. Shows which player's copy earns what in co-op.
+#define RVA_ACH_UNLOCK   0x2631C0u   // Unlock(this, const char *name, int user)
+#define RVA_ACH_PROGRESS 0x263870u   // SetProgress(this, const char *name, int cur, int max, int user)
+#define RVA_ACH_INCSTAT  0x263690u   // IncrementAchievementStat(this, const char *stat, const char *ach, int inc, int max, int user)
+#define RVA_ACH_SETSTAT  0x2624B0u   // SetStat(this, int user, const char *name, __int64 value, bool store)
+#define RVA_ACH_REQUEST  0x3860F0u   // cAchievementSrv::UnlockAchievement(this, const char *name): mission scripts and DLLs ask here
+static void AchStr(char *out, size_t n, ULONG_PTR p)
+{
+    out[0] = 0;
+    __try { if (p) strncpy_s(out, n, (const char *)p, _TRUNCATE); } __except (EXCEPTION_EXECUTE_HANDLER) { strcpy_s(out, n, "?"); }
+}
+static void __cdecl AchLogCall(ULONG_PTR which, ULONG_PTR a2, ULONG_PTR a3, ULONG_PTR a4)
+{
+    char s1[80], s2[80];
+    switch (which) {
+    case 0: AchStr(s1, sizeof s1, a2); Log("ach: unlock %s", s1); break;
+    case 1: AchStr(s1, sizeof s1, a2); Log("ach: progress %s %d/%d", s1, (int)a3, (int)a4); break;
+    case 2: AchStr(s1, sizeof s1, a2); AchStr(s2, sizeof s2, a3); Log("ach: add %d to stat %s (achievement %s)", (int)a4, s1, s2); break;
+    case 3: AchStr(s1, sizeof s1, a3); Log("ach: stat %s = %lld", s1, (long long)a4); break;
+    default: AchStr(s1, sizeof s1, a2); Log("ach: requested by the mission: %s", s1); break;
+    }
+}
+static int InstallAchLog(unsigned char *img, unsigned rva, int which, const unsigned char *first5, const char *what)
+{
+    unsigned char *at = img + rva;
+    if (memcmp(at, first5, 5) != 0) { Log("ach: %s bytes differ - not logged", what); return 0; }
+    unsigned char *t = (unsigned char *)AllocNear(at);
+    if (!t) { Log("ach: no memory near the exe - %s not logged", what); return 0; }
+    unsigned char *p = t;
+    *p++ = 0x51; *p++ = 0x52; *p++ = 0x41; *p++ = 0x50; *p++ = 0x41; *p++ = 0x51;   // push rcx/rdx/r8/r9
+    *p++ = 0x48; *p++ = 0x83; *p++ = 0xEC; *p++ = 0x28;                             // sub rsp,28h
+    *p++ = 0xB9; *(int *)p = which; p += 4;                                         // mov ecx,which (rdx/r8/r9 as called)
+    *p++ = 0x48; *p++ = 0xB8; *(unsigned long long *)p = (unsigned long long)(ULONG_PTR)AchLogCall; p += 8;
+    *p++ = 0xFF; *p++ = 0xD0;                                                       // call rax
+    *p++ = 0x48; *p++ = 0x83; *p++ = 0xC4; *p++ = 0x28;                             // add rsp,28h
+    *p++ = 0x41; *p++ = 0x59; *p++ = 0x41; *p++ = 0x58; *p++ = 0x5A; *p++ = 0x59;   // pop r9/r8/rdx/rcx
+    memcpy(p, first5, 5); p += 5;                                                   // original first instruction
+    *p++ = 0xFF; *p++ = 0x25; *(int *)p = 0; p += 4;                                // jmp [rip+0]
+    *(unsigned long long *)p = (unsigned long long)(ULONG_PTR)(at + 5); p += 8;
+    FlushInstructionCache(GetCurrentProcess(), t, (SIZE_T)(p - t));
+    long long rel = (long long)(t - (at + 5));
+    if (rel > 0x7FFFFFFFLL || rel < -0x80000000LL) { Log("ach: trampoline out of range - %s not logged", what); return 0; }
+    unsigned char patch[5];
+    patch[0] = 0xE9; *(int *)(patch + 1) = (int)rel;
+    HANDLE hs[1024];
+    int n = SuspendOthers(hs, 1024, at, at + sizeof patch);
+    if (n < 0) { Log("ach: could not pause the game threads - %s not logged", what); return 0; }
+    DWORD old;
+    VirtualProtect(at, sizeof patch, PAGE_EXECUTE_READWRITE, &old);
+    memcpy(at, patch, sizeof patch);
+    VirtualProtect(at, sizeof patch, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), at, sizeof patch);
+    for (int i = 0; i < n; i++) { ResumeThread(hs[i]); CloseHandle(hs[i]); }
+    return 1;
+}
+static void InstallAchLogs(unsigned char *img)
+{
+    static const unsigned char unl[5] = { 0x48, 0x89, 0x5C, 0x24, 0x18 }, prg[5] = { 0x48, 0x89, 0x74, 0x24, 0x18 },
+                               inc[5] = { 0x48, 0x89, 0x5C, 0x24, 0x10 }, sst[5] = { 0x48, 0x89, 0x5C, 0x24, 0x10 },
+                               req[5] = { 0x48, 0x89, 0x5C, 0x24, 0x08 };
+    int k = InstallAchLog(img, RVA_ACH_UNLOCK, 0, unl, "unlock") + InstallAchLog(img, RVA_ACH_PROGRESS, 1, prg, "progress")
+          + InstallAchLog(img, RVA_ACH_INCSTAT, 2, inc, "increment") + InstallAchLog(img, RVA_ACH_SETSTAT, 3, sst, "stat")
+          + InstallAchLog(img, RVA_ACH_REQUEST, 4, req, "request");
+    Log("ach: %d of 5 achievement calls logged", k);
+}
+
 static int InstallEndMissionGate(unsigned char *img)
 {
     unsigned char *at = img + RVA_END_MISSION;
@@ -2050,6 +2118,7 @@ static DWORD WINAPI Worker(LPVOID unused)
     InstallConvHook(img);
     InstallPhysGuard(img);
     InstallAssertFilter(img);
+    InstallAchLogs(img);
     if (FlagFile("tfcoop_noloop400.txt")) Log("loop: 0x400 sender disabled by flag file (old hand-copied path)");
     else if (!(g_loop400 = InstallLoopHook(img))) strcat_s(missing, sizeof missing, " network loop,");
     if (FlagFile("tfcoop_nodeathgate.txt")) Log("death: EndMission gate disabled by flag file");

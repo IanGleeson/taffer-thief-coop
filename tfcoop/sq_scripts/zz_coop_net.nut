@@ -1059,6 +1059,18 @@ function TfcEconTick(plr)
         TfcNetLog("econ: client takes 400 gold more (loot now " + TfcLootValue(o) + " in that item)");
     }
     else if (t == 12) TfcEconState(plr, "after");
+    else if (t == 7 && me == 2 && ::TFC_TEST == "statsk") {   // fresh mission start: step 6 ft towards open ground, facing it
+        local pos = Object.Position(plr), f = Object.Facing(plr), hit = vector(), go = null;
+        for (local k = 0; k < 8 && go == null; k++) {
+            local h = f.z + k * 45.0, r = h * PI / 180.0, blocked = true;
+            try { blocked = Engine.PortalRaycast(pos, pos + vector(12.0 * cos(r), 12.0 * sin(r), 0), hit); } catch (e) {}
+            if (!blocked) go = h;
+        }
+        if (go == null) go = f.z;
+        local r = go * PI / 180.0;
+        Object.Teleport(plr, pos + vector(6.0 * cos(r), 6.0 * sin(r), 0), vector(0, 0, go));
+        TfcSlog(format("stats test: client faces open ground (heading %.0f)", go));
+    }
     else if (t == 7 && me == 2 && ::TFC_TEST.find("stats") == 0)   // step away from the host's avatar (it shares the start spot)
         Object.Teleport(plr, Object.ObjectToWorld(plr, vector(8.0, 0, 0)), Object.Facing(plr));
     else if (t == 9 && me == 1 && ::TFC_TEST.find("stats") == 0) TfcStatsGuard(plr);
@@ -3206,6 +3218,11 @@ class ZZCoopNet extends SqRootScript
                     } else if (::TFC_TEST != "die_body") { ::TfcNet.walkStep <- 0; SetOneShotTimer("TfcWalk", 0.05); }   // the host walks (a trail to respawn on, something to watch)
                 } else if (::TFC_TEST == "guard") {
                     if (TfcMe() == 2) TfcGuardTest(self);
+                } else if (::TFC_TEST == "achdet") {
+                    // achievements test: the client stands on a guard's patrol route (seen), the host completes
+                    // the mission 25 s later; the proxy logs show which copy reports which achievement
+                    if (TfcMe() == 2) TfcGuardTest(self);
+                    else SetOneShotTimer("TfcTestWin", 25.0);
                 } else if (::TFC_TEST == "win") {
                     // session test: the client tries a quick save (must be refused), then the host completes
                     // the mission and the client's mission must end as complete too
