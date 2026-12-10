@@ -2063,12 +2063,13 @@ function TfcModShots2Tick(plr)
         }
     }
     if (t < 10) return;
+    local L = (::TFC_TEST == "modshots2v") ? [::TFC_MS2[0]] : (::TFC_TEST == "modshots2e") ? [::TFC_MS2[1]] : ::TFC_MS2;   // modshots2v / 2e: the vine or the Glass Eye phase alone (quick)
     local n = (t - 10) / 10, k = (t - 10) % 10;
-    if (n >= ::TFC_MS2.len()) {
-        if (me == 1 && n == ::TFC_MS2.len() && k == 0) { TfcSlog("modshots2: done"); Quest.Set("MISSION_COMPLETE", 1, eQuestDataType.kQuestDataMission); DarkGame.EndMission(); }
+    if (n >= L.len()) {
+        if (me == 1 && n == L.len() && k == 0) { TfcSlog("modshots2: done"); Quest.Set("MISSION_COMPLETE", 1, eQuestDataType.kQuestDataMission); DarkGame.EndMission(); }
         return;
     }
-    local P = ::TFC_MS2[n];
+    local P = L[n];
     if (!("ms2" in ::TfcNet)) ::TfcNet.ms2 <- { used = {}, g = 0 };
     local M = ::TfcNet.ms2;
     if (me == 1 && k == 0 && ("guard" in P) && ("aim" in ::TfcNet)) {
@@ -2082,9 +2083,16 @@ function TfcModShots2Tick(plr)
         }
     }
     if (me == 2 && k == 1) {
+        if (P.item == "TP_VineArrow") { ::TfcNet.ms2Back <- [Object.Position(plr), Object.Facing(plr)]; Object.Teleport(plr, vector(-18.0, -163.47, Object.Position(plr).z), vector(0, 0, 180));
+            TfcSlog("modshots2: client 8 ft from the stone wall (Bafford start, the single-player vine test's spot)"); }   // stone at eye height: room to hang
         foreach (l in Link.GetAll("Contains", plr)) { local o = sLink(l).dest; if (Object.InheritsFrom(o, P.item)) { DarkUI.InvSelect(o); break; } }
         TfcSlog("modshots2: phase " + n + " " + P.item + " ready (" + (("thrown" in P) ? "throw" : "fire") + ")");
     }
+    if (me == 1 && k == 2 && P.item == "TP_VineArrow") {   // out of the client's line of fire: 6 ft behind it (it faces -x)
+        local av = TfcPartnerAvatar();
+        if (av) { local q = Object.Position(av); Object.Teleport(plr, vector(q.x + 6.0, q.y, Object.Position(plr).z), vector(0, 0, 180)); TfcSlog("modshots2: host stepped behind the client"); }
+    }
+    if (me == 2 && k == 8 && ("ms2Back" in ::TfcNet)) { Object.Teleport(plr, ::TfcNet.ms2Back[0], ::TfcNet.ms2Back[1]); delete ::TfcNet.ms2Back; }   // back where the darts aim from
     if (k == 7) {
         local line = "modshots2: phase " + n + " " + P.item + " in the world:" + TfcMs2Find(P.item);
         if (P.item == "TP_GlassEye") line += " | stand-ins:" + TfcMs2Find("TP_GlassEye");
@@ -2789,7 +2797,7 @@ class ZZCoopNet extends SqRootScript
             }
             try { TfcDetectWatch(); } catch (e) {}   // v16 polish
             if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "modshots") try { TfcModShotsTick(self); } catch (e) { TfcNetLog("modshots error " + e); }
-            if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "modshots2") try { TfcModShots2Tick(self); } catch (e) { TfcNetLog("modshots2 error " + e); TfcSlog("modshots2 error " + e); }
+            if (("TFC_TEST" in getroottable()) && ::TFC_TEST.find("modshots2") == 0) try { TfcModShots2Tick(self); } catch (e) { TfcNetLog("modshots2 error " + e); TfcSlog("modshots2 error " + e); }
             if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "carry") try { TfcCarryTick(self); } catch (e) { TfcNetLog("carry error " + e); }
             if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "carryk") try { TfcCarryKTick(self); } catch (e) { TfcNetLog("carryk error " + e); }
             if (("TFC_TEST" in getroottable()) && ["avanim", "skins", "swings", "carrylook", "carryfit", "carrypose", "carryshow", "probe17", "probe17b", "probe17c", "probe18", "probe18b"].find(::TFC_TEST) != null) try { TfcAvAnimTick(self); } catch (e) { TfcSlog("avanim error " + e); }
@@ -3027,6 +3035,10 @@ class ZZShotWatch extends SqRootScript
                     Object.Archetype(self), p.x, p.y, p.z, f.x, f.y, f.z, v.x, v.y, v.z, self));
                 ::TfcNet.tracking[self] <- { n = 0, still = false };   // its flight goes to the other copy as it happens
                 SendMessage(plr, "TfcTrackStart");
+                // v18: tell the shot's own scripts it is ours and away. On a co-op client a fired arrow never gets
+                // OnBeginScript (it comes as a copy of the inventory stack, probe run m16), so mods that set a shot up
+                // there (Vine Arrows) can do it on this message instead.
+                SendMessage(self, "TfcOwnShot");
                 return;
             }
         }

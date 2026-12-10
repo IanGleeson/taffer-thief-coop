@@ -309,14 +309,15 @@ try {
     WaitLog $B $markB 'modshots: TP_FlareArrow ready' 40 'flare arrow on the bow'
     Start-Sleep -Milliseconds 1500; $r = TgP $B lhold 1400; Start-Sleep -Milliseconds 2500; Shot $B 'mod_flare_client'; Shot $A 'mod_flare_host'
     WaitLog $A $markA 'modshots: done' 40 'done'
-  } elseif ($args -contains 'modshots2') {
+  } elseif (($args -contains 'modshots2') -or ($args -contains 'modshots2v') -or ($args -contains 'modshots2e')) {
     # v18, with test=modshots2: the client uses Decoy Bell, Sleep Dart, Marking Dart, Vine Arrow and Glass Eye (TfcModShots2Tick)
     $markA = tgLogSize "tfcoop_$A.log"
-    for ($i = 0; $i -lt 5; $i++) {
+    $nPh = if (($args -contains 'modshots2v') -or ($args -contains 'modshots2e')) { 1 } else { 5 }   # modshots2v / 2e: one phase alone
+    for ($i = 0; $i -lt $nPh; $i++) {
       $markB = tgLogSize "tfcoop_$B.log"
       WaitLog $B $markB "modshots2: phase $i .* ready" 40 "phase $i ready"
       $ln = (CoopLog $B) -split "`n" | Where-Object { $_ -match "modshots2: phase $i .* ready" } | Select-Object -Last 1
-      if ($ln -match '\(throw\)') { Start-Sleep -Milliseconds 1200; $r = TgP $B rhold 300 } else { Start-Sleep -Milliseconds 1500; $r = TgP $B lhold 1400 }
+      if ($ln -match '\(throw\)') { Start-Sleep -Milliseconds 1200; $r = TgP $B rhold 300 } else { Start-Sleep -Milliseconds 1500; $r = TgP $B lhold 2500 }   # a full draw
       Start-Sleep -Milliseconds 2500; Shot $B "ms2_p${i}_client"; Shot $A "ms2_p${i}_host"
     }
     WaitLog $A $markA 'modshots2: done' 40 'done'
