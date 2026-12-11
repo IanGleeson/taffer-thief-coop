@@ -10,7 +10,7 @@
 #   shot <png> [w]            screenshot of the primary screen
 #   kill                      close all Thief instances
 $cmd = $args[0]; $a1 = $args[1]; $a2 = $args[2]
-$G = 'd:\SteamLibrary\steamapps\common\Thief The Dark Project Remastered'
+$G = 'd:\SteamLibrary\steamapps\common\Thief The Dark Project Remastered'; if ($env:TFCOOP_GAME) { $G = $env:TFCOOP_GAME }   # a test copy of the game
 Add-Type -AssemblyName System.Drawing, System.Windows.Forms
 Add-Type @"
 using System;

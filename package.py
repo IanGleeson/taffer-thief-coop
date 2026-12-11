@@ -63,4 +63,8 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    if len(sys.argv) == 3 and sys.argv[1] == '--kpf':   # just the kpf, to that path (modtest.ps1: the test copy's mods\)
+        open(sys.argv[2], 'wb').write(kpf_bytes())
+        print(f'{sys.argv[2]}: kpf written')
+    else:
+        main()

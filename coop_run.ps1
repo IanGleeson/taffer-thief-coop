@@ -7,11 +7,13 @@
 # (the proxy patches what -local / -lg-unset no_network / -lg-set net_media=lan used to do).
 $tag = $args[0]; $nopause = ($args -contains 'nopause'); $probe = ($args -contains 'probe'); $menu = ($args -contains 'menu')
 $wait = 0; foreach ($opt in $args) { if ("$opt" -match '^wait=(\d+)$') { $wait = [int]$Matches[1] } }   # wait=N: watch both copies N more seconds (shots every 10 s)
-$G = 'd:\SteamLibrary\steamapps\common\Thief The Dark Project Remastered'
-$T = "$G\_dromed\tools\tg.ps1"
+$SRC = 'd:\SteamLibrary\steamapps\common\Thief The Dark Project Remastered'   # sources and tools (always the real tree)
+# the game folder the run uses: TFCOOP_GAME = a test copy (hardlinked game files, see make_testgame.py), else the real one
+$G = if ($env:TFCOOP_GAME) { $env:TFCOOP_GAME } else { $SRC }
+$T = "$SRC\_dromed\tools\tg.ps1"
 $Q = Join-Path $env:TEMP 'tfcoop_runs'          # screenshots
 New-Item -ItemType Directory -Force $Q | Out-Null
-$M = "$G\mods-src\_coop\mp2.ps1"   # NOTE: PowerShell names ignore case - never use $m, $t, $q, $g for anything else
+$M = "$SRC\mods-src\_coop\mp2.ps1"   # NOTE: PowerShell names ignore case - never use $m, $t, $q, $g for anything else
 $SG = Join-Path $env:USERPROFILE 'Saved Games\Nightdive Studios\Thief Remastered'
 . $T   # the harness, loaded once into this process: tg / tgp run its commands without starting a process each
 # a picture of that copy's own window (no focus change; works while the other copy covers it)
@@ -77,15 +79,15 @@ function OpenCoop([int]$id) {
 if (Get-Process -Name Thief1Remastered -ErrorAction SilentlyContinue) { "Thief already running - abort"; exit 1 }
 if (Test-Path "$G\res") { "res\ already exists - abort (the run stages the tfcoop package there)"; exit 1 }
 if (Test-Path "$G\local") { "local\ already exists - abort (the run installs the co-op menu there)"; exit 1 }
-Copy-Item "$G\mods-src\_coop\dxgi.dll" "$G\dxgi.dll" -Force
+Copy-Item "$SRC\mods-src\_coop\dxgi.dll" "$G\dxgi.dll" -Force
 [System.IO.File]::WriteAllText("$G\steam_appid.txt", "4200960")
 Remove-Item "$SG\tfcoop_*.log" -ErrorAction SilentlyContinue
 Remove-Item "$SG\tfcoop_last.txt", "$SG\tfcoop_recent.txt" -ErrorAction SilentlyContinue   # empty address field: the run types it
 $CFG = "$SG\tp_coop.json"; $CFGB = "$Q\tp_coop.json.$tag.bak"; $hadCfg = Test-Path $CFG; if ($hadCfg) { Copy-Item $CFG $CFGB -Force }   # the Settings page writes it
 $QS = "$SG\saves\quick.sav"; $QSB = "$Q\quick.sav.$tag.bak"; Copy-Item $QS $QSB -Force; $qsHash = (Get-FileHash $QS).Hash   # the test save must never change
 # the tfcoop package (as build.py would put it in the kpf) + the co-op menu
-& python -I "$G\mods-src\build.py" stage _coop/tfcoop "$G\res" | Out-Null
-Copy-Item "$G\mods-src\_coop\tfcoop\local" "$G\local" -Recurse
+& python -I "$SRC\mods-src\build.py" stage _coop/tfcoop "$G\res" | Out-Null
+Copy-Item "$SRC\mods-src\_coop\tfcoop\local" "$G\local" -Recurse
 # gold=own|shared|split: the host's shop money setting (both copies read this file; the host's applies)
 Remove-Item "$SG\tfcoop_kit.txt" -ErrorAction SilentlyContinue
 $GEAR = "$SG\tfcoop_gear_15.txt"; $GEARB = "$Q\tfcoop_gear_15.$tag.bak"; $hadGear = Test-Path $GEAR; if ($hadGear) { Copy-Item $GEAR $GEARB -Force }
@@ -96,8 +98,8 @@ if ($args -contains 'gearseed') {   # 9 sleep darts, 50 gold and tp_qt_c=777 for
 $sets = @(); foreach ($opt in $args) { if ("$opt" -match '^(gold|shop)=(\w+)$') { $sets += "`"$($Matches[1])`": `"$($Matches[2])`""; "$($Matches[1]): $($Matches[2])" } }
 if ($sets.Count) { [System.IO.File]::WriteAllText($CFG, "{ `"settings`": { " + ($sets -join ", ") + " } }`r`n") }   # gold=own|shared|split shop=separate|shared
 if ($probe) {
-  Copy-Item "$G\mods-src\_coop\probe\dbmods\*" "$G\res\dbmods\" -Force
-  Copy-Item "$G\mods-src\_coop\probe\sq_scripts\*" "$G\res\sq_scripts\" -Force
+  Copy-Item "$SRC\mods-src\_coop\probe\dbmods\*" "$G\res\dbmods\" -Force
+  Copy-Item "$SRC\mods-src\_coop\probe\sq_scripts\*" "$G\res\sq_scripts\" -Force
   Remove-Item "$SG\coop_probe_*.txt" -ErrorAction SilentlyContinue
 }
 # test=<name>: tell the scripts which driven test to run (::TFC_TEST)
