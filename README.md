@@ -1,6 +1,8 @@
 # Co-op experiment (Thief: The Dark Project Remastered 1.1.7314)
 
-Experimental mod "Taffer's Co-op" (tfcoop 0.2.0, proxy v17). The download is built by `package.py` into `dist/` (not released; publishing is the user's call). Nothing is installed in the game folder except during a test run.
+Experimental mod "Taffer's Co-op" (tfcoop 0.3.4, proxy v23): two players in the same mission of Thief: The Dark Project Remastered. Downloads are on the [Releases](https://github.com/IanGleeson/taffer-thief-coop/releases) page; the player README is `tfcoop/README.txt`. The download is built by `package.py` into `dist/`. The other mods in the set: [taffer-thief-mods](https://github.com/IanGleeson/taffer-thief-mods).
+
+The rest of this file is the development log.
 
 ## Status (9 December 2026)
 
