@@ -8,8 +8,10 @@
 $tag = $args[0]; $nopause = ($args -contains 'nopause'); $probe = ($args -contains 'probe'); $menu = ($args -contains 'menu')
 $wait = 0; foreach ($opt in $args) { if ("$opt" -match '^wait=(\d+)$') { $wait = [int]$Matches[1] } }   # wait=N: watch both copies N more seconds (shots every 10 s)
 $SRC = 'd:\SteamLibrary\steamapps\common\Thief The Dark Project Remastered'   # sources and tools (always the real tree)
-# the game folder the run uses: TFCOOP_GAME = a test copy (hardlinked game files, see make_testgame.py), else the real one
-$G = if ($env:TFCOOP_GAME) { $env:TFCOOP_GAME } else { $SRC }
+# the game folder the run uses: TFCOOP_GAME, else the test copy D:\ThiefTest when it exists (make_testgame.py), else the real one
+$G = if ($env:TFCOOP_GAME) { $env:TFCOOP_GAME } elseif (Test-Path 'D:\ThiefTest\Thief1Remastered.exe') { 'D:\ThiefTest' } else { $SRC }
+if ($G -ne $SRC) { $env:TFCOOP_GAME = $G }   # tg start and mp2 launchB start this copy's exe
+"game folder for this run: $G"
 $T = "$SRC\_dromed\tools\tg.ps1"
 $Q = Join-Path $env:TEMP 'tfcoop_runs'          # screenshots
 New-Item -ItemType Directory -Force $Q | Out-Null
