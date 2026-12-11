@@ -56,6 +56,13 @@ PLAYING
   - Arrows, flash bombs and mines thrown by one player work in the other
     player's game too, following the thrower's flight and landing where
     the thrower saw them land.
+  - With Taffer's Tools, its thrown tools land in both games the same way:
+    smoke bombs, decoy bells, flash mines, burning flares and scouting
+    orbs. A flash mine goes off when the host's game says so, in both
+    games at once. A flare in your hand lights you in the other player's
+    game too. While you're under an Invisibility Potion the host's guards
+    can't see you, but in co-op they won't notice you by sound or touch
+    either.
   - After a failed mission the other player clicks Continue and waits on
     the Co-op page for the host's choice.
   - Only the host can save. Saves are the host's normal saves; to carry on
@@ -70,9 +77,10 @@ PLAYING
     back after a while, watch until the mission ends, or end the mission.
     Each player chooses there how they watch the other one.
   - You see where the other player is: their name over them while they're
-    on your screen (grey when a wall is between you), and an arrow at the
-    edge of the screen pointing their way when they aren't. Each player
-    picks name and arrow, only one of them, or neither, in Settings.
+    on your screen (grey when a wall is between you), and an arrow above
+    the light gem that turns to point their way (up is straight ahead).
+    Each player picks name and arrow, only one of them, or neither, in
+    Settings, and whether to show how far away they are, in metres.
   - Each player picks how they look to the other one in Settings: Garrett,
     a hooded thief, the City watch, Bafford's guard, a mage tower guard or a
     Hammerite, and a colour for it (crimson, midnight blue, forest green or

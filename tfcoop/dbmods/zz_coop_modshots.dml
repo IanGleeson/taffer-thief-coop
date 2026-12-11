@@ -4,7 +4,7 @@ DML1
 // so the shot relay (ZZShotWatch, on Projectile and Grenadz in zz_coop_net.dml) never reached them and the other
 // player never saw them (hands-on session u1: the smoke bomb didn't appear, the flash bomb did). Their own script
 // list again, plus the relay. (Changing archetype scripts from a script at run time corrupted memory, run s1m.)
-// Without Taffer's Tools these two lines only log that the archetypes don't exist.
+// Without Taffer's Tools these lines only log that the archetypes don't exist.
 // The Glass Eye stays local: its view belongs to its owner, and a twin would give the host's guards a second eye.
 #script "Squirrel"
 
@@ -18,6 +18,29 @@ DML1
 +ObjProp "TP_DecoyBell" "Scripts"
 {
 	"Script 0" "TPDecoyBellScript"
+	"Script 1" "ZZShotWatch"
+	"Don't Inherit" TRUE
+}
+
+// Taffer's Tools 1.3.0: the Flash Mine, a burning Flare (both thrown by the game) and the Scouting Orb (thrown
+// by its script, fast enough for the relay). Each game runs its own copy: the host's decides when a mine goes off.
++ObjProp "TP_FlashMine" "Scripts"
+{
+	"Script 0" "TPFlashMineScript"
+	"Script 1" "ZZShotWatch"
+	"Don't Inherit" TRUE
+}
+
++ObjProp "TP_LitFlare" "Scripts"
+{
+	"Script 0" "TPLitFlareScript"
+	"Script 1" "ZZShotWatch"
+	"Don't Inherit" TRUE
+}
+
++ObjProp "TP_ScoutOrb" "Scripts"
+{
+	"Script 0" "TPScoutOrbScript"
 	"Script 1" "ZZShotWatch"
 	"Don't Inherit" TRUE
 }
