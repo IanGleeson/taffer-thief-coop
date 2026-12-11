@@ -275,7 +275,8 @@ local CHOICES = {
     gold = { { "own", "what they stole themselves" }, { "shared", "everything both players stole" }, { "split", "half of what both players stole" } },
     shop = { { "separate", "each player has their own" }, { "shared", "shared: what one buys is gone for the other" } },
     upnp = { { "on", "yes, while hosting (UPnP)" }, { "off", "no" } },
-    partnerMarker = { { "both", "name over them, arrow when off screen" }, { "tag", "their name over them" }, { "arrow", "an arrow when off screen" }, { "none", "nothing" } },
+    partnerMarker = { { "both", "name over them and an arrow" }, { "tag", "their name over them" }, { "arrow", "an arrow pointing their way" }, { "none", "nothing" } },
+    partnerDistance = { { "on", "yes, in metres" }, { "off", "no" } },
     -- skins (written by make_skins.py)
     skin = { { "garrett", "Garrett" }, { "thief", "Hooded thief" }, { "guard", "City watch" }, { "bafford", "Bafford's guard" }, { "mage", "Mage tower guard" }, { "hammer", "Hammerite" } },
     colour = { { "original", "Original colours" }, { "red", "Crimson" }, { "blue", "Midnight blue" }, { "green", "Forest green" }, { "grey", "Ash grey" } },
@@ -1032,6 +1033,7 @@ function coop.refresh_settings(doc, st)
     end
     row("watchView", "While dead, watch the other player", st.watchView)
     row("partnerMarker", "Show where the other player is", st.partnerMarker or "both")
+    row("partnerDistance", "Show how far away they are", st.partnerDistance or "on")
     -- v17: the outfit and its colour (a colour the outfit doesn't take shows as "Original colours")
     local skin, colour = "garrett", "original"
     for _, c in ipairs(CHOICES.skin) do if c[1] == st.skin then skin = c[1] end end

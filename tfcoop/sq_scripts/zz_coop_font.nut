@@ -1,6 +1,8 @@
-// Written by make_hud_art.py: the name tag letter sheet intrface/TFC_font.png (Podkova, 5 px per
-// canvas unit). Cells cellW x cellH pixels, cols per row, letters first..last in blocks of rows rows:
-// block (colour * phases + phase), colour 0 in sight / 1 behind a wall, phase = the letter moved right
-// by phase/phases of a canvas unit. adv = advance per letter in pixels; pad = outline room left of each letter.
-::TFC_FONT <- { px = 5, cellW = 45, cellH = 50, cols = 32, rows = 3, phases = 4, first = 32, last = 126, pad = 2, w = 1620, h = 1350,
-    adv = [10.00, 8.25, 13.25, 23.75, 17.75, 30.75, 28.00, 7.75, 8.50, 8.75, 16.25, 18.75, 8.50, 15.75, 9.00, 14.00, 23.75, 19.75, 22.00, 20.25, 22.00, 20.50, 22.00, 20.50, 21.25, 21.75, 8.50, 8.25, 18.75, 18.75, 18.75, 14.75, 30.00, 26.25, 22.25, 23.00, 26.00, 23.50, 22.50, 23.75, 28.50, 13.75, 20.50, 26.75, 22.00, 34.00, 28.75, 25.50, 21.75, 26.50, 24.50, 21.50, 23.50, 27.00, 26.50, 37.00, 26.50, 26.25, 21.50, 9.25, 14.00, 9.50, 18.75, 23.25, 11.50, 21.25, 20.75, 18.75, 22.50, 19.75, 14.00, 21.50, 24.00, 12.25, 10.25, 22.25, 11.75, 35.25, 25.00, 20.75, 22.50, 20.75, 16.75, 18.25, 14.50, 24.25, 23.50, 30.00, 23.50, 22.25, 18.25, 9.50, 11.25, 9.50, 18.75] };
+// Written by make_hud_art.py: the name tag letter sheets intrface/TFC_font<tier>.png (Podkova-Regular.ttf), all laid out in
+// canvas units: cells cellW x cellH, letters first..last, cols per row, in blocks of rows rows: block ((colour * vphases + down) *
+// phases + across), colour 0 in sight / 1 behind a wall, across / down = the letter moved right / down by that
+// many phases of a unit. adv = advance per letter; pad = outline room left of and above each letter; line =
+// the letters' height. tiers / scales: the sheets' suffixes and their pixels per canvas unit.
+::TFC_FONT <- { cellW = 12, cellH = 12, cols = 48, rows = 2, phases = 4, vphases = 4, first = 32, last = 126, pad = 1, line = 9,
+    tiers = ["15", "22", "30", "45"], scales = [1.50, 2.25, 3.00, 4.50],
+    adv = [2.000, 1.625, 2.688, 4.812, 3.562, 6.250, 5.688, 1.562, 1.750, 1.750, 3.250, 3.688, 1.750, 3.250, 1.750, 2.812, 4.812, 4.000, 4.375, 4.062, 4.438, 4.188, 4.438, 4.125, 4.250, 4.438, 1.625, 1.625, 3.750, 3.688, 3.750, 3.000, 6.062, 5.188, 4.438, 4.688, 5.250, 4.688, 4.500, 4.812, 5.812, 2.812, 4.062, 5.375, 4.500, 6.875, 5.812, 5.188, 4.438, 5.375, 4.938, 4.312, 4.812, 5.438, 5.375, 7.500, 5.375, 5.312, 4.250, 1.812, 2.812, 1.938, 3.750, 4.688, 2.312, 4.250, 4.188, 3.750, 4.500, 4.000, 2.812, 4.312, 4.875, 2.500, 2.000, 4.438, 2.375, 7.125, 5.000, 4.188, 4.500, 4.188, 3.438, 3.562, 2.938, 4.938, 4.750, 6.062, 4.688, 4.500, 3.625, 1.938, 2.312, 1.938, 3.750] };

@@ -305,12 +305,43 @@ try {
     WaitLog $A 0 'synch: the partner is gone' 10 'host plays on alone'
     Start-Sleep -Seconds 3; Shot $A 'nosynch_host1'; Shot $B 'nosynch_client2'
     TgP $A hold 11 1500 | Out-Null; Start-Sleep -Seconds 1; Shot $A 'nosynch_host2'
+  } elseif ($args -contains 'test=hudgrid') {   # every cell of the name tag letter sheet at once (DrawSubBitmap limits)
+    $markB = tgLogSize "tfcoop_$B.log"
+    WaitLog $B $markB 'hud test: client stepped' 30 'client stepped ahead'
+    Start-Sleep -Seconds 2
+    Shot $A 'grid_host'
+    Start-Sleep -Seconds 3
+    Shot $A 'grid_host2'
   } elseif ($args -contains 'test=hudtag') {
     # the name tag (small letters, no box): the client steps 8 ft ahead of the host
     $markB = tgLogSize "tfcoop_$B.log"
     WaitLog $B $markB 'hud test: client stepped' 30 'client stepped ahead'
     Start-Sleep -Seconds 2
     Shot $A 'tag_host'; Shot $B 'tag_client'
+  } elseif ($args -contains 'test=hudjit') {
+    # the name tag in motion (and the compass): the client steps 8 ft ahead, strafes right then left; the host turns
+    # right, strafes left, then turns round (partner behind: compass points down). The host's script logs every
+    # frame's tag position ("hj" lines in its proxy log); pictures of the host's view all along.
+    $markB = tgLogSize "tfcoop_$B.log"
+    WaitLog $B $markB 'hud test: client stepped' 30 'client stepped ahead'
+    Start-Sleep -Milliseconds 800
+    Shot $A 'hj_host0'
+    # keys: D / A strafe (user.bnd); turning = small mouse moves (no turn key is bound)
+    $steps = @(@($B, '20', 'cR'), @($B, '1E', 'cL'), @($A, 'mouse', 'hT', 10), @($A, '1E', 'hS'), @($A, 'mouse', 'hB', -14))
+    foreach ($st in $steps) {
+      if ($st[1] -eq 'mouse') {
+        for ($k = 0; $k -lt 60; $k++) {
+          TgP $st[0] move $st[3] 0 | Out-Null; Start-Sleep -Milliseconds 15
+          if ($k % 15 -eq 14) { Shot $A "hj_$($st[2])$k" | Out-Null }
+        }
+      } else {
+        TgP $st[0] down $st[1] | Out-Null
+        for ($k = 0; $k -lt 4; $k++) { Start-Sleep -Milliseconds 250; Shot $A "hj_$($st[2])$k" | Out-Null }
+        TgP $st[0] up $st[1] | Out-Null
+      }
+      Start-Sleep -Milliseconds 400
+    }
+    Shot $A 'hj_hostEnd'; Shot $B 'hj_clientEnd'
   } elseif ($args -contains 'hudtest') {
     # with test=hud (v14 HUD): the client steps 8 ft ahead on the open street, then the host's script turns it a
     # quarter left every 3 s - the client is on its right, behind, on its left, then ahead (name tag) again
@@ -398,9 +429,17 @@ try {
     $markB = tgLogSize "tfcoop_$B.log"; $markA = tgLogSize "tfcoop_$A.log"
     WaitLog $B $markB 'modshots: TP_SmokeBomb ready' 40 'smoke bomb in hand'
     Start-Sleep -Milliseconds 1200; $r = TgP $B rhold 300; Start-Sleep -Milliseconds 1500; Shot $B 'mod_smoke_client'; Shot $A 'mod_smoke_host'
+    Start-Sleep -Milliseconds 1800; Shot $B 'mod_smoke_client2'; Start-Sleep -Milliseconds 1800; Shot $B 'mod_smoke_client3'
     WaitLog $B $markB 'modshots: TP_FlareArrow ready' 40 'flare arrow on the bow'
     Start-Sleep -Milliseconds 1500; $r = TgP $B lhold 1400; Start-Sleep -Milliseconds 2500; Shot $B 'mod_flare_client'; Shot $A 'mod_flare_host'
     WaitLog $A $markA 'modshots: done' 40 'done'
+  } elseif ($args -contains 'smokefade') {
+    # with test=modshots: the client throws a Smoke Bomb; a picture every second for 16 s (the cloud lasts 10 s and
+    # thins away from 8 s to 12 s after it bursts)
+    $markB = tgLogSize "tfcoop_$B.log"
+    WaitLog $B $markB 'modshots: TP_SmokeBomb ready' 40 'smoke bomb in hand'
+    Start-Sleep -Milliseconds 1200; $r = TgP $B rhold 300
+    for ($k = 1; $k -le 18; $k++) { Start-Sleep -Milliseconds 1000; Shot $B ("fade{0:D2}" -f $k) | Out-Null }
   } elseif (($args -contains 'modshots2') -or ($args -contains 'modshots2v') -or ($args -contains 'modshots2e')) {
     # v18, with test=modshots2: the client uses Decoy Bell, Sleep Dart, Marking Dart, Vine Arrow and Glass Eye (TfcModShots2Tick)
     $markA = tgLogSize "tfcoop_$A.log"

@@ -90,6 +90,7 @@ static struct {
     // death settings (host's apply to both; watchView is each player's own)
     char onDeath[16], respawnAt[16], watchView[16];
     char marker[8];          // v14: partnerMarker both / tag / arrow / none (each player's own)
+    char dist[4];            // partnerDistance on / off (each player's own)
     char skin[24];           // v17: how this player looks to the other one: the outfit (zz_coop_skins.nut; each player's own)
     char colour[16];         // v17: the outfit's colour ("original", "red", ...; each player's own)
     int respawnDelay;
@@ -368,6 +369,7 @@ static void SettingsLoad(void)   // session thread, at start
     strcpy_s(S.gold, sizeof S.gold, "own");
     strcpy_s(S.shop, sizeof S.shop, "separate");
     strcpy_s(S.marker, sizeof S.marker, "both");
+    strcpy_s(S.dist, sizeof S.dist, "on");
     strcpy_s(S.skin, sizeof S.skin, "garrett");
     strcpy_s(S.colour, sizeof S.colour, "original");
     strcpy_s(S.upnp, sizeof S.upnp, "on");
@@ -382,6 +384,7 @@ static void SettingsLoad(void)   // session thread, at start
     if (JsonStr(t, "gold", s, sizeof s) && (!strcmp(s, "own") || !strcmp(s, "shared") || !strcmp(s, "split"))) strcpy_s(S.gold, sizeof S.gold, s);
     if (JsonStr(t, "shop", s, sizeof s) && (!strcmp(s, "separate") || !strcmp(s, "shared"))) strcpy_s(S.shop, sizeof S.shop, s);
     if (JsonStr(t, "partnerMarker", s, sizeof s) && MarkerOk(s)) strcpy_s(S.marker, sizeof S.marker, s);
+    if (JsonStr(t, "partnerDistance", s, sizeof s) && (!strcmp(s, "on") || !strcmp(s, "off"))) strcpy_s(S.dist, sizeof S.dist, s);
     if (JsonStr(t, "skin", s, sizeof s) && SkinOk(s)) strcpy_s(S.skin, sizeof S.skin, s);
     if (JsonStr(t, "colour", s, sizeof s) && SkinOk(s) && strlen(s) < sizeof S.colour) strcpy_s(S.colour, sizeof S.colour, s);
     if (JsonStr(t, "upnp", s, sizeof s) && (!strcmp(s, "on") || !strcmp(s, "off"))) strcpy_s(S.upnp, sizeof S.upnp, s);
@@ -398,8 +401,8 @@ static void SettingsSave(void)   // lock held
     if (S.haveHeight) { size_t at = strlen(extra); _snprintf_s(extra + at, sizeof extra - at, _TRUNCATE, ",\n    \"watchHeight\": %g", S.watchHeight); }
     _snprintf_s(body, sizeof body, _TRUNCATE,
         "{\n  \"_about\": \"Written by the Co-op page (Settings). Values here are laid over the mod's own config/tp_coop.json.\",\n"
-        "  \"settings\": {\n    \"onDeath\": \"%s\",\n    \"respawnDelay\": %d,\n    \"respawnAt\": \"%s\",\n    \"watchView\": \"%s\",\n    \"gold\": \"%s\",\n    \"shop\": \"%s\",\n    \"partnerMarker\": \"%s\",\n    \"skin\": \"%s\",\n    \"colour\": \"%s\",\n    \"upnp\": \"%s\"%s\n  }\n}\n",
-        S.onDeath, S.respawnDelay, S.respawnAt, S.watchView, S.gold, S.shop, S.marker, S.skin, S.colour, S.upnp, extra);
+        "  \"settings\": {\n    \"onDeath\": \"%s\",\n    \"respawnDelay\": %d,\n    \"respawnAt\": \"%s\",\n    \"watchView\": \"%s\",\n    \"gold\": \"%s\",\n    \"shop\": \"%s\",\n    \"partnerMarker\": \"%s\",\n    \"partnerDistance\": \"%s\",\n    \"skin\": \"%s\",\n    \"colour\": \"%s\",\n    \"upnp\": \"%s\"%s\n  }\n}\n",
+        S.onDeath, S.respawnDelay, S.respawnAt, S.watchView, S.gold, S.shop, S.marker, S.dist, S.skin, S.colour, S.upnp, extra);
     SettingsPath(path, sizeof path);
     if (!WriteWholeFile(path, body, (DWORD)strlen(body))) Log("settings: could not write %s", path);
     else Log("settings: %s %d %s %s, gold %s, shop %s", S.onDeath, S.respawnDelay, S.respawnAt, S.watchView, S.gold, S.shop);
@@ -894,6 +897,7 @@ static void WriteState(void)   // session thread; takes the lock itself
     PutStr(body, sizeof body, "gold", S.gold);
     PutStr(body, sizeof body, "shop", S.shop);
     PutStr(body, sizeof body, "partnerMarker", S.marker);
+    PutStr(body, sizeof body, "partnerDistance", S.dist);
     PutStr(body, sizeof body, "skin", S.skin);
     PutStr(body, sizeof body, "colour", S.colour);
     PutStr(body, sizeof body, "upnp", S.upnp);
@@ -1757,6 +1761,7 @@ static void __cdecl CmdSet(const char *arg)   // key=value, checked
     else if (!strcmp(k, "gold") && (!strcmp(v, "own") || !strcmp(v, "shared") || !strcmp(v, "split"))) strcpy_s(S.gold, sizeof S.gold, v);
     else if (!strcmp(k, "shop") && (!strcmp(v, "separate") || !strcmp(v, "shared"))) strcpy_s(S.shop, sizeof S.shop, v);
     else if (!strcmp(k, "partnerMarker") && MarkerOk(v)) strcpy_s(S.marker, sizeof S.marker, v);
+    else if (!strcmp(k, "partnerDistance") && (!strcmp(v, "on") || !strcmp(v, "off"))) strcpy_s(S.dist, sizeof S.dist, v);
     else if (!strcmp(k, "skin") && SkinOk(v)) strcpy_s(S.skin, sizeof S.skin, v);
     else if (!strcmp(k, "colour") && SkinOk(v) && strlen(v) < sizeof S.colour) strcpy_s(S.colour, sizeof S.colour, v);
     else if (!strcmp(k, "upnp") && (!strcmp(v, "on") || !strcmp(v, "off"))) {

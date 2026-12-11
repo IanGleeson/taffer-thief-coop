@@ -614,13 +614,22 @@ function TfcClaimFromPartner(o)   // the partner started using o
 //   tfcoop_unfade          lift the death fade only (to watch the other player)
 // Each machine handles its own player's death and tells the other one (TfcDead / TfcAlive broadcasts).
 // v14 HUD state (the HUD itself is further down, before ZZCoopNet)
-::TfcHud <- { marker = "both", msgs = [], bms = null, arrows = {}, live = false, name = "", seen = true, seenAt = 0, drawn = 0,
-              logged = {}, fontBm = null, fontK = 0.0 };
+::TfcHud <- { marker = "both", dist = true, msgs = [], bms = null, live = false, name = "", seen = true, seenAt = 0, drawn = 0,
+              logged = {}, fontBm = null, fontK = 0.0, compBm = null, compK = 0.0,
+              // the view's projection (canvas units), measured from WorldToScreen while the camera holds still
+              fx = 0.0, fy = 0.0, cx = 0.0, cy = 0.0, calN = 0, lastCam = null,
+              ang = null, angAt = 0, shownM = -1.0 };
 
 function TfcHudSetMarker(v, from)
 {
     if (typeof v == "string" && ["both", "tag", "arrow", "none"].find(v) != null) ::TfcHud.marker = v;
     else TfcNetLog("settings (" + from + "): partnerMarker \"" + v + "\" is not both, tag, arrow or none - ignored");
+}
+
+function TfcHudSetDistance(v, from)
+{
+    if (typeof v == "string" && (v == "on" || v == "off")) ::TfcHud.dist = (v == "on");
+    else TfcNetLog("settings (" + from + "): partnerDistance \"" + v + "\" is not on or off - ignored");
 }
 
 // v17 partner avatar: what we report about ourselves, what the partner reported
@@ -658,6 +667,7 @@ function TfcDeathApply(st, from)
                 else D.height = (v < -2) ? -2.0 : (v > 10) ? 10.0 : v.tofloat();
             } else TfcNetLog("settings (" + from + "): " + k + " must be a number - ignored");
         } else if (k == "partnerMarker") TfcHudSetMarker(v, from);   // your own choice
+        else if (k == "partnerDistance") TfcHudSetDistance(v, from);   // your own choice
         else if (k == "skin" || k == "colour") {   // your own choice (checked against ::TFC_SKINS when used)
             if (typeof v == "string") ::TfcAv[k] = v;
             else TfcNetLog("settings (" + from + "): " + k + " must be a name - ignored");
@@ -1847,8 +1857,10 @@ function TfcWaitOver()
 // are scaled with the canvas). The panel sits top left: a dark see-through box (intrface/TFC_panel<N>.png,
 // N = 0..3 from solid to faint, used to fade out) with a gold bar on its left, up to 3 messages.
 // The partner marker is each player's own setting partnerMarker: "both" (name over them when they're on
-// screen, an arrow at the screen edge when not), "tag", "arrow" or "none". The name is greyed when a wall is
-// between you. Bitmaps outlive the scripts, so they are loaded once and let go in OnEndScript.
+// screen, and a compass arrow above the light gem pointing their way), "tag", "arrow" or "none". The name is
+// greyed when a wall is between you. partnerDistance "on" adds how far away they are, in metres, under the name
+// (or beside the arrow when the name isn't showing). Bitmaps outlive the scripts, so they are loaded once and let
+// go in OnEndScript.
 // A co-op message: shown in the panel for ms milliseconds (game time; it waits while the game is paused).
 function TfcSay(text, ms, key = null)
 {
@@ -1879,8 +1891,8 @@ function TfcHudRelease()
     if (H.bms == null) H.bms = [];
     foreach (bm in H.bms) if (bm >= 0) try { DarkOverlay.FlushBitmap(bm); } catch (e) {}
     H.bms = null;
-    foreach (i, bm in H.arrows) if (bm >= 0) try { DarkOverlay.FlushBitmap(bm); } catch (e) {}
-    H.arrows = {};
+    if (H.compBm != null && H.compBm >= 0) try { DarkOverlay.FlushBitmap(H.compBm); } catch (e) {}
+    H.compBm = null;
     if (H.fontBm != null && H.fontBm >= 0) try { DarkOverlay.FlushBitmap(H.fontBm); } catch (e) {}
     H.fontBm = null;
 }
@@ -1960,7 +1972,8 @@ function TfcCanvas()
     return [853, 480];
 }
 
-function TfcHudLogOnce(key, s) { if (!(key in ::TfcHud.logged)) { ::TfcHud.logged[key] <- true; TfcNetLog("hud: " + s); } }
+// once per key; also into this copy's proxy log (both copies write the same darkscript.log, so one copy's lines get lost)
+function TfcHudLogOnce(key, s) { if (!(key in ::TfcHud.logged)) { ::TfcHud.logged[key] <- true; TfcNetLog("hud: " + s); TfcSlog("hud: " + s); } }
 
 // Where the partner is, seen from the camera: [left, up, forward] in feet (Dark: x/y flat, z up; heading
 // turns from +x towards +y; the view's pitch is positive looking down).
@@ -1973,48 +1986,182 @@ function TfcCamSpace(p)
     return [y1, x1 * sin(pt) + d.z * cos(pt), x1 * cos(pt) - d.z * sin(pt)];
 }
 
-// The arrow: intrface/TFC_arrow00..15.png, 16 directions clockwise from up, 20 canvas units wide (their .mtl
-// files scale 96 pixels down to that). Each direction is loaded the first time it's needed.
-const TFC_ARROW = 26;
+// The view's projection, so the tag can sit between whole canvas units: WorldToScreen answers in whole units, and a
+// tag placed on them shook by 2-4 screen pixels while moving. fx / fy (canvas units per unit of left/ahead and
+// up/ahead) and the centre are measured with WorldToScreen at four points 100 ft ahead, but only while the camera
+// holds still (a moving camera could give a mix of two frames). Before the first measurement, and while leaning
+// (the view rolls), the tag uses WorldToScreen itself.
+function TfcCalibrate()
+{
+    local H = ::TfcHud, cp = Camera.GetPosition(), cf = Camera.GetFacing();
+    local cam = [cp.x, cp.y, cp.z, cf.x, cf.y, cf.z], still = (H.lastCam != null);
+    if (still) for (local i = 0; i < 6; i++) if (fabs(cam[i] - H.lastCam[i]) > 0.0001) { still = false; break; }
+    H.lastCam = cam;
+    local bank = (cf.x > 180) ? cf.x - 360 : cf.x;
+    if (!still || fabs(bank) > 0.01 || (H.calN >= 20 && (H.drawn % 30) != 0)) return;   // settled: twice a second
+    local h = cf.z * PI / 180.0, pt = (cf.y > 180) ? cf.y - 360 : cf.y;
+    pt = pt * PI / 180.0;
+    local f = [cos(h) * cos(pt), sin(h) * cos(pt), -sin(pt)], l = [-sin(h), cos(h), 0.0], u = [cos(h) * sin(pt), sin(h) * sin(pt), cos(pt)];
+    local out = [];
+    foreach (k in [[30.0, 0.0], [-30.0, 0.0], [0.0, 20.0], [0.0, -20.0]]) {
+        local p = vector(cp.x + 100 * f[0] + k[0] * l[0] + k[1] * u[0], cp.y + 100 * f[1] + k[0] * l[1] + k[1] * u[1],
+                         cp.z + 100 * f[2] + k[0] * l[2] + k[1] * u[2]);
+        local sx = int_ref(), sy = int_ref(), ok = false;
+        try { ok = DarkOverlay.WorldToScreen(p, sx, sy); } catch (e) {}
+        if (!ok) return;
+        out.append([sx.tointeger().tofloat(), sy.tointeger().tofloat()]);
+    }
+    local fx = (out[1][0] - out[0][0]) / 0.6, fy = (out[3][1] - out[2][1]) / 0.4;
+    if (fx < 100 || fx > 3000 || fy < 100 || fy > 3000) return;
+    local cx = (out[0][0] + out[1][0]) / 2, cy = (out[2][1] + out[3][1]) / 2;
+    local k = (H.calN < 8) ? 1.0 / (H.calN + 1) : 0.15;   // a running average (each reading is off by up to half a unit)
+    if (H.calN == 0) { H.fx = fx; H.fy = fy; H.cx = cx; H.cy = cy; }
+    else { H.fx += (fx - H.fx) * k; H.fy += (fy - H.fy) * k; H.cx += (cx - H.cx) * k; H.cy += (cy - H.cy) * k; }
+    H.calN++;
+    if (H.calN == 8) TfcHudLogOnce("cal", format("projection measured: %.1f x %.1f units, centre %.1f,%.1f", H.fx, H.fy, H.cx, H.cy));
+}
 
-function TfcArrowBitmap(i)
+// A point on the canvas, in fractions of a unit: [x, y], or null when it isn't in front of the view
+function TfcProject(p)
+{
+    local H = ::TfcHud, cf = Camera.GetFacing(), bank = (cf.x > 180) ? cf.x - 360 : cf.x;
+    if (H.calN == 0 || fabs(bank) > 0.01) {
+        if (TfcCamSpace(p)[2] <= 0.5) return null;
+        local sx = int_ref(), sy = int_ref(), ok = false;
+        try { ok = DarkOverlay.WorldToScreen(p, sx, sy); } catch (e) {}
+        return ok ? [sx.tointeger().tofloat(), sy.tointeger().tofloat()] : null;
+    }
+    local c = TfcCamSpace(p);
+    if (c[2] <= 0.5) return null;
+    return [H.cx - H.fx * c[0] / c[2], H.cy - H.fy * c[1] / c[2]];
+}
+
+// How far away the partner is, in whole metres. The number changes only once the distance is 0.7 m past it, so it
+// doesn't flick between two values while you stand still.
+function TfcDistText(head)
+{
+    local H = ::TfcHud, d = head - Camera.GetPosition();
+    local m = sqrt(d.x * d.x + d.y * d.y + d.z * d.z) * 0.3048;
+    if (H.shownM < 0 || fabs(m - H.shownM) >= 0.7) H.shownM = floor(m + 0.5);
+    return format("%d m", (H.shownM < 1) ? 1 : H.shownM.tointeger());
+}
+
+// The arrow: a compass needle in one place, in the bottom right corner (right of and below the inventory item and
+// its loot lines), turning to point at the partner as if the screen were the ground seen from above (up = ahead of
+// you, down = behind). intrface/TFC_compass<tier>.png holds TFC_COMPASS_FRAMES turns clockwise from up,
+// TFC_COMPASS_COLS per row, each frame TFC_ARROW canvas units square. The needle eases to a new direction over about
+// 50 ms, so a one-frame wobble doesn't shake it. The distance, when shown, sits over it.
+const TFC_ARROW = 28;
+const TFC_COMPASS_FRAMES = 64;
+const TFC_COMPASS_COLS = 8;
+const TFC_COMPASS_IN = 22;    // the needle's middle, canvas units in from the right and bottom edges
+
+function TfcCompassBitmap()
 {
     local H = ::TfcHud;
-    if (i in H.arrows) return H.arrows[i];
-    local bm = -1;
-    try { bm = DarkOverlay.GetBitmap(format("TFC_arrow%02d", i), "intrface\\"); } catch (e) {}
-    H.arrows[i] <- bm;
-    return bm;
+    if (H.compBm == null) {
+        local bm = -1, tier = TfcHudTier();
+        try { bm = DarkOverlay.GetBitmap("TFC_compass" + tier, "intrface\\"); } catch (e) {}
+        local w = int_ref(), h = int_ref(), k = 0.0;
+        if (bm >= 0) { DarkOverlay.GetBitmapSize(bm, w, h); k = w.tointeger().tofloat() / (TFC_COMPASS_COLS * TFC_ARROW); }
+        H.compBm = bm; H.compK = k;
+        TfcHudLogOnce("compass" + tier, format("compass sheet %s: bitmap %d, %dx%d units (%.2f of the layout)", tier, bm, w.tointeger(), h.tointeger(), k));
+    }
+    return (H.compBm >= 0 && H.compK > 0) ? H.compBm : -1;
 }
 
-function TfcDrawArrow(head, cw, ch)
+function TfcDrawCompass(head, cw, ch, dtext)
 {
-    local c = TfcCamSpace(head), sx = -c[0], sy = -c[1];
-    local l = sqrt(sx * sx + sy * sy);
-    if (l < 0.001) { sx = 0.0; sy = 1.0; l = 1.0; }   // right behind (or on the same spot): point down
-    sx /= l; sy /= l;
-    // an oval inside the screen edge, kept clear of the health and light gem row at the bottom
-    local top = 28.0, bottom = ch - 70.0, side = 28.0;
-    local ox = cw / 2.0, oy = (top + bottom) / 2.0, rx = cw / 2.0 - side, ry = (bottom - top) / 2.0;
-    local k = 1.0 / sqrt((sx * sx) / (rx * rx) + (sy * sy) / (ry * ry));
-    local px = ox + sx * k, py = oy + sy * k;
-    local ang = atan2(sx, -sy) * 180.0 / PI;   // clockwise from up
-    if (ang < 0) ang += 360.0;
-    local i = ((ang + 11.25) / 22.5).tointeger() % 16;
-    local bm = TfcArrowBitmap(i);
-    if (bm >= 0) DarkOverlay.DrawBitmap(bm, (px - TFC_ARROW / 2).tointeger(), (py - TFC_ARROW / 2).tointeger());
-    TfcHudLogOnce("arrow", format("arrow drawn (partner left %.1f up %.1f ahead %.1f ft, direction %d, at %d,%d, bitmap %d)",
-                                  c[0], c[1], c[2], i, px.tointeger(), py.tointeger(), bm));
+    local H = ::TfcHud, cp = Camera.GetPosition(), h = Camera.GetFacing().z * PI / 180.0, d = head - cp;
+    local ahead = d.x * cos(h) + d.y * sin(h), left = -d.x * sin(h) + d.y * cos(h);
+    local target = (fabs(ahead) + fabs(left) < 0.01) ? 0.0 : atan2(-left, ahead) * 180.0 / PI;   // clockwise from ahead
+    local now = Engine.SimTime();
+    if (H.ang == null || now - H.angAt > 500) H.ang = target;
+    else if (now > H.angAt) {
+        local diff = target - H.ang;
+        while (diff > 180) diff -= 360;
+        while (diff < -180) diff += 360;
+        H.ang += diff * (1.0 - exp(-(now - H.angAt) / 50.0));
+    }
+    H.angAt = now;
+    while (H.ang < 0) H.ang += 360.0;
+    while (H.ang >= 360) H.ang -= 360.0;
+    local bm = TfcCompassBitmap();
+    local mx = cw - TFC_COMPASS_IN, my = ch - TFC_COMPASS_IN;
+    if (bm >= 0) {
+        local i = ((H.ang / 360.0 * TFC_COMPASS_FRAMES) + 0.5).tointeger() % TFC_COMPASS_FRAMES;
+        local cell = TFC_ARROW * H.compK;
+        DarkOverlay.DrawSubBitmap(bm, mx - TFC_ARROW / 2, my - TFC_ARROW / 2, ((i % TFC_COMPASS_COLS) * cell + 0.5).tointeger(),
+                                  ((i / TFC_COMPASS_COLS) * cell + 0.5).tointeger(), (cell + 0.5).tointeger(), (cell + 0.5).tointeger());
+        TfcHudLogOnce("arrow", format("compass drawn (partner ahead %.1f left %.1f ft, %.0f degrees, frame %d)", ahead, left, H.ang, i));
+    }
+    if (dtext != null) {
+        local sz = TfcSmallSize(dtext);
+        if (sz != null) TfcSmallDraw(dtext, mx - sz[0] / 2.0, my - TFC_ARROW / 2 - sz[1] + 1, false);
+    }
 }
 
-// The partner's head (their avatar's origin is at its middle, about 2.5 ft below the eyes): the tag goes just
-// above it, and an arrow aims at it, so someone on the same floor beside you gets a level arrow.
+// The name tag over the partner's head (their avatar's origin is at its middle, about 2.5 ft below the eyes), with
+// the distance under the name when that setting is on. Returns true when it was drawn (they're on the screen).
+function TfcDrawTag(head, cw, ch, dtext)
+{
+    local H = ::TfcHud;
+    // the tag's foot: just above the top of the head (helmets reach about 0.5 ft over this point)
+    local pos = TfcProject(head + vector(0, 0, 0.6));
+    if (pos == null || pos[0] < 0 || pos[0] > cw || pos[1] < 0 || pos[1] > ch) return false;
+    if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "hudjit") TfcHudJitLog(head, pos);
+    local n = (H.name != "") ? H.name : "Partner";
+    if (!("tagFor" in H) || H.tagFor != n) {   // v21: measured when the name changes
+        H.tagFor <- n; H.tagSmall <- TfcSmallSize(n);
+        H.tagSz <- (H.tagSmall != null) ? H.tagSmall : TfcTextSize(n);
+    }
+    local small = H.tagSmall, sz = H.tagSz, dsz = (dtext != null) ? TfcSmallSize(dtext) : null;
+    local below = (dsz != null) ? dsz[1] - 2 : 0;   // the distance line, a little under the name
+    local top = pos[1] - sz[1] - below;
+    if (top < 2) top = 2.0; else if (top > ch - sz[1] - below - 2) top = (ch - sz[1] - below - 2).tofloat();
+    local x = pos[0] - sz[0] / 2.0;
+    if (x < 2) x = 2.0; else if (x + sz[0] > cw - 2) x = (cw - 2 - sz[0]).tofloat();
+    if (small != null) TfcSmallDraw(n, x, top, !H.seen);
+    else {   // a letter the sheet doesn't have: the overlay's own (bigger) text, on whole units
+        if (H.seen) DarkOverlay.SetTextColor(240, 232, 212); else DarkOverlay.SetTextColor(150, 146, 136);
+        DarkOverlay.DrawString(n, floor(x + 0.5).tointeger(), floor(top + 0.5).tointeger());
+    }
+    if (dsz != null) {
+        local dx = pos[0] - dsz[0] / 2.0;
+        if (dx < 2) dx = 2.0; else if (dx + dsz[0] > cw - 2) dx = (cw - 2 - dsz[0]).tofloat();
+        TfcSmallDraw(dtext, dx, top + sz[1] - 2, true);
+    }
+    TfcHudLogOnce("tag", format("name tag drawn (%s, %s) at %.2f,%.2f%s%s", n, (small != null) ? "small letters" : "overlay text",
+                                x, top, H.seen ? "" : " behind a wall", (dtext != null) ? ", " + dtext : ""));
+    return true;
+}
+
+// test=hudjit: every frame the tag is drawn, where it went and what WorldToScreen says (whole units) - is the tag
+// steady as the partner or the view moves? Into this copy's proxy log, for the first 1200 frames.
+function TfcHudJitLog(head, pos)
+{
+    local H = ::TfcHud;
+    if (!("jitN" in H)) H.jitN <- 0;
+    if (++H.jitN > 1200) return;
+    local sx = int_ref(), sy = int_ref(), ok = false;
+    try { ok = DarkOverlay.WorldToScreen(head + vector(0, 0, 0.6), sx, sy); } catch (e) {}
+    local cf = Camera.GetFacing(), cp = Camera.GetPosition();
+    TfcSlog(format("hj %d %d tag %.2f %.2f w2s %d %d cal %d cam %.3f %.3f %.3f h %.3f p %.3f head %.3f %.3f %.3f",
+                   H.drawn, Engine.SimTime(), pos[0], pos[1], ok ? sx.tointeger() : -1, ok ? sy.tointeger() : -1, H.calN,
+                   cp.x, cp.y, cp.z, cf.z, cf.y, head.x, head.y, head.z));
+}
+
+// The partner's head: the tag goes just above it, and the compass points at it.
 function TfcDrawMarker()
 {
     local H = ::TfcHud, D = ::TfcDeath;
-    if (H.marker == "none" || !H.live || ::TfcNet.kitRun || D.dead || D.partnerDead || Camera.IsRemote()) return;
+    if (H.marker == "none" || !H.live || ::TfcNet.kitRun || D.dead || D.partnerDead || Camera.IsRemote()) {
+        if ("TFC_TEST" in getroottable()) TfcHudLogOnce("skip" + H.marker + H.live + ::TfcNet.kitRun + D.dead + D.partnerDead,
+            format("no marker: setting %s, live %s, kit %s, dead %s, partner dead %s", H.marker, "" + H.live, "" + ::TfcNet.kitRun, "" + D.dead, "" + D.partnerDead));
+        return;
+    }
     local av = TfcPartnerAvatar();
-    if (!av) return;
+    if (!av) { if ("TFC_TEST" in getroottable()) TfcHudLogOnce("noav", "no marker: no partner avatar"); return; }
     local head = Object.Position(av) + vector(0, 0, 2.5), now = Engine.SimTime();
     if (now - H.seenAt > 250) {   // is a wall between us? (4 times a second is plenty)
         H.seenAt = now;
@@ -2023,48 +2170,45 @@ function TfcDrawMarker()
         H.seen = (r != 1);
     }
     local cv = TfcCanvas(), cw = cv[0], ch = cv[1];
-    // on screen: in front of the view and projected inside the canvas (WorldToScreen is plain projection, so a
-    // partner behind a wall still gets the greyed name)
-    local sx = int_ref(), sy = int_ref(), on = false;
-    if (TfcCamSpace(head)[2] > 0.5) {
-        // the tag's foot: just above the top of the head (helmets reach about 0.5 ft over this point)
-        try { on = DarkOverlay.WorldToScreen(head + vector(0, 0, 0.6), sx, sy); } catch (e) { on = false; }
-        if (on) on = sx.tointeger() >= 0 && sx.tointeger() <= cw && sy.tointeger() >= 0 && sy.tointeger() <= ch;
-    }
-    if (on) {
-        if (H.marker == "arrow") return;
-        local n = (H.name != "") ? H.name : "Partner";
-        if (!("tagFor" in H) || H.tagFor != n) {   // v21: measured when the name changes
-            H.tagFor <- n; H.tagSmall <- TfcSmallSize(n);
-            H.tagSz <- (H.tagSmall != null) ? H.tagSmall : TfcTextSize(n);
-        }
-        local small = H.tagSmall, sz = H.tagSz;
-        local top = sy.tointeger() - sz[1];
-        if (top < 2) top = 2; else if (top > ch - sz[1] - 2) top = ch - sz[1] - 2;
-        local x = sx.tointeger() - sz[0] / 2;
-        if (x < 2) x = 2; else if (x + sz[0] > cw - 2) x = cw - 2 - sz[0];
-        if (small != null) TfcSmallDraw(n, x, top, !H.seen);
-        else {   // a letter the sheet doesn't have: the overlay's own (bigger) text
-            if (H.seen) DarkOverlay.SetTextColor(240, 232, 212); else DarkOverlay.SetTextColor(150, 146, 136);
-            DarkOverlay.DrawString(n, x, top);
-        }
-        TfcHudLogOnce("tag", "name tag drawn (" + n + ", " + ((small != null) ? "small letters" : "overlay text") + ") at " + x + "," + top + (H.seen ? "" : " behind a wall"));
-    } else if (H.marker != "tag") TfcDrawArrow(head, cw, ch);
+    TfcCalibrate();
+    local dtext = H.dist ? TfcDistText(head) : null;
+    local tagged = (H.marker != "arrow") && TfcDrawTag(head, cw, ch, dtext);
+    // "both": the compass stays put whether or not the name shows; the distance goes with the name when there is one
+    if (H.marker != "tag") TfcDrawCompass(head, cw, ch, tagged ? null : dtext);
 }
 
-// The name tag's small letters: intrface/TFC_font.png, laid out by zz_coop_font.nut (make_hud_art.py). The overlay
-// can't size its text (no SetFont in the remaster), so the tag draws letter by letter with DrawSubBitmap. The
-// sheet's .mtl scales it to canvas units, and the source rectangle is taken in whatever units GetBitmapSize gives.
+// Which sheets to draw from: the densest the screen can show. DrawSubBitmap clips its source rectangle at the
+// bitmap's size in SCREEN pixels (engine 0x4510D0), so a sheet with more pixels per canvas unit than the screen
+// loses its right and bottom parts (at 4K the screen has 4.5 pixels per unit, at 1080p 2.25). The proxy reports
+// the window's scale (tp_coop_hudscale, x1000); when the window changes size the sheets are swapped.
+function TfcHudTier()
+{
+    local H = ::TfcHud, F = ::TFC_FONT, s = TfcQ("tp_coop_hudscale") / 1000.0, t = 0;
+    for (local i = 0; i < F.scales.len(); i++) if (F.scales[i] <= s + 0.001) t = i;
+    local tier = F.tiers[t];
+    if (!("tier" in H)) H.tier <- tier;
+    else if (H.tier != tier) {
+        TfcHudLogOnce("tier" + tier, format("screen scale %.2f: letter and arrow sheets %s (were %s)", s, tier, H.tier));
+        foreach (k in ["fontBm", "compBm"]) if (H[k] != null && H[k] >= 0) try { DarkOverlay.FlushBitmap(H[k]); } catch (e) {}
+        H.fontBm = null; H.compBm = null; H.tier = tier;
+        if ("tagFor" in H) delete H.tagFor;
+    }
+    return tier;
+}
+
+// The name tag's small letters: intrface/TFC_font<tier>.png, laid out by zz_coop_font.nut (make_hud_art.py) in canvas
+// units. The overlay can't size its text (no SetFont in the remaster), so the tag draws letter by letter with
+// DrawSubBitmap.
 function TfcFontBitmap()
 {
     local H = ::TfcHud;
     if (H.fontBm == null) {
-        local bm = -1;
-        try { bm = DarkOverlay.GetBitmap("TFC_font", "intrface\\"); } catch (e) {}
+        local bm = -1, F = ::TFC_FONT, tier = TfcHudTier();
+        try { bm = DarkOverlay.GetBitmap("TFC_font" + tier, "intrface\\"); } catch (e) {}
         local w = int_ref(), h = int_ref(), k = 0.0;
-        if (bm >= 0) { DarkOverlay.GetBitmapSize(bm, w, h); k = w.tointeger().tofloat() / ::TFC_FONT.w; }
+        if (bm >= 0) { DarkOverlay.GetBitmapSize(bm, w, h); k = w.tointeger().tofloat() / (F.cols * F.cellW); }
         H.fontBm = bm; H.fontK = k;
-        TfcHudLogOnce("font", format("letter sheet bitmap %d, size %dx%d (source units %.2f per pixel)", bm, w.tointeger(), h.tointeger(), k));
+        TfcHudLogOnce("font" + tier, format("letter sheet %s: bitmap %d, %dx%d units (%.2f of the layout)", tier, bm, w.tointeger(), h.tointeger(), k));
     }
     return (H.fontBm >= 0 && H.fontK > 0) ? H.fontBm : -1;
 }
@@ -2075,23 +2219,26 @@ function TfcSmallSize(s)
     if (!("TFC_FONT" in getroottable()) || TfcFontBitmap() < 0) return null;
     local F = ::TFC_FONT, w = 0.0;
     foreach (c in s) { if (c < F.first || c > F.last) return null; w += F.adv[c - F.first]; }
-    return [(w / F.px + 0.5).tointeger(), F.cellH / F.px];
+    return [(w + 0.5).tointeger(), F.line + 2];
 }
 
+// x, y: the top left of the text in canvas units, fractions too (the sheet has each letter at quarter-unit steps
+// both ways; the rest of the position picks the copy of the letter moved by that much)
 function TfcSmallDraw(s, x, y, grey)
 {
-    local F = ::TFC_FONT, H = ::TfcHud, bm = H.fontBm, k = H.fontK, at = x.tofloat() - F.pad.tofloat() / F.px;
-    local sw = (F.cellW * k + 0.5).tointeger(), sh = (F.cellH * k + 0.5).tointeger();
+    local F = ::TFC_FONT, H = ::TfcHud, bm = H.fontBm, k = H.fontK, at = x.tofloat() - F.pad;
+    local sw = (F.cellW * k + 0.5).tointeger(), sh = (F.cellH * k + 0.5).tointeger(), top = y.tofloat() - F.pad + 1;
+    local uy = floor(top), pv = ((top - uy) * F.vphases + 0.5).tointeger();
+    if (pv >= F.vphases) { uy += 1; pv = 0; }
     foreach (c in s) {
         local i = c - F.first;
         if (c != ' ') {
-            // whole canvas units only: the rest of the position picks the copy of the letter moved by that much
             local ux = floor(at), ph = ((at - ux) * F.phases + 0.5).tointeger();
             if (ph >= F.phases) { ux += 1; ph = 0; }
-            local row = ((grey ? F.phases : 0) + ph) * F.rows + i / F.cols, col = i % F.cols;
-            DarkOverlay.DrawSubBitmap(bm, ux.tointeger(), y, (col * F.cellW * k + 0.5).tointeger(), (row * F.cellH * k + 0.5).tointeger(), sw, sh);
+            local row = (((grey ? 1 : 0) * F.vphases + pv) * F.phases + ph) * F.rows + i / F.cols, col = i % F.cols;
+            DarkOverlay.DrawSubBitmap(bm, ux.tointeger(), uy.tointeger(), (col * F.cellW * k + 0.5).tointeger(), (row * F.cellH * k + 0.5).tointeger(), sw, sh);
         }
-        at += F.adv[i] / F.px;
+        at += F.adv[i];
     }
 }
 
@@ -2099,17 +2246,29 @@ class TfcHudOverlay extends IDarkOverlayHandler
 {
     function DrawHUD()
     {
-        ::TfcHud.drawn++;
+        if (++::TfcHud.drawn == 1 && ("TFC_TEST" in getroottable())) TfcSlog("hud: first overlay frame");
         if (("lagOn" in ::TfcNet) && ::TfcNet.lagOn) try { TfcLagProbe(); } catch (e) { TfcHudLogOnce("lagerr", "lagprobe error " + e); }
         try { TfcDrawMarker(); } catch (e) { TfcHudLogOnce("markerr", "marker error " + e); }
         try { TfcDrawPanel(); } catch (e) { TfcHudLogOnce("panelerr", "panel error " + e); }
-        if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "hudtag" && TfcFontBitmap() >= 0)   // every letter, both colours (sheet edges)
-            for (local g = 0; g < 2; g++)
-                for (local k = 0; k < 2; k++) {
-                    local t = "";
-                    for (local c = 33 + k * 47; c < 80 + k * 47 && c <= 126; c++) t += c.tochar();
-                    TfcSmallDraw(t, 10, 40 + (g * 2 + k) * 12, g == 1);
-                }
+        if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "hudgrid" && TfcFontBitmap() >= 0) {
+            // how many different source rectangles can be drawn: every cell of the sheet, one block row per line
+            // (cell rows 0..63 top to bottom, 32 lines per column, two columns), each letter 9 units apart
+            local F = ::TFC_FONT, H = ::TfcHud, k = H.fontK, sw = (F.cellW * k + 0.5).tointeger(), sh = (F.cellH * k + 0.5).tointeger();
+            local nrows = 2 * F.vphases * F.phases * F.rows;
+            for (local r = 0; r < nrows; r++)
+                for (local c = 0; c < F.cols; c++)
+                    DarkOverlay.DrawSubBitmap(H.fontBm, 4 + (r / 32) * 432 + c * 9, 12 + (r % 32) * 13,
+                                              (c * F.cellW * k + 0.5).tointeger(), (r * F.cellH * k + 0.5).tointeger(), sw, sh);
+        }
+        if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "hudtag" && TfcFontBitmap() >= 0) {   // sheet edges
+            // every block of the sheet (colour x down x across phase): letters from both of its rows
+            local F = ::TFC_FONT;
+            for (local b = 0; b < 2 * F.vphases * F.phases; b++) {
+                local col = b % (F.vphases * F.phases), row = b / (F.vphases * F.phases);
+                local pv = col / F.phases, ph = col % F.phases;
+                TfcSmallDraw("09 m Ag~", 10.0 + (col % 8) * 52 + ph.tofloat() / F.phases, 40 + (row * 2 + col / 8) * 14 + pv.tofloat() / F.vphases, row == 1);
+            }
+        }
     }
 }
 
@@ -2487,7 +2646,7 @@ function TfcModShotsTick(plr)
     }
     if (t == 14) TfcNetLog("modshots: smoke bombs in the world:" + find("TP_SmokeBomb"));
     if (t == 22) TfcNetLog("modshots: flare arrows in the world:" + find("TP_FlareArrow") + " | lit flares:" + find("TP_FlareLit"));
-    if (t == 26 && me == 1) { TfcSlog("modshots: done"); Quest.Set("MISSION_COMPLETE", 1, eQuestDataType.kQuestDataMission); DarkGame.EndMission(); }
+    if (t == 34 && me == 1) { TfcSlog("modshots: done"); Quest.Set("MISSION_COMPLETE", 1, eQuestDataType.kQuestDataMission); DarkGame.EndMission(); }
 }
 
 // v18 test=modshots2 (+ coop_run `modshots2`): the client uses the co-op-aware mod items, one phase every 10 s from
@@ -3282,7 +3441,7 @@ class ZZCoopNet extends SqRootScript
                     else SetOneShotTimer("TfcTestWin", 8.0);
                 } else if (::TFC_TEST == "fail") {   // batch D: the host fails the mission (debrief Restart / Load Game)
                     if (TfcMe() == 1) SetOneShotTimer("TfcTestFail", 6.0);
-                } else if (::TFC_TEST == "hud" || ::TFC_TEST == "hudtag") {
+                } else if (::TFC_TEST == "hud" || ::TFC_TEST == "hudtag" || ::TFC_TEST == "hudjit" || ::TFC_TEST == "hudgrid") {
                     // HUD test: the client steps 8 ft ahead on the open street (the die_body spot), then the host
                     // turns a quarter left every 3 s: the client is on its right, behind, left, then ahead again
                     if (TfcMe() == 2) {

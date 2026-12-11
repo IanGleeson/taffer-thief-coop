@@ -922,6 +922,7 @@ static void KitLoadFailed(void)
 // game thread, a few times a second: keep the values the mission script reads up to date
 static ULONGLONG g_econLast;
 static void SesPartnerLive(int *v3);
+static int HudScale1000(void);
 static void EconSync(void)
 {
     ULONGLONG now = GetTickCount64();
@@ -949,6 +950,11 @@ static void EconSync(void)
             int sync = (g_nudged && !g_missionEnded && *(volatile int *)(g_img + RVA_PLAYER_OBJ)) ? 1 : 0;
             if (inSession || QuestExists(q, "tp_coop_sync"))
                 if (!QuestExists(q, "tp_coop_sync") || QuestGet(q, "tp_coop_sync") != sync) QuestPut(q, "tp_coop_sync", sync, 1);
+            // the HUD's screen pixels per canvas unit (x1000) for the script: DrawSubBitmap clips a bitmap's source
+            // rectangle at the bitmap's size in SCREEN pixels, so the script picks letter / arrow sheets no denser
+            int hud = HudScale1000();
+            if (hud && (inSession || QuestExists(q, "tp_coop_hudscale")))
+                if (!QuestExists(q, "tp_coop_hudscale") || QuestGet(q, "tp_coop_hudscale") != hud) QuestPut(q, "tp_coop_hudscale", hud, 1);
             int kitWant = (g_kit == 1) ? 1 : (g_kit == 4) ? 2 : 0;
             if (kitWant == 1 || (QuestExists(q, "tp_coop_kit") && QuestGet(q, "tp_coop_kit") == 1 && kitWant == 0))
                 if (QuestGet(q, "tp_coop_kit") != kitWant) QuestPut(q, "tp_coop_kit", kitWant, 1);
@@ -2080,6 +2086,15 @@ static void ProxyProblem(const char *fmt, ...)   // the first problem is the one
 static HWND g_wndHooked;
 static WNDPROC g_wndOrig;
 static int g_wndWide;
+
+// the overlay canvas (2560/3 x 480 units) fitted into the game window's client area: screen pixels per unit x1000
+static int HudScale1000(void)
+{
+    RECT r;
+    if (!g_wndHooked || !GetClientRect(g_wndHooked, &r) || r.right <= 0 || r.bottom <= 0) return 0;
+    int sx = (int)((LONGLONG)r.right * 3000 / 2560), sy = (int)((LONGLONG)r.bottom * 1000 / 480);
+    return sx < sy ? sx : sy;
+}
 static LRESULT CALLBACK CoopWndProc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     if (m == WM_CLOSE || (m == WM_ENDSESSION && w)) {

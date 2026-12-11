@@ -1,14 +1,18 @@
 """Co-op HUD pictures -> tfcoop/intrface/ (needs Pillow: run WITHOUT -I)
 
     TFC_panel0..3.png       64x64 see-through dark tiles for the message panel, solid to faint (fade-out steps)
-    TFC_arrow00..15.png     the partner arrow, 16 directions clockwise from up (22.5 degree steps), 128x128,
-    TFC_arrowNN.mtl         "ui_scale 26 26": drawn 26 canvas units wide from 128 pixels, so it stays sharp at 4K
-                            (a bitmap without one is drawn 1 pixel per canvas unit, about 4.5x blown up at 4K)
-    TFC_font.png / .mtl     the partner's name tag letters (Podkova, the overlay's own font, from base.kpf), ASCII
-                            32-126 in two colours (in sight / behind a wall) with a dark outline, FONT_PX pixels per
-                            canvas unit; DarkOverlay has no font size (SetFont doesn't exist in the remaster), so the
-                            tag draws them one by one with DrawSubBitmap
-    ../sq_scripts/zz_coop_font.nut   the sheet's layout and each letter's advance (pixels) for the script
+    TFC_compass<tier>.png   the partner arrow (a compass needle in one fixed spot): COMPASS_FRAMES turns clockwise from up
+                            in one sheet, drawn with DrawSubBitmap so the spin costs one bitmap
+    TFC_font<tier>.png      the partner's name tag letters (FONT_FILE from base.kpf; Podkova is the overlay's own font),
+                            ASCII 32-126 in two colours (in sight / behind a wall) with a dark outline, each letter at
+                            quarter-unit steps across and down (the overlay draws on whole units); DarkOverlay has no font
+                            size (SetFont doesn't exist in the remaster), so the tag draws them one by one
+    ../sq_scripts/zz_coop_font.nut   the letter sheets' layout and each letter's advance for the script
+    Tiers: every sheet comes in HUD_TIERS densities (1.5, 2.25, 3 and 4.5 pixels per canvas unit; the .mtl gives each
+    the same size in canvas units). DrawSubBitmap clips its source rectangle at the bitmap's size in SCREEN pixels
+    (engine 0x4510D0 compares texel coordinates with it), so a sheet denser than the screen loses its right and bottom
+    parts: at 4K the screen has 4.5 pixels per unit, at 1080p 2.25. The script picks the densest sheet the screen can
+    take (the proxy reports the window's scale as quest value tp_coop_hudscale).
     ../local/menu/assets/coop_buttontile_single.png   the menu frame for a page with ONE button (Settings: Done):
                             the game's top tile's upper half over its bottom tile's lower half (@2x, base.kpf). A lone
                             main_link is "first last" and the game's .last rule (bottom tile) left it without a top
@@ -20,9 +24,10 @@ import zipfile
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'tfcoop', 'intrface')
-ARROW_PX = 128
-ARROW_UNITS = 26
-SS = 4   # supersampling
+HUD_TIERS = (('15', 1.5), ('22', 2.25), ('30', 3.0), ('45', 4.5))   # sheet suffix, pixels per canvas unit
+HI = 16          # pixels per canvas unit while drawing (every tier is made from these by shrinking)
+ARROW_UNITS = 28  # the compass needle's frame, canvas units (a multiple of 4: whole pixels in every tier)
+SS = 4   # supersampling of the arrow drawing
 
 
 def panels():
@@ -31,7 +36,7 @@ def panels():
 
 
 def arrow_up():
-    n = ARROW_PX * SS
+    n = ARROW_UNITS * HI * SS // 4 * 4
     im = Image.new('RGBA', (n, n), (0, 0, 0, 0))
     s = n / 96.0
     # an arrowhead pointing up with a notch at the back
@@ -49,72 +54,105 @@ def arrow_up():
     return im
 
 
-def arrows():
+def clear(prefix):
+    for f in os.listdir(OUT):
+        if f.startswith(prefix):
+            os.remove(os.path.join(OUT, f))
+
+
+def save_tiers(name, units_w, units_h, paste):
+    """One sheet per tier: paste(sheet, tier_px) fills it. The .mtl makes every tier the same size in canvas units."""
+    for suffix, px in HUD_TIERS:
+        sheet = Image.new('RGBA', (round(units_w * px), round(units_h * px)), (0, 0, 0, 0))
+        paste(sheet, px)
+        sheet.save(os.path.join(OUT, '%s%s.png' % (name, suffix)), optimize=True)
+        with open(os.path.join(OUT, '%s%s.mtl' % (name, suffix)), 'w', newline='\n') as f:
+            f.write('ui_scale %d %d' % (units_w, units_h))
+        print('%s%s: %dx%d' % (name, suffix, sheet.width, sheet.height))
+
+
+COMPASS_FRAMES = 64   # 5.625 degree steps
+COMPASS_COLS = 8
+
+
+def compass():
     up = arrow_up()
-    for i in range(16):
-        im = up.rotate(-22.5 * i, Image.BICUBIC)                 # PIL turns anticlockwise
-        im = im.resize((ARROW_PX, ARROW_PX), Image.LANCZOS)
-        name = 'TFC_arrow%02d' % i
-        im.save(os.path.join(OUT, name + '.png'), optimize=True)
-        with open(os.path.join(OUT, name + '.mtl'), 'w', newline='\n') as f:
-            f.write('ui_scale %d %d' % (ARROW_UNITS, ARROW_UNITS))
+    rows = -(-COMPASS_FRAMES // COMPASS_COLS)
+    frames = [up.rotate(-360.0 * i / COMPASS_FRAMES, Image.BICUBIC) for i in range(COMPASS_FRAMES)]   # PIL turns anticlockwise
+
+    def paste(sheet, px):
+        size = round(ARROW_UNITS * px)
+        for i, im in enumerate(frames):
+            sheet.alpha_composite(im.resize((size, size), Image.LANCZOS), ((i % COMPASS_COLS) * size, (i // COMPASS_COLS) * size))
+    clear('TFC_arrow'); clear('TFC_compass')   # v14's 16 single arrows, older sheets
+    save_tiers('TFC_compass', COMPASS_COLS * ARROW_UNITS, rows * ARROW_UNITS, paste)
 
 
-FONT_PX = 5          # pixels per canvas unit (4K draws 4.5 screen pixels per unit)
+FONT_FILE = 'Podkova-Regular.ttf'   # from base.kpf fonts/ (the overlay's own font); --font picks another
 FONT_LINE = 9        # canvas units from the top of the tallest letter to the bottom of the lowest (DrawString: 13)
 FONT_COLOURS = ((240, 232, 212), (150, 146, 136))   # in sight, behind a wall (the tag's old text colours)
-FONT_FIRST, FONT_LAST, FONT_COLS = 32, 126, 32
-FONT_MARGIN = (4, 3)   # empty cells right and below: DrawSubBitmap cuts letters short of the sheet's real edges
-FONT_PHASES = 4      # each letter at 0, 1/4, 1/2 and 3/4 of a canvas unit: DrawSubBitmap only places on whole units
+FONT_FIRST, FONT_LAST = 32, 126
+FONT_COLS = 48       # letters per row (the 4.5 sheet stays under 4096 pixels wide)
+FONT_PAD = 1         # canvas units of outline room left of and above each letter
+FONT_CELL = (12, 12)  # cell size, canvas units (multiples of 4: whole pixels in every tier)
+FONT_PHASES = 4      # each letter at 0, 1/4, 1/2 and 3/4 of a canvas unit across: the overlay places on whole units
+FONT_VPHASES = 4     # and the same downwards (a tag moving on whole units shook by 2-4 screen pixels)
 
 
 def font():
     base = os.path.join(os.path.dirname(OUT), '..', '..', '..', 'base.kpf')
-    ttf = zipfile.ZipFile(base).read('fonts/Podkova-Regular.ttf')
-    line = FONT_LINE * FONT_PX
+    ttf = zipfile.ZipFile(base).read('fonts/' + FONT_FILE)
+    line = FONT_LINE * HI
     size = 10
     while True:   # the biggest size whose ascent + descent fits the line
-        a, d = ImageFont.truetype(io.BytesIO(ttf), (size + 1) * SS).getmetrics()
-        if (a + d) / SS > line: break
+        a, d = ImageFont.truetype(io.BytesIO(ttf), size + 1).getmetrics()
+        if a + d > line: break
         size += 1
-    f = ImageFont.truetype(io.BytesIO(ttf), size * SS)
+    f = ImageFont.truetype(io.BytesIO(ttf), size)
     asc, desc = f.getmetrics()
     chars = [chr(c) for c in range(FONT_FIRST, FONT_LAST + 1)]
-    adv = [f.getlength(c) / SS for c in chars]
-    pad = 2   # outline room, pixels, each side
-    cw = -(-int(max(f.getbbox(c)[2] / SS for c in chars) + 2 * pad) // FONT_PX) * FONT_PX
-    ch = -(-(line + 2 * pad) // FONT_PX) * FONT_PX
-    rows = -(-len(chars) // FONT_COLS)
-    sheet = Image.new('RGBA', ((FONT_COLS + FONT_MARGIN[0]) * cw, (2 * FONT_PHASES * rows + FONT_MARGIN[1]) * ch), (0, 0, 0, 0))
+    adv = [f.getlength(c) / HI for c in chars]
+    cw, ch = FONT_CELL[0] * HI, FONT_CELL[1] * HI
+    widest = max(f.getbbox(c)[2] for c in chars) / HI + 2 * FONT_PAD + 1
+    assert widest <= FONT_CELL[0], 'letters too wide for the cell: %.1f units' % widest
+    cols = FONT_COLS
+    rows = -(-len(chars) // cols)   # rows per block
+    blocks = 2 * FONT_VPHASES * FONT_PHASES
+    cells = []   # (x, y in cells, picture at HI)
     for ci, col in enumerate(FONT_COLOURS):
-      for ph in range(FONT_PHASES):
-        for i, c in enumerate(chars):
-            g = Image.new('L', (cw * SS, ch * SS), 0)
-            ImageDraw.Draw(g).text(((pad + ph * FONT_PX / FONT_PHASES) * SS, (pad + (line - (asc + desc) / SS) / 2) * SS), c, font=f, fill=255)
-            rim = g.filter(ImageFilter.MaxFilter(2 * SS + 1)).filter(ImageFilter.GaussianBlur(SS * 0.6))
-            g = g.resize((cw, ch), Image.LANCZOS)
-            rim = rim.resize((cw, ch), Image.LANCZOS)
-            cell = Image.new('RGBA', (cw, ch), (8, 6, 4, 0))
-            cell.putalpha(rim.point(lambda v: v * 190 // 255))
-            cell.paste(Image.new('RGBA', (cw, ch), col + (255,)), (0, 0), g)
-            x, y = (i % FONT_COLS) * cw, ((ci * FONT_PHASES + ph) * rows + i // FONT_COLS) * ch
-            sheet.alpha_composite(cell, (x, y))
-    sheet.save(os.path.join(OUT, 'TFC_font.png'), optimize=True)
-    with open(os.path.join(OUT, 'TFC_font.mtl'), 'w', newline='\n') as fo:
-        fo.write('ui_scale %d %d' % (sheet.width // FONT_PX, sheet.height // FONT_PX))
+        for pv in range(FONT_VPHASES):
+            for ph in range(FONT_PHASES):
+                for i, c in enumerate(chars):
+                    g = Image.new('L', (cw, ch), 0)
+                    ImageDraw.Draw(g).text(((FONT_PAD + ph / FONT_PHASES) * HI,
+                                            (FONT_PAD + pv / FONT_VPHASES) * HI + (line - (asc + desc)) / 2), c, font=f, fill=255)
+                    rim = g.filter(ImageFilter.MaxFilter(7)).filter(ImageFilter.GaussianBlur(1.6))
+                    cell = Image.new('RGBA', (cw, ch), (8, 6, 4, 0))
+                    cell.putalpha(rim.point(lambda v: v * 190 // 255))
+                    cell.paste(Image.new('RGBA', (cw, ch), col + (255,)), (0, 0), g)
+                    cells.append((i % cols, ((ci * FONT_VPHASES + pv) * FONT_PHASES + ph) * rows + i // cols, cell))
+
+    def paste(sheet, px):
+        w, h = round(FONT_CELL[0] * px), round(FONT_CELL[1] * px)
+        for x, y, cell in cells:
+            sheet.alpha_composite(cell.resize((w, h), Image.LANCZOS), (x * w, y * h))
+    clear('TFC_font')
+    save_tiers('TFC_font', cols * FONT_CELL[0], blocks * rows * FONT_CELL[1], paste)
     nut = os.path.join(os.path.dirname(OUT), 'sq_scripts', 'zz_coop_font.nut')
     lines = [
-        '// Written by make_hud_art.py: the name tag letter sheet intrface/TFC_font.png (Podkova, %d px per' % FONT_PX,
-        '// canvas unit). Cells cellW x cellH pixels, cols per row, letters first..last in blocks of rows rows:',
-        '// block (colour * phases + phase), colour 0 in sight / 1 behind a wall, phase = the letter moved right',
-        '// by phase/phases of a canvas unit. adv = advance per letter in pixels; pad = outline room left of each letter.',
-        '::TFC_FONT <- { px = %d, cellW = %d, cellH = %d, cols = %d, rows = %d, phases = %d, first = %d, last = %d, pad = %d, w = %d, h = %d,'
-        % (FONT_PX, cw, ch, FONT_COLS, rows, FONT_PHASES, FONT_FIRST, FONT_LAST, pad, sheet.width, sheet.height),
-        '    adv = [' + ', '.join('%.2f' % a for a in adv) + '] };',
+        '// Written by make_hud_art.py: the name tag letter sheets intrface/TFC_font<tier>.png (%s), all laid out in' % FONT_FILE,
+        '// canvas units: cells cellW x cellH, letters first..last, cols per row, in blocks of rows rows: block ((colour * vphases + down) *',
+        '// phases + across), colour 0 in sight / 1 behind a wall, across / down = the letter moved right / down by that',
+        '// many phases of a unit. adv = advance per letter; pad = outline room left of and above each letter; line =',
+        '// the letters\' height. tiers / scales: the sheets\' suffixes and their pixels per canvas unit.',
+        '::TFC_FONT <- { cellW = %d, cellH = %d, cols = %d, rows = %d, phases = %d, vphases = %d, first = %d, last = %d, pad = %d, line = %d,'
+        % (FONT_CELL[0], FONT_CELL[1], cols, rows, FONT_PHASES, FONT_VPHASES, FONT_FIRST, FONT_LAST, FONT_PAD, FONT_LINE),
+        '    tiers = [' + ', '.join('"%s"' % t for t, _ in HUD_TIERS) + '], scales = [' + ', '.join('%.2f' % p for _, p in HUD_TIERS) + '],',
+        '    adv = [' + ', '.join('%.3f' % a for a in adv) + '] };',
     ]
     with open(nut, 'w', newline='\r\n') as fo:
         fo.write(''.join(l + '\n' for l in lines))
-    print('font: size %d, sheet %dx%d, cell %dx%d' % (size, sheet.width, sheet.height, cw, ch))
+    print('font %s: size %d, widest %.1f units' % (FONT_FILE, size, widest))
 
 
 def single_button_tile():
@@ -132,9 +170,12 @@ def single_button_tile():
 
 
 if __name__ == '__main__':
+    import sys
+    if '--font' in sys.argv:
+        FONT_FILE = sys.argv[sys.argv.index('--font') + 1]
     os.makedirs(OUT, exist_ok=True)
     panels()
-    arrows()
+    compass()
     font()
     single_button_tile()
     print('written to', OUT)
