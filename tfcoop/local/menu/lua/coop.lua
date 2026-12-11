@@ -176,7 +176,7 @@ function coop.connect()
     end
     local host = split_addr(addr)
     if host == nil then
-        tfcoop.notice = "Type the code from the host's Co-op page (or their address) first, or pick a host below."
+        tfcoop.notice = "Enter the host's code or address first, or pick a host below."
         coop.refresh()
         return
     end
@@ -221,7 +221,7 @@ end
 -- v18: a Steam invite or "Join Game" (st.invite = "steam:<lobby>"): join it, unless we already play with someone
 function coop.take_invite(st, target)
     if st.peer then
-        tfcoop.notice = "You were invited to another co-op game. Leave this one first to join it."
+        tfcoop.notice = "You were invited to another co-op game. Leave this one to join it."
         coop.refresh()
         return
     end
@@ -278,7 +278,7 @@ local CHOICES = {
     partnerMarker = { { "both", "name over them, arrow when off screen" }, { "tag", "their name over them" }, { "arrow", "an arrow when off screen" }, { "none", "nothing" } },
     -- skins (written by make_skins.py)
     skin = { { "garrett", "Garrett" }, { "thief", "Hooded thief" }, { "guard", "City watch" }, { "bafford", "Bafford's guard" }, { "mage", "Mage tower guard" }, { "hammer", "Hammerite" } },
-    colour = { { "original", "As they are" }, { "red", "Crimson" }, { "blue", "Midnight blue" }, { "green", "Forest green" }, { "grey", "Ash grey" } },
+    colour = { { "original", "Original colours" }, { "red", "Crimson" }, { "blue", "Midnight blue" }, { "green", "Forest green" }, { "grey", "Ash grey" } },
     skin_colours = { garrett = { "original", "red", "blue", "green", "grey" }, thief = { "original", "red", "blue", "green", "grey" }, guard = { "original", "red", "blue", "green", "grey" }, bafford = { "original" }, mage = { "original", "red", "blue", "green", "grey" }, hammer = { "original", "blue", "green", "grey" } },
     -- end skins
 }
@@ -451,7 +451,7 @@ function coop.tick(ele)
             coop.last_error = tostring(err)
             kex.execute("tfcoop_log page error: " .. tostring(err))
         end
-        tfcoop.notice = "The Co-op page ran into a problem. Go Back and open it again; if that keeps happening, restart the game."
+        tfcoop.notice = "The Co-op page hit a problem. Go Back and open it again, or restart the game if it keeps happening."
     end
 end
 
@@ -726,7 +726,7 @@ function coop.refresh()
             set_html(doc, "coop_info", esc(px.why))
         elseif coop.ticks > 8 then
             set_html(doc, "coop_status", "Co-op isn't running.")
-            set_html(doc, "coop_info", "The co-op files are incomplete: dxgi.dll must be in the game folder next to Thief1Remastered.exe, and Taffer's Co-op must be enabled in Extras &gt; Mods. Then restart the game.")
+            set_html(doc, "coop_info", "Co-op files are missing. Put dxgi.dll next to Thief1Remastered.exe, enable Taffer's Co-op in Extras &gt; Mods, then restart the game.")
         else
             set_html(doc, "coop_status", "Starting...")
             set_html(doc, "coop_info", "")
@@ -751,7 +751,7 @@ function coop.refresh()
         coop.netwait_since = nil
     end
     local netwait_long = coop.netwait_since ~= nil and coop.ticks - coop.netwait_since > 60
-    local NETWAIT_HELP = "The game's own connection isn't getting through. Over the internet, join with the code instead of an address. "
+    local NETWAIT_HELP = "The game's connection isn't getting through. Over the internet, join with the code, not an address. "
         .. "On one network, check that Windows Firewall lets Thief through on both PCs."
 
     -- v18: a Steam invite accepted (or "Join Game") while the page is open
@@ -774,9 +774,9 @@ function coop.refresh()
     end
 
     if coop.mode == "choose" then
-        set_html(doc, "coop_status", "Play a mission together with a second player.")
+        set_html(doc, "coop_status", "Play a mission with a second player.")
         set_html(doc, "coop_players", "")
-        set_html(doc, "coop_info", "One player hosts and picks the save or mission. The other joins with a Steam invite, the code on the host's page, or the host's address. Both need the same game version and the same mods." .. notice_html())
+        set_html(doc, "coop_info", "One player hosts and picks a save or mission. The other joins by Steam invite, the host's code or their address. Both need the same game version and mods." .. notice_html())
         set_html(doc, "coop_lists", "")
         set_html(doc, "coop_extra", "")
         show(doc, "coop_join", false)
@@ -801,26 +801,26 @@ function coop.refresh()
             -- v18: the router forward (UPnP) for address joins from outside
             local fwd = ""
             if st.upnpstate == 2 and st.extip ~= nil and st.extip ~= "" then
-                fwd = "Your router forwards port " .. tostring(st.port) .. " to this PC, so from elsewhere they can use " .. esc(st.extip) .. "."
+                fwd = "Port " .. tostring(st.port) .. " is forwarded to this PC, so from outside they can use " .. esc(st.extip) .. "."
             elseif st.upnpstate == 1 then
                 fwd = "Asking your router to forward port " .. tostring(st.port) .. "..."
             elseif st.upnpstate == 3 then   -- v21: say why, and what still works
                 local port = tostring(st.port)
                 if st.upnpfail == 2 then
-                    fwd = "Your router refused to forward port " .. port .. " to this PC."
+                    fwd = "Your router refused to forward port " .. port .. "."
                 else
-                    fwd = "Your router didn't answer the request to forward port " .. port .. " (UPnP may be off in its settings)."
+                    fwd = "Your router didn't answer the request for port " .. port .. " (UPnP may be off)."
                 end
                 if have_code then
                     fwd = fwd .. " From outside your network, use the code."
                 else
-                    fwd = fwd .. " From outside your network, forward port " .. port .. " (TCP and UDP) to this PC in the router's settings."
+                    fwd = fwd .. " From outside your network, forward port " .. port .. " (TCP and UDP) to this PC in your router."
                 end
             end
             if have_code then
-                info = "Invite a Steam friend with Invite Friend, or give the other player this code: <coop_addr_text>"
+                info = "Use Invite Friend, or give the other player this code: <coop_addr_text>"
                     .. esc(st.code) .. '</coop_addr_text><coop_link onclick="coop.copy_code()">Copy</coop_link><br/>'
-                    .. "On the same network they can also use your address, " .. esc(addrs) .. ". " .. fwd .. "<br/>"
+                    .. "On your network they can also use " .. esc(addrs) .. ". " .. fwd .. "<br/>"
             elseif st.steam and st.lobby == 1 then
                 info = "Setting up the game on Steam...<br/>"
             else
@@ -829,17 +829,17 @@ function coop.refresh()
                 if fwd ~= "" then
                     info = info .. "Steam isn't available here, so the other player needs an address. " .. fwd .. "<br/>"
                 else
-                    info = info .. "Steam isn't available here, so the other player needs this address. Over the internet that means port "
-                        .. tostring(st.port) .. " forwarded in your router (see the README).<br/>"
+                    info = info .. "Steam isn't available here, so the other player needs this address. Over the internet, port "
+                        .. tostring(st.port) .. " must be forwarded in your router (see the README).<br/>"
                 end
             end
         end
         if st.peer then
             info = info .. '<coop_ok>Same game version and the same ' .. tostring(st.modcount) .. ' mods.</coop_ok> ' .. link_text(st) .. '<br/>'
             if st.phase == "ready" and st.players >= 2 then
-                info = info .. "Choose a save with Load Game, or start a mission with New Game. " .. esc(st.peername) .. "'s game loads the same one."
+                info = info .. "Pick a save with Load Game or a mission with New Game; it loads for " .. esc(st.peername) .. " too."
             elseif st.players < 2 then
-                info = info .. esc(st.peername) .. " is joining the game session..."
+                info = info .. esc(st.peername) .. " is joining..."
                 if netwait_long then
                     info = info .. "<br/>" .. NETWAIT_HELP
                 end
@@ -916,7 +916,7 @@ function coop.refresh()
                 info = info .. "<br/>" .. NETWAIT_HELP
             end
         elseif st.role ~= 2 then
-            info = "Type the code from the host's Co-op page, or their address, then Connect. A Steam friend's invite joins by itself."
+            info = "Enter the host's code or address, then Connect. A Steam invite joins by itself."
         end
         set_html(doc, "coop_info", info .. notice_html())
         now_playing(doc, st)
@@ -961,11 +961,10 @@ function coop.refresh()
         if st.role == 2 and st.phase == "mismatch" and st.peermods ~= "" then
             extra = mod_table_html(st)
         elseif st.role == 2 and st.phase == "failed" and is_code(coop.join_addr) then
-            extra = "<coop_help>Is the host on the Co-op page, with Host clicked? The code changes every time they click Host, so check it with them.</coop_help>"
+            extra = "<coop_help>Is the host on the Co-op page with Host clicked? The code changes each time they click it, so check it with them.</coop_help>"
         elseif st.role == 2 and st.phase == "failed" then
-            extra = "<coop_help>Is the host on the Co-op page, with Host clicked? Over the internet, ask the host for the code on their page "
-                .. "instead (it goes through Steam). An address only works there with port " .. tostring(st.port)
-                .. " (TCP and UDP) forwarded to the host's PC in the router. The README has the details.</coop_help>"
+            extra = "<coop_help>Is the host on the Co-op page with Host clicked? Over the internet, use the host's code: an address only works "
+                .. "there with port " .. tostring(st.port) .. " (TCP and UDP) forwarded to the host's PC. See the README.</coop_help>"
         elseif connected and st.hostsettings ~= nil and st.hostsettings ~= "" then
             local d, delay, at, gold, shop = string.match(st.hostsettings, "^([^|]*)|([^|]*)|([^|]*)|?([^|]*)|?([^|]*)$")
             if d ~= nil then
@@ -1006,7 +1005,7 @@ function coop.refresh_settings(doc, st)
         row("onDeath", "When a player dies", st.onDeath)
         if st.onDeath == "respawn" then
             row("respawnDelay", "They come back after", st.respawnDelay)
-            row("respawnAt", "They come back", st.respawnAt)
+            row("respawnAt", "Where they come back", st.respawnAt)
         end
         row("gold", "Each player's shop money", st.gold)
         row("shop", "The shop's stock", st.shop)
@@ -1022,7 +1021,7 @@ function coop.refresh_settings(doc, st)
             fixed("onDeath", "When a player dies", d)
             if d == "respawn" then
                 fixed("respawnDelay", "They come back after", delay)
-                fixed("respawnAt", "They come back", at)
+                fixed("respawnAt", "Where they come back", at)
             end
             if gold ~= nil and gold ~= "" then fixed("gold", "Each player's shop money", gold) end
             if shop ~= nil and shop ~= "" then fixed("shop", "The shop's stock", shop) end
@@ -1033,15 +1032,15 @@ function coop.refresh_settings(doc, st)
     end
     row("watchView", "While dead, watch the other player", st.watchView)
     row("partnerMarker", "Show where the other player is", st.partnerMarker or "both")
-    -- v17: the outfit and its colour (a colour the outfit doesn't take shows as "As they are")
+    -- v17: the outfit and its colour (a colour the outfit doesn't take shows as "Original colours")
     local skin, colour = "garrett", "original"
     for _, c in ipairs(CHOICES.skin) do if c[1] == st.skin then skin = c[1] end end
     for _, c in ipairs(CHOICES.skin_colours[skin] or {}) do if c == st.colour then colour = c end end
     row("skin", "How you look to the other player", skin)
     row("colour", "Colour", colour)
-    local help = "Click a line to change it. Changes count from the next mission start."
+    local help = "Click a line to change it. Changes apply from the next mission."
     if st.role == 2 then
-        help = "Click one of your own lines to change it. The host's lines are greyed: only the host can change them. Changes count from the next mission start."
+        help = "Click one of your lines to change it; the greyed lines are the host's. Changes apply from the next mission."
     end
     set_html(doc, "coop_info", "")
     if set_html(doc, "coop_lists", rows) and coop.cycled ~= nil then   -- the redraw lost the focus: back to that row

@@ -65,7 +65,7 @@ end
 function tfcoop.host_start(spec, describe, slot)
     local st = tfcoop.state
     if st.players == nil or st.players < 2 then
-        tfcoop.refuse("The other player hasn't joined the game session yet. Try again in a moment.")
+        tfcoop.refuse("The other player hasn't joined yet. Try again in a moment.")
         return
     end
     tfcoop.notice = nil
@@ -106,13 +106,13 @@ local function wait_text(st)
     local ps = st ~= nil and st.pstate or 0
     local t
     if ps == 3 then
-        t = host .. " is still in the briefing or the shop. Your mission starts when theirs does."
+        t = host .. " is still in the briefing or shop. You start when they do."
     elseif ps == 4 then
-        t = host .. " is loading the mission. Yours starts in a moment."
+        t = host .. " is loading the mission. You'll start in a moment."
     elseif ps == 1 or ps == 2 then
-        t = host .. " is in the mission. Yours starts as soon as it arrives."
+        t = host .. " is in the mission. You'll start once their save arrives."
     else
-        t = host .. " is in the menus. Your mission starts when theirs does."
+        t = host .. " is in the menus. You start when they do."
     end
     local secs = math.floor((tfcoop.wait_ticks or 0) / 4)
     if secs >= 5 then
@@ -139,7 +139,7 @@ function tfcoop.wait_leave()
         kex.execute("tfcoop_leave")
         kex.execute("net_leave")
     end
-    tfcoop.refuse("You left the co-op game. Play starts this mission on your own.")
+    tfcoop.refuse("You left the co-op game. Press Play to start this mission on your own.")
 end
 
 function tfcoop.wait_tick(ele)
@@ -372,9 +372,9 @@ if not tfcoop.wrapped and thief ~= nil then
             if st.role == 1 and st.ingame ~= true then
                 tfcoop.host_start("save:" .. tostring(slot), "save", slot)
             elseif st.ingame == true then
-                tfcoop.refuse("Loading isn't possible during a co-op mission.")
+                tfcoop.refuse("You can't load during a co-op mission.")
             else
-                tfcoop.refuse("In a co-op session the host chooses what to play. Leave the session on the Co-op page to load your own saves.")
+                tfcoop.refuse("The host chooses what to play. To load your own saves, leave co-op on the Co-op page.")
             end
             return
         end
@@ -389,7 +389,7 @@ if not tfcoop.wrapped and thief ~= nil then
         if on then
             if st.role == 1 and st.ingame ~= true then
                 if st.players == nil or st.players < 2 then
-                    tfcoop.refuse("The other player hasn't joined the game session yet. Try again in a moment.")
+                    tfcoop.refuse("The other player hasn't joined yet. Try again in a moment.")
                     return
                 end
                 -- the mission script names it when it begins; the picture is the relay save (slot 21)
@@ -400,7 +400,7 @@ if not tfcoop.wrapped and thief ~= nil then
                 kex.execute("tfcoop_start fresh:" .. tostring(mission) .. ":" .. tostring(diff) .. ":" .. tostring(loot))
                 return tfcoop.orig_start(mission, diff, loot)
             end
-            tfcoop.refuse("In a co-op session the host chooses what to play.")
+            tfcoop.refuse("In co-op the host chooses what to play.")
             return
         end
         return tfcoop.orig_start(mission, diff, loot)
@@ -452,7 +452,7 @@ if not tfcoop.wrapped and thief ~= nil then
         local on, st = tfcoop.in_session()
         if on and st.ingame == true then
             kex.close_dialog()
-            tfcoop.refuse("Restarting isn't possible during a co-op mission. To play it again from the start, the host ends the game and starts the mission from the Co-op page.")
+            tfcoop.refuse("You can't restart a co-op mission. The host can end the game and start it again from the Co-op page.")
             return
         end
         return tfcoop.orig_restart(...)
@@ -696,7 +696,7 @@ function tfcoop.stats_rml(st, waited)
     row("Bodies Discovered", "", "", tostring(bodies))
     if n(me, "done") ~= 0 then
         local mode = gold_mode(st)
-        local money, how = n(me, "loot"), "your own loot"
+        local money, how = n(me, "loot"), "what you stole yourself"
         if mode == "shared" then
             money, how = n(me, "loot") + ploot, "everything you both stole"
         elseif mode == "split" then
@@ -705,7 +705,7 @@ function tfcoop.stats_rml(st, waited)
         row("Your shop money", tostring(money), "", "<span" .. SUB .. ">" .. how .. "</span>")
     end
     if p == nil then
-        local note = left and (esc(pname) .. " left before the end of the mission.")
+        local note = left and (esc(pname) .. " left before the mission ended.")
             or (waited and ("No stats from " .. esc(pname) .. ".") or ("Waiting for " .. esc(pname) .. "'s stats..."))
         row(note, "", "", "", SUB)
     end

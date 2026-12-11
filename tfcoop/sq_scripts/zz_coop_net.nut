@@ -704,6 +704,13 @@ function TfcPartnerName()
     return (p != null && p.name != "") ? p.name : "The other player";
 }
 
+// the same in the middle of a sentence ("You can watch the other player.")
+function TfcPartnerMid()
+{
+    local n = TfcPartnerName();
+    return (n == "The other player") ? "the other player" : n;
+}
+
 function TfcPartnerAway() { return ("partnerAway" in ::TfcNet) && ::TfcNet.partnerAway; }
 
 // v20: an object the script makes for itself: local only (a networked one is copied to the partner) and marked,
@@ -940,10 +947,10 @@ function TfcLinkPoll(plr)
         TfcEndMissionNow("the host's mission ended");
     }
     // v19: the menu line stays until the host is back (it went after 5 s while the guards stayed frozen)
-    else if (st == "hostmenu") TfcSay("The host is in the game menu. The guards wait until the host comes back.", 600000, "host");
+    else if (st == "hostmenu") TfcSay("The host is in the game menu. The guards are frozen until they're back.", 600000, "host");
     else if (st == "hostback") TfcSay("The host is back.", 2500, "host");
     else if (st == "nosave") TfcSay("In co-op only the host can save.", 4000);
-    else if (st == "noload") TfcSay("Loading isn't possible during a co-op mission.", 4000);
+    else if (st == "noload") TfcSay("You can't load during a co-op mission.", 4000);
 }
 
 // The mission being played, as the Co-op pages show it: "Lord Bafford's Manor, Expert".
@@ -1820,7 +1827,7 @@ function TfcWaitMessage()
     if (p == null) return;
     local t;
     if (TfcMe() == 1)
-        t = (p.state == 3) ? "Waiting for " + p.name + ", who is still in the briefing or the shop."
+        t = (p.state == 3) ? "Waiting for " + p.name + ", still in the briefing or shop."
                            : "Waiting for " + p.name + " to join the mission.";
     else t = "Joining " + p.name + "'s mission...";
     TfcSay(t, 600000, "wait");
@@ -3369,7 +3376,7 @@ class ZZCoopNet extends SqRootScript
             Debug.Command("tfcoop_unfade");
             if (!D.cam) {
                 try { TfcWatchPartner(self); } catch (e) { TfcNetLog("death: watch error " + e); }
-                TfcSay((D.mode == "respawn") ? format("You are dead. You'll be back in %d seconds.", D.delay.tointeger()) : "You are dead. You can watch your partner.", 5000);
+                TfcSay((D.mode == "respawn") ? format("You are dead. You'll be back in %d seconds.", D.delay.tointeger()) : "You are dead. You can watch " + TfcPartnerMid() + ".", 5000);
             }
         } else if (n == "TfcLook") {   // the dead player watches through our eyes: send our camera pitch
             if (!::TfcDeath.lookReq) return;
@@ -3448,10 +3455,11 @@ class ZZCoopNet extends SqRootScript
         }
         if (how == "end" || how == "all") {
             // they end the mission for both in 3 s and send TfcEndNow as they do (OnTfcPartnerEndNow)
-            TfcSay((how == "end") ? "Your partner has been killed. The mission is lost." : "You have both been killed. The mission is lost.", 4000);
+            TfcSay((how == "end") ? TfcPartnerName() + " has been killed. The mission is lost." : "You have both been killed. The mission is lost.", 4000);
             D.ending = true;
             SetOneShotTimer("TfcEndFallback", 8.0);
-        } else TfcSay((how == "respawn") ? "Your partner has been killed. They'll be back soon." : "Your partner has been killed.", 4000);
+        } else TfcSay((how == "respawn") ? format("%s has been killed. They'll be back in %d seconds.", TfcPartnerName(), D.delay.tointeger())
+                                    : TfcPartnerName() + " has been killed.", 4000);
         if (("TFC_TEST" in getroottable()) && ::TFC_TEST.find("die_watch") == 0 && TfcMe() == 1 && !D.dead)
             SetOneShotTimer("TfcKill", 10.0);   // test: the host dies too, 10 s later -> both dead
     }
@@ -3476,7 +3484,7 @@ class ZZCoopNet extends SqRootScript
         if (!D.partnerDead) return;
         D.partnerDead = false;
         TfcNetLog("death: partner is back (" + message().data + ")");
-        TfcSay("Your partner is back.", 3000);
+        TfcSay(TfcPartnerName() + " is back.", 3000);
     }
 
     // something entered (or merged into) Garrett's inventory: log exactly what it was

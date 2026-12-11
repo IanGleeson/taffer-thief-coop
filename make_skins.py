@@ -42,7 +42,7 @@ OUTFITS = [
 ]
 # colour key: (name on the Settings page, (hue in degrees or None for grey, saturation, brightness))
 COLOURS = {
-    'original': ('As they are', None),
+    'original': ('Original colours', None),
     'red': ('Crimson', (355, 0.55, 1.15)),
     'blue': ('Midnight blue', (222, 0.55, 1.15)),
     'green': ('Forest green', (105, 0.45, 1.1)),
