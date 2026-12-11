@@ -576,7 +576,12 @@ static int SendMsg(int type, const void *data, unsigned len)
     unsigned char head[5];
     unsigned total = len + 1;
     memcpy(head, &total, 4); head[4] = (unsigned char)type;
-    int ok = SendAll(g_conn, (const char *)head, 5) && (len == 0 || SendAll(g_conn, (const char *)data, (int)len));
+    int ok;
+    if (len <= 4096) {   // v22: header and body in one send (a small message is one segment)
+        char one[5 + 4096];
+        memcpy(one, head, 5); if (len) memcpy(one + 5, data, len);
+        ok = SendAll(g_conn, one, (int)(5 + len));
+    } else ok = SendAll(g_conn, (const char *)head, 5) && SendAll(g_conn, (const char *)data, (int)len);
     g_lastTx = GetTickCount64();
     if (!ok && !g_sendFailed) { g_sendFailed = 1; Log("session: send of message %d failed (%d)", type, WSAGetLastError()); }
     return ok;
@@ -587,6 +592,9 @@ static void ConnTake(SOCKET s)
 {
     DWORD ms = TFC_SEND_TIMEOUT;   // a partner whose PC vanished mid-send can't hold this thread for minutes
     setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, (const char *)&ms, sizeof ms);
+    // v22 (network audit): no Nagle. Knockouts, credits and loot are small messages; with Nagle on a direct
+    // connection one could wait for the partner's delayed ACK (up to ~200 ms). The tunnel's socket pair already had it.
+    BOOL nd = TRUE; setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (const char *)&nd, sizeof nd);
     g_conn = s; g_lastRx = g_connAt = GetTickCount64(); g_rxLen = 0; g_sendFailed = 0; g_waitReadyAt = 0;
     g_sesBusy = 1;
 }

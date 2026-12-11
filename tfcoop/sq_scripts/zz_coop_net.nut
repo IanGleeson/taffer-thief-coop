@@ -1548,6 +1548,35 @@ function TfcDetectWatch()
 function TfcQ(name) { return Quest.Exists(name) ? Quest.Get(name) : 0; }
 function TfcSlog(t) { try { Debug.Command("tfcoop_slog", t); } catch (e) {} }   // this copy's proxy log
 
+// test=lagprobe (network audit): every frame, this copy's view of both players and every creature, into the proxy
+// log (wall-clock ms stamps; both copies run on one PC). Object ids are the same on both copies (same save).
+// "lp <sim ms> <player num> me x y z | av x y z" then "lg <k> id x y z ..." in lines of 6 creatures.
+function TfcLagProbe()
+{
+    if (!("lagIds" in ::TfcNet)) {
+        local ids = [];
+        for (local i = 2; i < 6000; i++)
+            if (Object.Exists(i) && Object.InheritsFrom(i, "Creature") && !Object.InheritsFrom(i, "Avatar") && i != ::TfcNet.player) ids.append(i);
+        ::TfcNet.lagIds <- ids;
+        ::TfcNet.lagHp <- -999;
+        TfcSlog("lagprobe: " + ids.len() + " creatures");
+    }
+    local plr = ::TfcNet.player, av = TfcPartnerAvatar(), p = Object.Position(plr);
+    local s = format("lp %d %d me %.3f %.3f %.3f", Engine.SimTime(), TfcMe(), p.x, p.y, p.z);
+    if (av) { local q = Object.Position(av); s += format(" av %.3f %.3f %.3f", q.x, q.y, q.z); }
+    local hp = Property.Get(plr, "HitPoints");
+    if (hp != ::TfcNet.lagHp) { ::TfcNet.lagHp <- hp; TfcSlog("lagprobe: my hit points " + hp); }
+    TfcSlog(s);
+    local ids = ::TfcNet.lagIds, line = "", n = 0, k = 0;
+    foreach (o in ids) {
+        if (!Object.Exists(o)) continue;
+        local q = Object.Position(o);
+        line += format(" %d %.3f %.3f %.3f", o, q.x, q.y, q.z);
+        if (++n == 6) { TfcSlog("lg " + k + line); line = ""; n = 0; k++; }
+    }
+    if (n) TfcSlog("lg " + k + line);
+}
+
 function TfcShopMoney()
 {
     if (Quest.Exists("DrSMoneyStart")) return;   // the shop is set up already (gameplay, a loaded save)
@@ -2064,6 +2093,7 @@ class TfcHudOverlay extends IDarkOverlayHandler
     function DrawHUD()
     {
         ::TfcHud.drawn++;
+        if (("lagOn" in ::TfcNet) && ::TfcNet.lagOn) try { TfcLagProbe(); } catch (e) { TfcHudLogOnce("lagerr", "lagprobe error " + e); }
         try { TfcDrawMarker(); } catch (e) { TfcHudLogOnce("markerr", "marker error " + e); }
         try { TfcDrawPanel(); } catch (e) { TfcHudLogOnce("panelerr", "panel error " + e); }
         if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "hudtag" && TfcFontBitmap() >= 0)   // every letter, both colours (sheet edges)
@@ -3220,6 +3250,10 @@ class ZZCoopNet extends SqRootScript
                     // avatar test: the client walks itself (pushed by velocity, so physics keeps it on the floor),
                     // the host stays put and watches the client's avatar; no input needed
                     if (TfcMe() == 2) { ::TfcNet.walkStep <- 0; SetOneShotTimer("TfcWalk", 0.05); TfcNetLog("test: client starts walking"); }
+                } else if (::TFC_TEST == "lagprobe") {
+                    // network audit: both walk the 8 s cycle; DrawHUD logs every frame's positions (TfcLagProbe)
+                    ::TfcNet.walkStep <- 0; SetOneShotTimer("TfcWalk", 0.05);
+                    ::TfcNet.lagOn <- true;
                 } else if (::TFC_TEST.find("die_") == 0) {
                     // death tests: the client dies 6 s from now (late enough for the harness screenshots)
                     if (TfcMe() == 2) {

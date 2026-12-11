@@ -173,6 +173,7 @@ static void OpenLog(void)
 #define RVA_SYNCH_DONE    0xF722968u  // set when the synch handshake finished
 #define RVA_GAMEMODE_OK   0xF722A28u  // GameMode handler accepts messages once synch began (event 8)
 #define RVA_NETMAN_PTR    0xF722970u  // netman object (same as rdi at the hook)
+#define RVA_GHOST_FRAME_MS 0x19DAF54u // v22: last sim frame's ms (int), the ghost code's dt
 #define RVA_FN_STARTSYNCH 0x4AEB90u   // void StartSynch(netman)
 #define RVA_FN_PAUSECHECK 0x4B3EC0u   // void (void): re-evaluates the "all players in game mode" pause
 #define RVA_HOOK          0x4ABE9Cu
@@ -563,17 +564,42 @@ static void __cdecl LoopExtra(unsigned char *loop, unsigned char *frameInfo)
     EconSync();
     CombatTick();
     if (!*(volatile int *)(g_img + RVA_NET_ACTIVE)) return;   // only in a network session
-    ULONGLONG now = GetTickCount64();
-    unsigned elapsed = (unsigned)(now - g_loop400Last);
-    if (g_loop400Last && elapsed <= 32) return;
-    g_loop400Last = now;
+    // v22 (network audit): was "more than 32 ms" on GetTickCount64, which moves in 15.6 ms steps: the pass came every
+    // 46.9 ms (about 20 Hz, every third frame at 60 fps). Now a precise clock and a pass every frame, at most every
+    // 15 ms (frame rates above ~66 fps skip some frames: an object over its send threshold repeats its update every
+    // pass, analysis/net-timing.md section 1).
+    static LARGE_INTEGER qpf;
+    LARGE_INTEGER qn;
+    if (!qpf.QuadPart) QueryPerformanceFrequency(&qpf);
+    QueryPerformanceCounter(&qn);
+    ULONGLONG nowUs = (ULONGLONG)(qn.QuadPart / (qpf.QuadPart / 1000000 ? qpf.QuadPart / 1000000 : 1));
+    unsigned elapsed = g_loop400Last ? (unsigned)((nowUs - g_loop400Last) / 1000) : 15;
+    if (g_loop400Last && nowUs - g_loop400Last < 15000) return;
+    g_loop400Last = nowUs;
     struct { unsigned long long head; unsigned elapsed; int modeTime; } d;
     d.head = *(unsigned long long *)frameInfo;
     d.elapsed = elapsed;
     d.modeTime = *(int *)(loop + 0x24);
     void *disp = *(void **)(loop + 0x10);
     typedef int (*SendFn)(void *self, int msg, void *data, int flags);
+    // v22: the ghost sender advances its copy of the receiver's prediction by the last frame's ms ([0x19DAF54]); with
+    // frames skipped that copy fell behind and sent extra heartbeats. During this pass it is the time since the last.
+    volatile int *ghostFrame = (volatile int *)(g_img + RVA_GHOST_FRAME_MS);
+    int frameMs = *ghostFrame, passMs = elapsed > 100 ? 100 : (int)elapsed;
+    if (passMs > frameMs) *ghostFrame = passMs;
     (*(SendFn **)disp)[0x18 / 8](disp, 0x400, &d, 1);
+    *ghostFrame = frameMs;
+    // v22: the ghost and netman loop clients get 0x400 in no fixed order; if netman flushed first, this pass's ghost
+    // updates would wait for the next pass. Flush what is queued now (the same flush TfcHook did before v6).
+    unsigned char *net = *(unsigned char * volatile *)(g_img + RVA_NETMAN_PTR);
+    if (net && !*(volatile int *)(g_img + RVA_SYNCHING) && *(volatile int *)(g_img + RVA_SYNCH_DONE)) {
+        typedef void (*FlushFn)(void *net, void *node, int guaranteed);
+        FlushFn flush = (FlushFn)(g_img + RVA_FN_FLUSHPLAYER);
+        for (void **node = *(void ***)(net + 0x2E0); node; node = (void **)*node) flush(net, node, 1);
+        for (void **node = *(void ***)(net + 0x2F0); node; node = (void **)*node) flush(net, node, 0);
+        void (**vt)(void *) = *(void (***)(void *))net;
+        vt[0x198 / 8](net);
+    }
     if (++g_loop400Sent == 1) Log("loop: first loop message 0x400 sent to all loop clients");
 }
 
@@ -2263,6 +2289,16 @@ static const unsigned char JOINFLAG_NEW[5] = { 0x0F, 0x1F, 0x44, 0x00, 0x00 };  
 // wrap comes every 3-6 hours of one session. Patch: the 16-bit difference decides (serial arithmetic). The
 // bounds assert after the compare is dead code (the loop only runs with a count >= 1), so it gives the room:
 //   cmp cx,r14w / ja stop / cmp edx,1 / jae remove   ->   sub cx,r14w / dec cx / jns stop / jmp remove
+// v22 (network audit, run lp1 11 December 2026): a guard that goes for the client in combat was handed over to the
+// client's copy (461/570/587 moved from the host's local ghost table to the client's). Everything co-op builds on
+// assumes the host runs every AI (detection credit, knockouts, bodies). The handoff request is IAINetServices +0x30
+// = 0x3F05C0, called from the combat goal hook 0x3D5BC0; it returns 0 when it hands nothing over. Patch: return 0.
+// Bodies taken over on pickup use a different path (objNet +0x68, 0x18F3A0, 0x41F960). Test flag
+// tfcoop_handoff.txt leaves the game's handoff in (A/B runs).
+#define RVA_AI_HANDOFF    0x3F05C0u
+static const unsigned char HANDOFF_OLD[5] = { 0x48, 0x89, 0x5C, 0x24, 0x10 };   // mov [rsp+10h], rbx
+static const unsigned char HANDOFF_NEW[5] = { 0x31, 0xC0, 0xC3, 0x90, 0x90 };   // xor eax,eax / ret
+
 #define RVA_ACK_COMPARE   0x10ED19u
 static const unsigned char ACKCMP_OLD[15] = { 0x66, 0x41, 0x3B, 0xCE, 0x0F, 0x87, 0xC0, 0x00, 0x00, 0x00, 0x83, 0xFA, 0x01, 0x73, 0x53 };
 static const unsigned char ACKCMP_NEW[15] = { 0x66, 0x41, 0x2B, 0xCE, 0x66, 0xFF, 0xC9, 0x0F, 0x89, 0xBD, 0x00, 0x00, 0x00, 0xEB, 0x53 };
@@ -2877,7 +2913,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
             OpenLog();
             g_verbose = viaArg || FlagFile("tfcoop_debug.txt");   // v19: before the first lines (the log limit reads it)
             unsigned char *img = (unsigned char *)GetModuleHandleW(NULL);
-            Log("tfcoop proxy v21 loaded (%s), image base %p", viaMod ? "tfcoop mod enabled" : "-multiplayer", img);
+            Log("tfcoop proxy v22 loaded (%s), image base %p", viaMod ? "tfcoop mod enabled" : "-multiplayer", img);
             Log("start-up: Saved Games folder %s", SaveDir());
             int ok = 1;
             // the engine stops at start-up with an error dialog when it mounts a <game>\local that isn't there
@@ -2912,6 +2948,8 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
                 ok &= EarlyPatch(img + RVA_JOIN_WAITFLAG, JOINFLAG_OLD, JOINFLAG_NEW, sizeof JOINFLAG_OLD, "join: player-table wait (v18)");
                 if (FlagFile("tfcoop_noackfix.txt")) Log("start-up: ack sequence wrap fix left out (test flag tfcoop_noackfix.txt)");
                 else ok &= EarlyPatch(img + RVA_ACK_COMPARE, ACKCMP_OLD, ACKCMP_NEW, sizeof ACKCMP_OLD, "acks: sequence wrap (v18)");
+                if (FlagFile("tfcoop_handoff.txt")) Log("start-up: AI handoff left in (test flag tfcoop_handoff.txt)");
+                else ok &= EarlyPatch(img + RVA_AI_HANDOFF, HANDOFF_OLD, HANDOFF_NEW, sizeof HANDOFF_OLD, "ai: no handoff to the partner (v22)");
                 if (FlagFile("tfcoop_seqwrap.txt"))   // test only: sequence numbers near the wrap
                     EntryDetour(img + RVA_VERIFYMSG, VERIFYMSG_BYTES, (void *)SeqWrapHook, 0, 0, "seqwrap test (VerifyMessage)");
                 SwapHandler(img, RVA_NETMSG_QUESSET, RVA_FN_QUESSET, (void *)QuesSetFilter, &g_origQuesSet, "quest net \"Set Quest Data\"");
