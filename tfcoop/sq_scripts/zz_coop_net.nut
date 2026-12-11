@@ -45,8 +45,19 @@ function TfcTestPrintRelay()
     };
 }
 
+// Co-op's own log lines only while co-op is in use (a session, the client's shop run, test runs): single player
+// with the mod installed stays quiet in darkscript.log. Lines about errors are always written.
+function TfcLogOn()
+{
+    if ("TFC_TEST" in getroottable()) return true;
+    try { if (Networking.IsMultiplayer()) return true; } catch (e) {}
+    try { return ::TfcNet.kitRun || TfcQ("tp_coop_kit") != 0; } catch (e) {}
+    return false;
+}
+
 function TfcNetLog(s)
 {
+    if (!TfcLogOn() && (s + "").find("error") == null) return;
     print("[COOP] " + s);
     // the client's own darkscript.log is lost (both copies share it): send its lines to the host - in test runs
     // only (v18: hundreds of lines at mission start would crowd the internet link in real play)
@@ -1616,7 +1627,7 @@ function TfcShopMoney()
         else if (mode == 2) { total = (mine + theirs) / 2; how = "split, partner's " + theirs; }
     }
     if (total != TfcQ("TOTAL_LOOT")) Quest.Set("TOTAL_LOOT", total, eQuestDataType.kQuestDataCampaign);
-    print(format("[COOP] shop money (%s): own loot %d%s -> %d", how, mine, mirror ? ", partner's stand-ins " + mirror + " taken off" : "", total));
+    if (TfcLogOn()) print(format("[COOP] shop money (%s): own loot %d%s -> %d", how, mine, mirror ? ", partner's stand-ins " + mirror + " taken off" : "", total));
     TfcSlog(format("shop money (%s): own loot %d%s -> %d", how, mine, mirror ? ", stand-ins " + mirror + " taken off" : "", total));
     if ("TFC_TEST" in getroottable()) TfcStoreList();
 }
@@ -1869,7 +1880,7 @@ function TfcSay(text, ms, key = null)
         if (H.msgs[i].text == text || (key != null && H.msgs[i].key == key)) H.msgs.remove(i);
     H.msgs.append({ text = text, until = now + ms, lines = null, key = key });
     while (H.msgs.len() > 3) H.msgs.remove(0);
-    print("[COOP] says: " + text);
+    if (TfcLogOn()) print("[COOP] says: " + text);
 }
 
 function TfcHudBitmaps()

@@ -146,18 +146,39 @@ static void OpenLog(void)
     _snprintf_s(path, sizeof path, _TRUNCATE, "%s\\tfcoop_%lu.log", dir, GetCurrentProcessId());
     g_log = _fsopen(path, "w", _SH_DENYNO);   // readable while the game runs
     g_logStart = GetTickCount64();
-    // v9: one log per game start; remove this proxy's logs older than three days
+    // v9: one log per game start; remove this proxy's logs older than three days.
+    // v23: and keep only the newest few, so a day of many starts doesn't pile them up.
+    #define LOG_KEEP 5
     char pat[MAX_PATH]; WIN32_FIND_DATAA fd;
+    char mine[64]; _snprintf_s(mine, sizeof mine, _TRUNCATE, "tfcoop_%lu.log", GetCurrentProcessId());
+    struct { ULONGLONG t; char name[MAX_PATH]; } keep[LOG_KEEP - 1];   // the newest others, newest first
+    int kept = 0;
     _snprintf_s(pat, sizeof pat, _TRUNCATE, "%s\\tfcoop_*.log", dir);
     HANDLE h = FindFirstFileA(pat, &fd);
     if (h != INVALID_HANDLE_VALUE) {
         FILETIME now; GetSystemTimeAsFileTime(&now);
         ULONGLONG n = ((ULONGLONG)now.dwHighDateTime << 32) | now.dwLowDateTime;
         do {
+            if (!_stricmp(fd.cFileName, mine)) continue;
             ULONGLONG t = ((ULONGLONG)fd.ftLastWriteTime.dwHighDateTime << 32) | fd.ftLastWriteTime.dwLowDateTime;
+            char drop[MAX_PATH] = "";
             if (n > t && n - t > 3ull * 24 * 3600 * 10000000) {
+                strcpy_s(drop, sizeof drop, fd.cFileName);
+            } else {
+                int i = kept;                                    // insert by age; whatever falls off the end goes
+                while (i > 0 && keep[i - 1].t < t) i--;
+                if (i < LOG_KEEP - 1) {
+                    if (kept == LOG_KEEP - 1) strcpy_s(drop, sizeof drop, keep[kept - 1].name);
+                    else kept++;
+                    memmove(&keep[i + 1], &keep[i], (kept - 1 - i) * sizeof keep[0]);
+                    keep[i].t = t; strcpy_s(keep[i].name, sizeof keep[i].name, fd.cFileName);
+                } else {
+                    strcpy_s(drop, sizeof drop, fd.cFileName);
+                }
+            }
+            if (drop[0]) {
                 char old[MAX_PATH];
-                _snprintf_s(old, sizeof old, _TRUNCATE, "%s\\%s", dir, fd.cFileName);
+                _snprintf_s(old, sizeof old, _TRUNCATE, "%s\\%s", dir, drop);
                 DeleteFileA(old);
             }
         } while (FindNextFileA(h, &fd));
@@ -3149,7 +3170,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
             OpenLog();
             g_verbose = viaArg || FlagFile("tfcoop_debug.txt");   // v19: before the first lines (the log limit reads it)
             unsigned char *img = (unsigned char *)GetModuleHandleW(NULL);
-            Log("tfcoop proxy v22 loaded (%s), image base %p", viaMod ? "tfcoop mod enabled" : "-multiplayer", img);
+            Log("tfcoop proxy v23 loaded (%s), image base %p", viaMod ? "tfcoop mod enabled" : "-multiplayer", img);
             Log("start-up: Saved Games folder %s", SaveDir());
             int ok = 1;
             // the engine stops at start-up with an error dialog when it mounts a <game>\local that isn't there
