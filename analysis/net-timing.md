@@ -169,3 +169,66 @@ No jitter buffer, no separate time-based ghost timer, no sleeps.
 | E | 0x192908 | `F3 44 0F 10 25 57 98 C1 00` (0.5) | point at a 1.0 float (0xDAC31C: disp 0x00C19A0B -> `0B 9A C1 00`) | steering = 8*err + predVel: trail ~0 with correct vel, but overshoot risk; also used for case 10/0xD lean offsets in the same function (check) |
 | F | proxy | 0x400 every 32 ms | every frame, or set [0x19DAF54] = elapsed during dispatch; run the netman flush after the 0x400 dispatch | removes up to 32 ms + an ordering wait, fixes mirror dt |
 | G | 0x194564 | `3D F4 01 00 00` | larger window or `3D FF FF FF 7F` | KexDelta always active: corrects >= 1 ft drift anytime; more traffic |
+
+## 7. AI ghost velocity (follow-up after run lp8: host local AI ghosts send 0.84 ft/s)
+
+Source of the AI velocity (confirmed). In `0x194C60`, for type-1 ghosts only (`cmp al,1` / `jne 0x194F93` at
+0x194E56/0x194E58):
+
+```
+194E5E  48 8B 0D 63 9C 58 0F     mov  rcx,[0xF71EAC8]        ; IAINetServices
+194E65  4C 8D 44 24 30           lea  r8,[rsp+0x30]          ; out float[3] (callee writes 20 bytes!)
+194E6A  8B 17                    mov  edx,[rdi]              ; rdi = local ghost, [rdi] = obj
+194E6C  4C 89 74 24 30           mov  [rsp+0x30],r14         ; r14 = 0
+194E71  44 89 74 24 38           mov  [rsp+0x38],r14d
+194E76  48 8B 01                 mov  rax,[rcx]
+194E79  FF 50 38                 call [rax+0x38]             ; 0x3F0780(this, obj, out)
+194E7C  F2 0F 10 44 24 30        movsd xmm0,[rsp+0x30]
+194E82  8B 44 24 38              mov  eax,[rsp+0x38]
+194E86  F2 0F 11 43 0C           movsd [rbx+0xC],xmm0        ; rbx = current state, +0xC.. = vel
+194E8B  89 43 14                 mov  [rbx+0x14],eax
+194E8E  41 BF 00 02 00 00        mov  r15d,0x200             ; common tail: flag 8 = "vel authoritative"
+194E94  66 83 4B 1E 08           or   word [rbx+0x1E],8
+```
+
+`0x3F0780` (IAINetServices +0x38) finds the AI, takes its move enactor (`cAI` vtable +0xB8 = 0x3A8BE0 returns
+`*(cAI+0xC4)`), and calls enactor +0x1C8 = `0x3EAB90`, which copies 5 dwords from `*(enactor+0x54)`. That
+struct is the enactor's last move impulse, written in `0x3EC400` after `0x3EBD00` builds it:
+`{ float vx, vy, vz_or_zrate, turn, uint flags }`. The same impulse goes to `0x413640` (IAINetServices +0x28 ->
+0x3F0590). With flags bit 0 clear it becomes physics control velocity x 7.5 (double 0xDAC8D8); with bit 0 set (the
+motion-capture branch of 0x3EBD00, used by walking guards) it is only facing direction x AI speed property
+(`[0x1578D40]`, default 1.4 at 0xDAC41C) x speed table 0xCA31C0 {0, 0.1, 0.2, 0.3, 0.65, 1.0} x a turn slow-down,
+and the real motion comes from the mocap. So it is a speed scale, not ft/s; 0.84 is presumably 1.4 x 0.65 x a
+slow-down factor or similar (exact factors not derived). It is not the real velocity.
+
+Real velocity: the same function already has it. `r13 = physModel + 0x154` (set at 0x194C9B `lea r13,[rax+0x154]`,
+callee-saved, unchanged afterwards); the physics path at 0x194FCF copies `[r13+0x20..0x28]` (= model +0x174..0x17C,
+the main sub-model velocity), subtracts the standing-on object's velocity when `r9d` (= `[rbx+0x24]`, still live)
+is set, then joins the same tail at 0x194E8E. Players with that flag and objects use this path.
+
+Patch (type-1 ghosts only; other types keep the `jne`):
+`0x194E5E  48 8B 0D 63 9C 58 0F` -> `E9 6C 01 00 00 90 90` (jmp 0x194FCF). Statically clean: r13, r9d, rbx and
+rbp are the same as on the other path. Check at run time that model+0x174 really holds the walking speed for mocap
+AIs (the coordinator's ~2.4 ft/s). If it doesn't, detour instead: compute the speed from position deltas per AI
+and write `[rbx+0xC..0x14]`, then jump to 0x194E8E.
+
+Receiver offsets (remote ghost, from 0x191FD0 / 0x193F10):
+`+0x0` obj, `+0x4` rate, `+0x8` flags, `+0xC..+0x14` received pos, `+0x18..+0x20` received vel,
+`+0x24..+0x2B` facing / turn rates, `+0x2C` mode, `+0x30` standing-on obj, `+0x38` time of last heartbeat (ms),
+`+0x3C..+0x44` predicted pos, `+0x48..+0x50` predicted vel, `+0x54..` predicted facing, `+0x6C` u16 last seq.
+Local ghost: `+0x10` last-sent pos, `+0x1C..+0x24` last-sent vel, `+0x3C` last heartbeat time,
+`+0x40..` mirror pos, `+0x4C..` mirror vel, `+0x70` u16 seq, `+0xC8` u16 action, `+0xCC` dormant/wake bits.
+
+Unexplained statically: the client reading 0.00 at remote +0x18. AIHB/Mini/Terse/Norm all carry vx,vy in their
+blob (AIHB/Mini 0x18 bytes: pos 12, vx, vy, facing u16, flags u16; handler 0x190610 puts them at +0x18/+0x1C and
+keeps the old vz). Rot/KexPos/KexRot keep the stored vel (zero-filled at GhostAddRemote). Suggest logging the
+blob in 0x191FD0 (`r9` = param_4, vel at +0xC..+0x14) for a guard; a heartbeat dropped as "older seq" (only the
+mode byte is kept) would also leave vel untouched.
+
+UDP resend xmm6 (question 4): in `0x10D4F0`, xmm6 is saved in the prologue (0x10D511), loaded once at 0x10DE65,
+read only by `comisd xmm0,xmm6` at 0x10E535 (the resend test), and restored in the epilogue (0x10EA88).
+Keepalive uses xmm7 (5.0, 0x10DE6D); the node timeout is the separate resend count (`inc byte [r13+0x10E]` at
+0x10E686, `cmp ...,0x28` at 0x10E875, imm byte at 0x10E87C, max 255 so at least ~0.08 s per resend for 20 s).
+The double 0xDAC560 itself is shared (e.g. 0x3EBD00 uses it), so re-pointing the disp is right and changing the
+constant is not. Acks go out on the receiver's next update (once per frame), so RTT includes up to one frame; the
+0.15 s floor covers it. The join-request resend (0.5 s) is separate code and is not affected.

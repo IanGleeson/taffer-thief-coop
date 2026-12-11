@@ -74,6 +74,7 @@ static struct {
     char via[8];         // v18: how the partner is linked: direct / steam / test
     int peer;            // TCP partner connected and handshake passed
     int pingMs;          // -1 unknown
+    int pingLow[3];      // v22: the last three round trips (the resend timer takes the lowest: a stall isn't the line)
     int cmdSeq;          // bumped for every new command for the page
     char cmd[12];        // "load" (slot) or "start" (mission diff loot) - the page runs it once per cmdSeq
     int slot, mission, diff, loot;
@@ -653,7 +654,7 @@ static void CloseConn(void)
 {
     if (g_conn != INVALID_SOCKET) { closesocket(g_conn); g_conn = INVALID_SOCKET; }
     g_rxLen = 0; g_sesBusy = 0; g_waitReadyAt = 0; g_sendFailed = 0;
-    SesLock(); S.pingMs = -1; S.xferDir = 0; S.partnerState = 0; S.partnerPage = 0; S.dirty = 1; SesUnlock();
+    SesLock(); S.pingMs = -1; memset(S.pingLow, 0, sizeof S.pingLow); S.xferDir = 0; S.partnerState = 0; S.partnerPage = 0; S.dirty = 1; SesUnlock();
 }
 
 static void LanHostClose(void)
@@ -1039,7 +1040,9 @@ static void HandleMsg(int type, const char *p, unsigned len)
     if (type == M_PONG && len == 8) {
         ULONGLONG sent; memcpy(&sent, p, 8);
         int ms = (int)(GetTickCount64() - sent);
-        SesLock(); if (ms != S.pingMs) { S.pingMs = ms; S.dirty = 1; } SesUnlock();
+        SesLock(); if (ms != S.pingMs) { S.pingMs = ms; S.dirty = 1; }
+        S.pingLow[2] = S.pingLow[1]; S.pingLow[1] = S.pingLow[0]; S.pingLow[0] = ms + 1;   // +1: 0 = no reading
+        SesUnlock();
         return;
     }
     if (type == M_HELLO) {
@@ -1358,7 +1361,7 @@ static DWORD WINAPI SessionThread(LPVOID unused)
     SesPaths();
     CleanOldStateFiles();
     SesLock();
-    S.pingMs = -1;
+    S.pingMs = -1; memset(S.pingLow, 0, sizeof S.pingLow);
     SteamName(S.myName, sizeof S.myName);
     SettingsLoad();
     RecentLoad();
@@ -1958,4 +1961,12 @@ static void KitFromText(const char *t)   // client, session thread: gear for the
 // v13: tfcoop_where 3|4|0 (menu): we are in our own briefing/shop (3), watching the campaign ending (4), or neither (0)
 static void SesWhere(int w) { SesLock(); S.myWhere = w; S.dirty = 1; SesUnlock(); }   // 3 briefing/shop, 4 ending, 0 none, -1 End Game (v20)
 static int SesPartnerState(void) { int s; SesLock(); s = S.peer ? S.partnerState : 0; SesUnlock(); return s; }   // v20
+static int SesPingMs(void)   // v22: the lowest of the last three round trips (ms), -1 unknown
+{
+    int p = -1;
+    SesLock();
+    if (S.peer) for (int i = 0; i < 3; i++) if (S.pingLow[i] > 0 && (p < 0 || S.pingLow[i] - 1 < p)) p = S.pingLow[i] - 1;
+    SesUnlock();
+    return p;
+}
 static void SesRequestDrop(void) { SesLock(); S.reqDrop = 1; SesUnlock(); SesWake(); }   // v20

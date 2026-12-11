@@ -547,6 +547,8 @@ static void PreSynchWatch(unsigned char *img, void *net, int playerObj)
 }
 
 static void CombatTick(void);   // v16
+static void ResendTune(void);   // v22
+static int EarlyPatch(unsigned char *at, const unsigned char *expect, const unsigned char *repl, size_t n, const char *what);
 static void __cdecl LoopExtra(unsigned char *loop, unsigned char *frameInfo)
 {
     if (!g_cmdsRegistered) RegisterCommands();   // game thread, after start-up registration
@@ -576,6 +578,7 @@ static void __cdecl LoopExtra(unsigned char *loop, unsigned char *frameInfo)
     unsigned elapsed = g_loop400Last ? (unsigned)((nowUs - g_loop400Last) / 1000) : 15;
     if (g_loop400Last && nowUs - g_loop400Last < 15000) return;
     g_loop400Last = nowUs;
+    ResendTune();
     struct { unsigned long long head; unsigned elapsed; int modeTime; } d;
     d.head = *(unsigned long long *)frameInfo;
     d.elapsed = elapsed;
@@ -2234,10 +2237,13 @@ static DWORD WINAPI Worker(LPVOID unused)
                         for (unsigned char *node = buckets[b]; node; node = *(unsigned char **)(node + 8)) {
                             unsigned char *it = *(unsigned char **)node;
                             total++;
-                            if (it && total <= 24) {
-                                float *p = (float *)(it + tabs[ti].posOff);
-                                o += _snprintf_s(q + o, sizeof q - o, _TRUNCATE, " %d(%.1f,%.1f,%.1f f%X)", *(int *)it,
-                                                 p[0], p[1], p[2], *(unsigned short *)(it + tabs[ti].flagOff));
+                            float *pv = it ? (float *)(it + tabs[ti].posOff) : NULL;
+                            int moving = pv && (pv[3] != 0.0f || pv[4] != 0.0f || pv[5] != 0.0f);
+                            if (it && (moving || total <= 6) && o < sizeof q - 64) {   // v22: moving ghosts first
+                                float *p = (float *)(it + tabs[ti].posOff);   // v22: velocity follows the position
+                                o += _snprintf_s(q + o, sizeof q - o, _TRUNCATE, " %d(%.1f,%.1f,%.1f v%.2f f%X)", *(int *)it,
+                                                 p[0], p[1], p[2], sqrt(p[3] * p[3] + p[4] * p[4] + p[5] * p[5]),
+                                                 *(unsigned short *)(it + tabs[ti].flagOff));
                             }
                         }
                     o += _snprintf_s(q + o, sizeof q - o, _TRUNCATE, " | total %d", total);
@@ -2298,6 +2304,221 @@ static const unsigned char JOINFLAG_NEW[5] = { 0x0F, 0x1F, 0x44, 0x00, 0x00 };  
 #define RVA_AI_HANDOFF    0x3F05C0u
 static const unsigned char HANDOFF_OLD[5] = { 0x48, 0x89, 0x5C, 0x24, 0x10 };   // mov [rsp+10h], rbx
 static const unsigned char HANDOFF_NEW[5] = { 0x31, 0xC0, 0xC3, 0x90, 0x90 };   // xor eax,eax / ret
+
+// v22 (network audit): the UDP layer resends unacked reliable packets every 0.5 s, fixed (movsd xmm6,[0xDAC560] at
+// 0x10DE65 in the per-node update), and the receiver drops every reliable packet after a gap (go-back-N), so one lost
+// packet held back doors, pickups, full heartbeats and script messages for half a second. The load now reads a
+// double of ours near the exe, set from the measured round trip each 0x400 pass: twice the ping, 0.2 s to 0.5 s.
+// The give-up count (cmp byte [r13+10Eh],28h at 0x10E875: 40 resends, about 20 s) becomes 100, so a lost partner
+// still drops after 20-50 s (the session notices one after 30 s anyway).
+#define RVA_RESEND_LOAD   0x10DE65u
+#define RVA_RESEND_LIMIT  0x10E875u
+static const unsigned char RESEND_OLD[8] = { 0xF2, 0x0F, 0x10, 0x35, 0xF3, 0xE6, 0xC9, 0x00 };   // movsd xmm6,[0xDAC560]
+static const unsigned char RESENDLIM_OLD[8] = { 0x41, 0x80, 0xBD, 0x0E, 0x01, 0x00, 0x00, 0x28 };
+static const unsigned char RESENDLIM_NEW[8] = { 0x41, 0x80, 0xBD, 0x0E, 0x01, 0x00, 0x00, 0x64 };
+static volatile double *g_resendSec;   // NULL: not installed
+static int SesPingMs(void);
+static volatile float g_recvLeadSec;
+static void ResendTune(void)   // game thread (0x400 pass)
+{
+    int ping = SesPingMs();
+    {   // heartbeat age (GhostRecvWrap): half the round trip + about half a frame on each end
+        float lead = 0.010f + (ping > 0 ? ping / 2000.0f : 0.0f);
+        g_recvLeadSec = lead > 0.25f ? 0.25f : lead;
+    }
+    if (!g_resendSec) return;
+    double want = ping >= 0 ? 2.0 * ping / 1000.0 : 0.5;   // 0 = under the clock's 16 ms (same PC / LAN)
+    if (want < 0.2) want = 0.2;
+    if (want > 0.5) want = 0.5;
+    want = (double)(int)(want * 20.0 + 0.5) / 20.0;   // 50 ms steps (no churn on ping jitter)
+    if (want != *g_resendSec) {
+        *g_resendSec = want;
+        static int logged;
+        if (logged++ < 20) Log("net: reliable resend every %.2f s (round trip %d ms)", want, ping);
+    }
+}
+static void InstallResend(unsigned char *img)
+{
+    unsigned char *at = img + RVA_RESEND_LOAD;
+    if (memcmp(at, RESEND_OLD, sizeof RESEND_OLD) != 0) { Log("start-up: resend timer: original bytes differ - not patching"); return; }
+    double *d = (double *)AllocNear(at);
+    if (!d) { Log("start-up: resend timer: no memory near the exe - not patching"); return; }
+    *d = 0.5;
+    long long disp = (long long)((unsigned char *)d - (at + 8));
+    if (disp > 0x7FFFFFFFLL || disp < -0x80000000LL) { Log("start-up: resend timer: too far - not patching"); return; }
+    unsigned char nb[8]; memcpy(nb, RESEND_OLD, 4); int d32 = (int)disp; memcpy(nb + 4, &d32, 4);
+    if (!EarlyPatch(img + RVA_RESEND_LIMIT, RESENDLIM_OLD, RESENDLIM_NEW, sizeof RESENDLIM_OLD, "net: resend give-up 40 -> 100 (v22)")) return;
+    if (EarlyPatch(at, RESEND_OLD, nb, sizeof nb, "net: resend timer follows the round trip (v22)")) g_resendSec = d;
+}
+
+// v22 (network audit, run lp8): AI ghosts sent 0.84 ft/s for every walking guard (they walk ~2.4): the ghost state
+// builder 0x194C60 takes an AI's velocity from its move enactor's last impulse (0x3F0780 -> 0x3EAB90), a speed scale
+// for motion-captured walking, not a velocity. The client then predicted a nearly standing guard and its steering
+// (0x1927D0, 0.5 * (8 * error + predicted velocity)) trailed the real one by about v/4 = 250 ms. Physics objects in
+// the same function copy the physics model's velocity (0x194FCF, r13 = model+0x154, minus what they stand on) and
+// join the same tail (0x194E8E) - but a motion-captured guard's physics velocity is 0 (animation moves it; run lp9:
+// guards 300 -> 430 ms behind). So the velocity is measured: the state's position (state +0, written before this
+// point) against the position at least 0.1 s earlier, per object, lightly smoothed. Hook at 0x194E5E (where the
+// enactor call was): the trampoline calls AiGhostVel(state = rbx, ghost = rdi), which writes state +0xC..+0x14, then
+// goes on at 0x194E8E. Nothing volatile is live there (the original made a call). Flag tfcoop_aivel_off.txt: left out.
+#define RVA_AI_GHOSTVEL   0x194E5Eu
+#define RVA_AI_GHOSTVEL_TAIL 0x194E8Eu
+static const unsigned char AIVEL_OLD[7] = { 0x48, 0x8B, 0x0D, 0x63, 0x9C, 0x58, 0x0F };   // mov rcx,[ai net services]
+#define AIVEL_SLOTS 4096
+static struct { int obj; float pos[3], vel[3]; ULONGLONG atUs; } g_aiVel[AIVEL_SLOTS];
+static volatile unsigned long g_aiVelCalls;
+static void __cdecl AiGhostVel(float *state, int *ghost)   // game thread (ghost send pass)
+{
+    int obj = ghost ? ghost[0] : 0;
+    float *out = state + 3;
+    out[0] = out[1] = out[2] = 0.0f;
+    if (obj <= 0) return;
+    static LARGE_INTEGER qpf; LARGE_INTEGER qn;
+    if (!qpf.QuadPart) QueryPerformanceFrequency(&qpf);
+    QueryPerformanceCounter(&qn);
+    ULONGLONG nowUs = (ULONGLONG)(qn.QuadPart / (qpf.QuadPart / 1000000 ? qpf.QuadPart / 1000000 : 1));
+    unsigned h = (unsigned)obj % AIVEL_SLOTS;
+    if (g_aiVel[h].obj != obj) {   // first look (or the slot belonged to another id): no velocity yet
+        g_aiVel[h].obj = obj; memcpy(g_aiVel[h].pos, state, 12); memset(g_aiVel[h].vel, 0, 12); g_aiVel[h].atUs = nowUs;
+        return;
+    }
+    ULONGLONG dtUs = nowUs - g_aiVel[h].atUs;
+    if (dtUs >= 100000) {
+        float dt = (float)dtUs / 1e6f, v[3], sp2 = 0;
+        for (int i = 0; i < 3; i++) { v[i] = (state[i] - g_aiVel[h].pos[i]) / dt; sp2 += v[i] * v[i]; }
+        if (dtUs > 1000000 || sp2 > 40.0f * 40.0f) memset(v, 0, sizeof v);   // a long gap or a teleport: no speed
+        if (sp2 < 0.3f * 0.3f) memset(g_aiVel[h].vel, 0, 12);   // stopped: at once (smoothing would carry it on)
+        else for (int i = 0; i < 3; i++) g_aiVel[h].vel[i] = 0.7f * v[i] + 0.3f * g_aiVel[h].vel[i];
+        memcpy(g_aiVel[h].pos, state, 12); g_aiVel[h].atUs = nowUs;
+    }
+    memcpy(out, g_aiVel[h].vel, 12);
+    if (++g_aiVelCalls == 1) Log("ai: first measured ghost velocity (obj %d)", obj);
+}
+static void InstallAiGhostVel(unsigned char *img)
+{
+    unsigned char *at = img + RVA_AI_GHOSTVEL;
+    if (memcmp(at, AIVEL_OLD, sizeof AIVEL_OLD) != 0) { Log("start-up: AI ghost velocity: original bytes differ - not patching"); return; }
+    unsigned char *t = (unsigned char *)AllocNear(at);
+    if (!t) { Log("start-up: AI ghost velocity: no memory near the exe - not patching"); return; }
+    unsigned char *p = t;
+    // rsp is 16-byte aligned here (the original code calls from this spot)
+    *p++ = 0x48; *p++ = 0x83; *p++ = 0xEC; *p++ = 0x20;                             // sub rsp,20h
+    *p++ = 0x48; *p++ = 0x89; *p++ = 0xD9;                                          // mov rcx,rbx (state)
+    *p++ = 0x48; *p++ = 0x89; *p++ = 0xFA;                                          // mov rdx,rdi (ghost)
+    *p++ = 0x48; *p++ = 0xB8; *(unsigned long long *)p = (unsigned long long)(ULONG_PTR)AiGhostVel; p += 8;
+    *p++ = 0xFF; *p++ = 0xD0;                                                       // call rax
+    *p++ = 0x48; *p++ = 0x83; *p++ = 0xC4; *p++ = 0x20;                             // add rsp,20h
+    *p++ = 0xFF; *p++ = 0x25; *(int *)p = 0; p += 4;                                // jmp [rip+0] -> tail
+    *(unsigned long long *)p = (unsigned long long)(ULONG_PTR)(img + RVA_AI_GHOSTVEL_TAIL); p += 8;
+    FlushInstructionCache(GetCurrentProcess(), t, (SIZE_T)(p - t));
+    long long rel = (long long)(t - (at + 5));
+    if (rel > 0x7FFFFFFFLL || rel < -0x80000000LL) { Log("start-up: AI ghost velocity: trampoline out of range"); return; }
+    unsigned char nb[7] = { 0xE9, 0, 0, 0, 0, 0x90, 0x90 }; *(int *)(nb + 1) = (int)rel;
+    EarlyPatch(at, AIVEL_OLD, nb, sizeof nb, "ai: ghosts send their measured velocity (v22)");
+}
+
+// v22 (run lp10): with real velocities the guards' remaining errors (1-1.7 ft) came at turns: an AI ghost may send a
+// heartbeat only every 500 ms (table of per-type gaps at 0xC65618: none, AI 500, object 250, player 100) and only
+// past 0.8 ft of predicted-position error (2 x its rate 0.4; players 0.2). AIs now: 150 ms and rate 0.2 (the float
+// at 0xDAC0A4 the player ghosts use; read when an AI is created, so from the next load). Flag tfcoop_aihb_off.txt.
+#define RVA_AI_HB_GAP     0xC6561Cu
+static const unsigned char AIGAP_OLD[4] = { 0xF4, 0x01, 0x00, 0x00 };   // 500
+static const unsigned char AIGAP_NEW[4] = { 0x96, 0x00, 0x00, 0x00 };   // 150
+#define RVA_AI_RATE_LOAD  0x3E7765u
+static const unsigned char AIRATE_OLD[8] = { 0xF3, 0x0F, 0x10, 0x0D, 0xC7, 0x49, 0x9C, 0x00 };   // movss xmm1,[0xDAC134] (0.4)
+static const unsigned char AIRATE_NEW[8] = { 0xF3, 0x0F, 0x10, 0x0D, 0x37, 0x49, 0x9C, 0x00 };   // movss xmm1,[0xDAC0A4] (0.2)
+
+// v22: a remote AI or avatar's physics follows the ghost's prediction through 0x1927D0: control velocity =
+// 0.5 * (8 * error + predicted velocity), so with the right velocity it still settled v/8 (125 ms) behind (only half
+// the velocity is fed forward). The three multiplies by 0.5 (xmm12, 0x192C59) go; it becomes 8 * error + velocity:
+// no steady trail, the error still dies away in 1/8 s. xmm12 (0.5) also scales the lean-forward offset (0x192A0E),
+// which stays. AIs only (run lp14: avatars, whose remote copies were already closer than the formula says, ran 65 ms
+// AHEAD with it): a jump to a trampoline that skips the multiplies when the ghost (rdi) is an AI (flags & 3 == 1).
+// The flags are recomputed right after (comiss at 0x192C81). Flag tfcoop_steer_off.txt.
+#define RVA_STEER_HALF    0x192C59u
+#define RVA_STEER_RESUME  0x192C68u
+static const unsigned char STEER_OLD[15] = { 0xF3, 0x45, 0x0F, 0x59, 0xCC, 0xF3, 0x45, 0x0F, 0x59, 0xD4, 0xF3, 0x45, 0x0F, 0x59, 0xDC };
+static void InstallSteer(unsigned char *img)
+{
+    unsigned char *at = img + RVA_STEER_HALF;
+    if (memcmp(at, STEER_OLD, sizeof STEER_OLD) != 0) { Log("start-up: remote steering: original bytes differ - not patching"); return; }
+    unsigned char *t = (unsigned char *)AllocNear(at);
+    if (!t) { Log("start-up: remote steering: no memory near the exe - not patching"); return; }
+    unsigned char *p = t;
+    *p++ = 0x50;                                                  // push rax
+    *p++ = 0x8B; *p++ = 0x47; *p++ = 0x08;                        // mov eax,[rdi+8] (ghost flags)
+    *p++ = 0x83; *p++ = 0xE0; *p++ = 0x03;                        // and eax,3
+    *p++ = 0x83; *p++ = 0xF8; *p++ = 0x01;                        // cmp eax,1 (AI)
+    *p++ = 0x58;                                                  // pop rax
+    *p++ = 0x74; *p++ = 27;                                       // je past the multiplies
+    // others (players): x 0.7 (lp15: 0.5 left avatars 55 ms behind, 1.0 put them 65 ms ahead)
+    float *k = (float *)(t + 64);
+    *k = 0.7f;
+    static const unsigned char regs[3] = { 0x0D, 0x15, 0x1D };   // mulss xmm9/10/11, [rip+disp]
+    for (int i = 0; i < 3; i++) {
+        *p++ = 0xF3; *p++ = 0x44; *p++ = 0x0F; *p++ = 0x59; *p++ = regs[i];
+        *(int *)p = (int)((unsigned char *)k - (p + 4)); p += 4;
+    }
+    *p++ = 0xE9; *(int *)p = (int)((img + RVA_STEER_RESUME) - (p + 4)); p += 4;
+    FlushInstructionCache(GetCurrentProcess(), t, (SIZE_T)(p - t));
+    long long rel = (long long)(t - (at + 5));
+    if (rel > 0x7FFFFFFFLL || rel < -0x80000000LL) { Log("start-up: remote steering: trampoline out of range"); return; }
+    unsigned char nb[15]; memset(nb, 0x90, sizeof nb); nb[0] = 0xE9; *(int *)(nb + 1) = (int)rel;
+    EarlyPatch(at, STEER_OLD, nb, sizeof nb, "ghost: remote guards' steering feeds the whole velocity forward (v22)");
+}
+
+// v22: a received heartbeat replaces the prediction (GhostRecvHeartbeat 0x191FD0: received state -> +0x3C pos,
+// +0x48 vel) although it is already a one-way trip (+ up to a frame) old: the remote copy is put back by v * age,
+// every heartbeat. Wrapper: run the original, then for AI and player ghosts whose prediction was just replaced (the
+// predicted position equals the received one) move the prediction on by velocity * (half the round trip + 10 ms,
+// at most 0.25 s). Entry 0x191FD0 = test ecx,ecx / je (the wrapper checks obj 0 itself) -> jmp to the wrapper; the
+// original runs from 0x191FD8 (mov rax,rsp; push rbx; push rsi; push r14; push r15 = 9 bytes moved) on.
+// Flag tfcoop_recvcomp_off.txt.
+#define RVA_GHOST_RECV    0x191FD0u
+#define RVA_GHOST_RECV_BODY 0x191FD8u
+#define RVA_GHOST_REMOTE_HASH 0x19C61D0u
+static const unsigned char RECV_OLD[17] = { 0x85, 0xC9, 0x0F, 0x84, 0xF1, 0x02, 0x00, 0x00,
+                                            0x48, 0x8B, 0xC4, 0x53, 0x56, 0x41, 0x56, 0x41, 0x57 };
+typedef void (*GhostRecvFn)(int obj, int seq, int standOn, void *msg, short *extra);
+static GhostRecvFn g_ghostRecvOrig;
+static volatile unsigned long g_recvComp;
+static void __cdecl GhostRecvWrap(int obj, int seq, int standOn, void *msg, short *extra)
+{
+    if (obj == 0) return;
+    g_ghostRecvOrig(obj, seq, standOn, msg, extra);
+    float lead = g_recvLeadSec;
+    if (lead <= 0.0f) return;
+    struct { void *a; unsigned char **node; } r = { 0, 0 };
+    typedef void (*LookupFn)(void *, void *, long long);
+    ((LookupFn)(g_img + RVA_FN_HASHLOOKUP))(g_img + RVA_GHOST_REMOTE_HASH, &r, (long long)obj);
+    unsigned char *g = (r.node && *r.node) ? *r.node : NULL;
+    if (!g) return;
+    unsigned type = *(unsigned *)(g + 8) & 3;
+    if (type != 1 && type != 3) return;   // AIs and players (objects bounce and roll: left alone)
+    float *recv = (float *)(g + 0x0C), *pp = (float *)(g + 0x3C), *pv = (float *)(g + 0x48);
+    if (memcmp(recv, pp, 12) != 0) return;   // an older heartbeat it turned away: the prediction wasn't replaced
+    for (int i = 0; i < 3; i++) pp[i] += pv[i] * lead;
+    if (++g_recvComp == 1) Log("ghost: first received heartbeat moved on by its age (%.0f ms, obj %d)", lead * 1000.0f, obj);
+}
+static void InstallGhostRecv(unsigned char *img)
+{
+    unsigned char *at = img + RVA_GHOST_RECV;
+    if (memcmp(at, RECV_OLD, sizeof RECV_OLD) != 0) { Log("start-up: heartbeat age: original bytes differ - not patching"); return; }
+    unsigned char *t = (unsigned char *)AllocNear(at);
+    if (!t) { Log("start-up: heartbeat age: no memory near the exe - not patching"); return; }
+    unsigned char *p = t;
+    memcpy(p, RECV_OLD + 8, 9); p += 9;                                             // mov rax,rsp .. push r15
+    *p++ = 0xE9; *(int *)p = (int)((img + RVA_GHOST_RECV_BODY + 9) - (p + 4)); p += 4;   // jmp 0x191FE1
+    unsigned char *w = p;                                                           // entry jump target
+    *p++ = 0x48; *p++ = 0xB8; *(unsigned long long *)p = (unsigned long long)(ULONG_PTR)GhostRecvWrap; p += 8;   // mov rax,imm64
+    *p++ = 0xFF; *p++ = 0xE0;                                                       // jmp rax (args untouched)
+    FlushInstructionCache(GetCurrentProcess(), t, (SIZE_T)(p - t));
+    g_ghostRecvOrig = (GhostRecvFn)t;
+    long long rel = (long long)(w - (at + 5));
+    if (rel > 0x7FFFFFFFLL || rel < -0x80000000LL) { Log("start-up: heartbeat age: trampoline out of range"); return; }
+    unsigned char nb[5] = { 0xE9, 0, 0, 0, 0 }; *(int *)(nb + 1) = (int)rel;
+    EarlyPatch(at, RECV_OLD, nb, sizeof nb, "ghost: received heartbeats moved on by their age (v22)");
+}
 
 #define RVA_ACK_COMPARE   0x10ED19u
 static const unsigned char ACKCMP_OLD[15] = { 0x66, 0x41, 0x3B, 0xCE, 0x0F, 0x87, 0xC0, 0x00, 0x00, 0x00, 0x83, 0xFA, 0x01, 0x73, 0x53 };
@@ -2950,6 +3171,19 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
                 else ok &= EarlyPatch(img + RVA_ACK_COMPARE, ACKCMP_OLD, ACKCMP_NEW, sizeof ACKCMP_OLD, "acks: sequence wrap (v18)");
                 if (FlagFile("tfcoop_handoff.txt")) Log("start-up: AI handoff left in (test flag tfcoop_handoff.txt)");
                 else ok &= EarlyPatch(img + RVA_AI_HANDOFF, HANDOFF_OLD, HANDOFF_NEW, sizeof HANDOFF_OLD, "ai: no handoff to the partner (v22)");
+                if (FlagFile("tfcoop_fixedresend.txt")) Log("start-up: resend timer left at 0.5 s (test flag tfcoop_fixedresend.txt)");
+                else InstallResend(img);
+                if (FlagFile("tfcoop_aivel_off.txt")) Log("start-up: AI ghost velocity left as the game sends it (test flag tfcoop_aivel_off.txt)");
+                else InstallAiGhostVel(img);
+                if (FlagFile("tfcoop_steer_off.txt")) Log("start-up: remote steering left at 0.5 (test flag tfcoop_steer_off.txt)");
+                else InstallSteer(img);
+                if (FlagFile("tfcoop_recvcomp_off.txt")) Log("start-up: heartbeat age left (test flag tfcoop_recvcomp_off.txt)");
+                else InstallGhostRecv(img);
+                if (FlagFile("tfcoop_aihb_off.txt")) Log("start-up: AI heartbeat gap and rate left (test flag tfcoop_aihb_off.txt)");
+                else {
+                    EarlyPatch(img + RVA_AI_HB_GAP, AIGAP_OLD, AIGAP_NEW, sizeof AIGAP_OLD, "ai: heartbeat gap 500 -> 150 ms (v22)");
+                    EarlyPatch(img + RVA_AI_RATE_LOAD, AIRATE_OLD, AIRATE_NEW, sizeof AIRATE_OLD, "ai: ghost rate 0.4 -> 0.2 (v22)");
+                }
                 if (FlagFile("tfcoop_seqwrap.txt"))   // test only: sequence numbers near the wrap
                     EntryDetour(img + RVA_VERIFYMSG, VERIFYMSG_BYTES, (void *)SeqWrapHook, 0, 0, "seqwrap test (VerifyMessage)");
                 SwapHandler(img, RVA_NETMSG_QUESSET, RVA_FN_QUESSET, (void *)QuesSetFilter, &g_origQuesSet, "quest net \"Set Quest Data\"");

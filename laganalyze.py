@@ -49,7 +49,7 @@ def analyse(name, truth, seen):
     path = sum(dist(truth[i][1], truth[i - 1][1]) for i in range(1, len(truth)))
     if len(moving) < 30: return None
     best = None
-    for d in range(0, 3001, 5):
+    for d in range(-300, 3001, 5):
         e = [dist(p, q) for t, p in moving if (q := interp(truth, tt, t - d))]
         if len(e) < 20: continue
         m = sum(e) / len(e)
