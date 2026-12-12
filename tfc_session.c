@@ -57,6 +57,8 @@ enum { M_HELLO = 1, M_START_SAVE = 2, M_START_MISSION = 3, M_READY = 4, M_BYE = 
        M_LOADFAIL = 23 }; // v19 client -> host: the save couldn't be stored or loaded (text)
 enum { R_NONE = 0, R_HOST = 1, R_CLIENT = 2 };
 #define TFC_PRE_HELLO_MAX  16384   // v19: before the handshake passes, nothing bigger than a hello is taken
+#define TFC_MODPATH_MAX    8192    // v26: the mod_path line (the game takes up to 63 paths since the 12 Dec 2026 update)
+#define TFC_MODS_MAX       6144    // v26: the hello's mod list, name:bytes for each of up to 63 mods
 #define TFC_HANDSHAKE_MS   20000   // v19: a connection that hasn't passed the handshake by then is dropped
 #define TFC_READY_MS       90000   // v19: host: the client confirms a save it was sent within this
 #define TFC_SEND_TIMEOUT   15000   // v19: a blocked send (partner's PC vanished) gives up after this
@@ -85,7 +87,7 @@ static struct {
     int xferDir;         // 0 none, 1 sending the save, 2 receiving it
     unsigned xferDone, xferTotal;
     char info[200];      // what is being played ("Lord Bafford's Manor, Expert")
-    char modsMine[1024], modsPeer[1024];   // name:bytes,... (shown side by side on a mismatch)
+    char modsMine[TFC_MODS_MAX], modsPeer[TFC_MODS_MAX];   // name:bytes,... (shown side by side on a mismatch)
     int modCount;
     // death settings (host's apply to both; watchView is each player's own)
     char onDeath[16], respawnAt[16], watchView[16];
@@ -290,7 +292,7 @@ static int WriteWholeFile(const char *path, const char *data, DWORD size)   // t
     return ok;
 }
 
-// The enabled mod list: the mod_path line of cam_mod.ini (the game only keeps its first 255 characters).
+// The enabled mod list: the mod_path line of cam_mod.ini (whole: the game no longer cuts it at 255 characters).
 static int ModPathLine(const char *ini, char *out, size_t n)
 {
     out[0] = 0;
@@ -304,7 +306,6 @@ static int ModPathLine(const char *ini, char *out, size_t n)
             while (q < p + len && (*q == ' ' || *q == '\t')) q++;
             size_t m = (size_t)(p + len - q);
             while (m && (q[m - 1] == '\r' || q[m - 1] == ' ' || q[m - 1] == '\t')) m--;
-            if (m > 255) m = 255;
             if (m >= n) m = n - 1;
             memcpy(out, q, m); out[m] = 0;
             return 1;
@@ -458,7 +459,9 @@ static void BuildHello(char *out, size_t n)
 {
     unsigned char *img = (unsigned char *)GetModuleHandleW(NULL);
     IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(img + ((IMAGE_DOS_HEADER *)img)->e_lfanew);
-    char mods[1024] = "", line[300] = "", ini[MAX_PATH];
+    static char mods[TFC_MODS_MAX], line[TFC_MODPATH_MAX];
+    char ini[MAX_PATH];
+    mods[0] = line[0] = 0;
     char *text = NULL; DWORD size = 0;
     _snprintf_s(ini, sizeof ini, _TRUNCATE, "%s\\cam_mod.ini", g_savedGames);
     if (ReadWholeFile(ini, &text, &size)) { ModPathLine(text, line, sizeof line); free(text); }
@@ -507,7 +510,7 @@ static void HelloField(const char *hello, const char *key, char *out, size_t n)
 // Returns 1 when compatible; otherwise writes a reason for the page.
 static int CompareHello(const char *mine, const char *theirs, char *why, size_t n)
 {
-    char a[1024], b[1024];
+    static char a[TFC_MODS_MAX], b[TFC_MODS_MAX];   // session thread only
     HelloField(mine, "proto", a, sizeof a); HelloField(theirs, "proto", b, sizeof b);
     if (strcmp(a, b)) { _snprintf_s(why, n, _TRUNCATE, "Different co-op versions (yours %s, theirs %s). Both players need the same tfcoop release.", a, b); return 0; }
     HelloField(mine, "exe", a, sizeof a); HelloField(theirs, "exe", b, sizeof b);
@@ -517,7 +520,7 @@ static int CompareHello(const char *mine, const char *theirs, char *why, size_t 
         // name the first mod that differs (missing on one side, or a different file size)
         char diff[200] = "";
         for (int pass = 0; pass < 2 && !diff[0]; pass++) {
-            char list[1024]; strcpy_s(list, sizeof list, pass ? b : a);
+            static char list[TFC_MODS_MAX]; strcpy_s(list, sizeof list, pass ? b : a);
             const char *other = pass ? a : b;
             for (char *ctx = NULL, *tok = strtok_s(list, ",", &ctx); tok; tok = strtok_s(NULL, ",", &ctx)) {
                 char name[128]; const char *colon = strchr(tok, ':');
@@ -550,7 +553,7 @@ static SOCKET g_listen = INVALID_SOCKET, g_conn = INVALID_SOCKET;
 static SOCKET g_lanHost = INVALID_SOCKET, g_lanScan = INVALID_SOCKET;
 static char *g_rx; static size_t g_rxLen, g_rxCap;
 static ULONGLONG g_lastRx, g_lastTx, g_lastPing, g_lastScan;
-static char g_myHello[1600];
+static char g_myHello[TFC_MODS_MAX + 1024];
 static int g_sentKind;   // host: what the last start was (1 save, 2 mission, 3 relay of a fresh mission)
 static volatile int g_expectSaveLoad;   // host: the next mission start is a co-op save load (no relay)
 static int g_goSlot, g_goMission, g_goDiff, g_goLoot;
@@ -1050,7 +1053,8 @@ static void HandleMsg(int type, const char *p, unsigned len)
         return;
     }
     if (type == M_HELLO) {
-        char theirs[1600], why[300], name[64], mods[1024];
+        static char theirs[TFC_MODS_MAX + 1024], mods[TFC_MODS_MAX];   // session thread only
+        char why[300], name[64];
         unsigned m = len < sizeof theirs - 1 ? len : (unsigned)sizeof theirs - 1;
         memcpy(theirs, p, m); theirs[m] = 0;
         Log("session: partner hello: %s", theirs);

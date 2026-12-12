@@ -1,0 +1,127 @@
+# Addresses the co-op proxy uses, as found in Thief1Remastered.exe 1.1.7314 (6B10AA78).
+# make_sigs.py turns each into a byte pattern (from that build) and writes ../tfc_sigs.h.
+# name  old_rva  [module]  [hint]   - module: exe (default) or m05 (miss05-windows-x86_64.dll)
+RVA_LIMIT_BYTE             0x14AA8C4  exe  # session object (RVA 0x14AA870) + 0x54
+RVA_LIMIT_CHECK            0x0169213  exe  # movzx ecx, byte ptr [rip+...] -> the limit byte
+RVA_REMOTE_INGAME          0xF722A18  exe  # remote players in game mode ("GameMode" net messages)
+RVA_LOCAL_INGAME           0xF722A1C  exe  # this machine in game mode
+RVA_PAUSE_FEATURE          0xF722A2C  exe  # "pause until all players are in game mode" switch
+RVA_SYNCHING               0xF722954  exe  # netman synch in progress
+RVA_PLAYER_OBJ             0xF71EB78  exe  # player object id
+RVA_SYNCH_DONE             0xF722968  exe  # set when the synch handshake finished
+RVA_GAMEMODE_OK            0xF722A28  exe  # GameMode handler accepts messages once synch began (event 8)
+RVA_NETMAN_PTR             0xF722970  exe  # netman object (same as rdi at the hook)
+RVA_GHOST_FRAME_MS         0x19DAF54  exe  # v22: last sim frame's ms (int), the ghost code's dt
+RVA_FN_STARTSYNCH          0x04AEB90  exe  # void StartSynch(netman)
+RVA_FN_PAUSECHECK          0x04B3EC0  exe  # void (void): re-evaluates the "all players in game mode" pause
+RVA_HOOK                   0x04ABE9C  exe
+RVA_HOOK_ZERO              0x04ABE17  exe  # original je target (synching == 0)
+RVA_HOOK_NONZERO           0x04ABEA9  exe  # fall-through (synching != 0)
+RVA_FN_SLOTPATH            0x02C2AC0  exe  # (slot) -> path object (thief.save_game's lambda 0x2C4F90)
+RVA_FN_OPENSAVE            0x0951AD0  exe  # (path, 1) -> write stream, vtable slot 2 = close
+RVA_FN_SAVEGAME            0x043EC60  exe  # (description, stream) -> HRESULT
+RVA_FN_LOADSAVE            0x043FC00  exe
+RVA_FN_FLUSHPLAYER         0x04AAB10  exe  # void Flush(netman, playerQueueNode, guaranteed)
+RVA_AIMANAGER              0x1578C98  exe  # cAIManager*: +0x58 IAI* array, +0x60 count, IAI +0xC = obj id
+RVA_OBJNET                 0x19E5880  exe  # ObjNet interface*: vtable +0x38 IsProxy(obj), +0x40 HostedHere(obj)
+RVA_FN_GHOSTLOCAL          0x018EE60  exe  # void GhostAddLocal(int obj, float rate, int flags)
+RVA_FN_GHOSTREMOTE         0x018EFA0  exe  # void GhostAddRemote(int obj, float rate, int flags)
+RVA_FN_GHOSTLOOP           0x018FDD0  exe  # ghost loop handler (msg 0x400 = send local ghosts, 0x80 = remote)
+RVA_PLAYER_MODE_PTR        0xF71EB80  exe  # player mode struct*, +0x24 = mode, +0x40 fade start, +0x44 fade rate
+RVA_SIM_TIME_MS            0x19DAF50  exe  # sim time in ms (the fade code reads it)
+RVA_CONV_START             0x03D3CB0  exe
+RVA_NET_ACTIVE             0xF72295C  exe  # checked by netman MyPlayerNum (vtable slot 6, 0x4AC720)
+RVA_LOOP_SITE              0x099B1EB  exe
+RVA_LOOP_RESUME            0x099B1F5  exe
+RVA_END_MISSION            0x0438550  exe
+RVA_FN_SETPLAYERMODE       0x01A1DB0  exe  # void SetPlayerMode(int mode): 0 stand ... 7 dead
+RVA_CMD_SETS               0x19C4C98  exe  # int: number of registered command arrays (max 0x100)
+RVA_CMD_TABLE              0x19E4490  exe  # command array pointers
+RVA_CMD_COUNTS             0x19E4C90  exe  # int per array: number of commands in it
+RVA_SERVICE_MGR            0xF6F5200  exe  # service manager*: vtable[0] = QueryInterface(iid, &out), 0 = ok
+RVA_IID_QUESTDATA          0x0C8DA88  exe  # the quest-data interface the metagame asks for MISSION_COMPLETE
+RVA_PHYS_MODELS            0x19D10BC  exe  # hash set obj -> physics model
+RVA_FN_HASHLOOKUP          0x0040210  exe  # HashSet_Lookup(set, out {?, node**}, key)
+RVA_NETMSG_QUESSET         0x0F697F0  exe
+RVA_NETMSG_QUESCREATE      0x0F698E0  exe
+RVA_FN_QUESSET             0x046AB10  exe
+RVA_FN_QUESCREATE          0x046AAF0  exe
+RVA_LOADOUT_START          0xF720100  exe
+RVA_LOADOUT_FRONT          0xF720104  exe
+RVA_LOADOUT_CART           0xF720108  exe
+RVA_LOADOUT_COUNT          0xF720128  exe
+RVA_LOADOUT_DIRTY          0xF720138  exe
+RVA_FN_LOADOUT_CLEAR       0x02ADC40  exe
+RVA_FN_LOADOUT_LIST        0x02B07A0  exe
+RVA_IID_OBJSYS             0x0C8F168  exe  # object system: vt+0x30 Destroy(obj)
+RVA_IID_CONTAINSYS         0x0C8ECC8  exe  # contain system: vt+0xC0 iterate(container) -> int[] { done, ?, ?, obj }, +0xE0 next, +0xE8 end
+RVA_KEX_CONSOLE_FN         0x013E0F0  exe
+RVA_KEX_ARGS_PTR           0x19C4E40  exe
+RVA_ACH_UNLOCK             0x02631C0  exe  # Unlock(this, const char *name, int user)
+RVA_ACH_PROGRESS           0x0263870  exe  # SetProgress(this, const char *name, int cur, int max, int user)
+RVA_ACH_INCSTAT            0x0263690  exe  # IncrementAchievementStat(this, const char *stat, const char *ach, int inc, int max, int user)
+RVA_ACH_SETSTAT            0x02624B0  exe  # SetStat(this, int user, const char *name, __int64 value, bool store)
+RVA_ACH_REQUEST            0x03860F0  exe  # cAchievementSrv::UnlockAchievement(this, const char *name): mission scripts and DLLs ask here
+RVA_GHOST_TAGS             0x0193AF0  exe
+RVA_CREATURE_ATTACH_REL    0x1507D80  exe
+RVA_CREATURE_MGR           0x19D4350  exe
+RVA_NEW_COORD              0x0051E40  exe
+RVA_CREATURE_MODE          0x0040410  exe
+RVA_GHOST_PLAY             0x0193650  exe
+RVA_PICKUP_GATE            0x041FEB3  exe
+RVA_PHYS_SITE              0x0516D27  exe
+RVA_PHYS_ALT               0x0516D66  exe
+RVA_PHYS_RESUME            0x0516D37  exe
+RVA_KEX_ASSERT             0x013D6F0  exe
+RVA_LOCAL_CHECK            0x015E45E  exe  # mount: je past the <game>\local mount when -local is absent
+RVA_NONET_CTOR             0x04AC28F  exe  # cNetManager ctor: je when no_network is not defined
+RVA_NONET_INIT             0x04A9831  exe  # netman Init: same check
+RVA_MEDIA_DEFAULT          0x04A98D5  exe  # netman Init: movsd xmm0,[rip+X] loads the default "internet"
+RVA_JOIN_WAITFLAG          0x0163C7F  exe  # mov byte [r15+55h], 1
+RVA_AI_HANDOFF             0x03F05C0  exe
+RVA_RESEND_LOAD            0x010DE65  exe
+RVA_RESEND_LIMIT           0x010E875  exe
+RVA_AI_GHOSTVEL            0x0194E5E  exe
+RVA_AI_GHOSTVEL_TAIL       0x0194E8E  exe
+RVA_AI_HB_GAP              0x0C6561C  exe
+RVA_AI_RATE_LOAD           0x03E7765  exe
+RVA_STEER_HALF             0x0192C59  exe
+RVA_STEER_RESUME           0x0192C68  exe
+RVA_GHOST_RECV             0x0191FD0  exe
+RVA_GHOST_RECV_BODY        0x0191FD8  exe
+RVA_GHOST_REMOTE_HASH      0x19C61D0  exe
+RVA_ACK_COMPARE            0x010ED19  exe
+RVA_VERIFYMSG              0x01101B0  exe
+RVA_ZIP_LOAD               0x049CC40  exe
+RVA_RML_LOADTEX            0x05B0B20  exe
+RVA_FX_DISPATCH            0x03A1350  exe  # (reaction table, effect index, event, params)
+RVA_DMG_FILTER             0x044A730  exe  # (victim, culprit, int *damage) -> 1 = handled
+RVA_DMG_NETRECV            0x044A690  exe  # "Damage By Local Object" handler (victim, culprit, damage)
+RVA_DMG_FROMNET            0xF720920  exe  # set while that handler runs
+RVA_KO_REACTION            0x0416610  exe  # "Knockout" receptron effect (event, {target, source})
+RVA_DMG_EVENT              0x044AD00  exe  # damage-model event listener: +0x10 kind (2 damage, 4 slain), +0x14 victim, +0x18 culprit, +0x20 int* amount
+RVA_CULPRIT_ROOT           0x046E940  exe  # int (int obj): who is to blame for obj (CulpableFor)
+RVA_STAT_ADD               0x0441900  exe  # void (const char *stat, int amount, int)
+RVA_IS_AI                  0x03E6F60  exe  # AIManager_IsAI(obj)
+RVA_AIFLAGS_PROP           0xF720870  exe  # property*: vtable +0xA0 Get(obj, &v); bit 0 innocent, bit 4 robot
+RVA_ACTREACT_SRV           0xF720210  exe  # ActReact script service*: +0x30 Stimulate(obj, stim, float, source)
+RVA_NETWORKING_SRV         0xF720310  exe  # Networking script service*: +0xD8 PlayerNumToObj(num)
+RVA_ON_GROUND              0x05170A0  exe  # int (int obj): 0 while off the ground
+RVA_STAT_GET               0x04419B0  exe  # int (const char *stat)
+RVA_ACH_SRV_OBJ            0x14B2118  exe  # the cAchievementSrv instance (its vtable +0x28 = 0x3860F0 UnlockAchievement)
+RVA_ACH_MAIN               0x0386320  exe  # vtable +0x38: 1 in The Dark Project campaign (the knockout checks need it)
+RVA_THROW_OBJ              0x041F280  exe  # bool (thrower, obj, float force): place a carried object in front of the thrower
+RVA_DROP_FORCE             0x0DAC010  exe  # float: the Drop key's force
+RVA_FROB_SEND              0x0460A20  exe
+RVA_DROP_ITEM              0x041F6C0  exe  # the Drop key's command (no arguments)
+RVA_SNEAK_FILTER           0x044A880  exe
+RVA_AWARE_PROP             0x1578D98  exe  # property*: vtable +0xB8 Get(obj, &data, 0); *(int *)data = awareness level
+RVA_SNEAK_BONUS            0x19D0AD0  exe  # percent
+M05_RVA_ESCAPE_WIN         0x003BBD0  m05
+RVA_IS_HOSTILE             0x03D6BB0  exe  # bool (AI, target)
+RVA_TEAM_CMP               0x0411170  exe  # int (obj1, obj2)
+RVA_TEAM_PROP              0x1578D78  exe  # the "AI_Team" property (cIntegralProperty *): vtable +0xB8 = Get(prop, obj, int *out, 7)
+RVA_SESSION                0x14AA870  exe  # lobby session object (the limit byte is +0x54)
+RVA_GHOST_LOCAL_HASH       0x19C61B0  exe  # local ghost hash set (verbose log)
+RVA_LAN_STR                0x0C2A1BC  exe  # the exe's own "lan" string (net_media default patch)
+RVA_FLOAT_0P2              0x0DAC0A4  exe  # float 0.2 (player ghost rate)

@@ -1,0 +1,393 @@
+// tfc_sigs.h - written by sigs/make_sigs.py: do not edit. Patterns made from Thief1Remastered.exe 6B10AA78,
+// checked against 6B1C7F6F (hints = the addresses in that build, tried first).
+// kind 0: code, address = match + off. kind 1: data, address = match + end + disp32 at match + dispOff (+ addend);
+// pat2 (when present) is a second reference that has to agree. at/at2 = where the pattern starts and hint =
+// the address, both in the checked build: tried first, the code is scanned only when they do not match.
+
+#define TFC_SIG_BUILD_STAMP 0x6B1C7F6Fu
+#define TFC_SIG_BUILD_SIZE  0x0F891000u
+
+enum {
+    SIG_RVA_LIMIT_BYTE,
+    SIG_RVA_LIMIT_CHECK,
+    SIG_RVA_REMOTE_INGAME,
+    SIG_RVA_LOCAL_INGAME,
+    SIG_RVA_PAUSE_FEATURE,
+    SIG_RVA_SYNCHING,
+    SIG_RVA_PLAYER_OBJ,
+    SIG_RVA_SYNCH_DONE,
+    SIG_RVA_GAMEMODE_OK,
+    SIG_RVA_NETMAN_PTR,
+    SIG_RVA_GHOST_FRAME_MS,
+    SIG_RVA_FN_STARTSYNCH,
+    SIG_RVA_FN_PAUSECHECK,
+    SIG_RVA_HOOK,
+    SIG_RVA_HOOK_ZERO,
+    SIG_RVA_HOOK_NONZERO,
+    SIG_RVA_FN_SLOTPATH,
+    SIG_RVA_FN_OPENSAVE,
+    SIG_RVA_FN_SAVEGAME,
+    SIG_RVA_FN_LOADSAVE,
+    SIG_RVA_FN_FLUSHPLAYER,
+    SIG_RVA_AIMANAGER,
+    SIG_RVA_OBJNET,
+    SIG_RVA_FN_GHOSTLOCAL,
+    SIG_RVA_FN_GHOSTREMOTE,
+    SIG_RVA_FN_GHOSTLOOP,
+    SIG_RVA_PLAYER_MODE_PTR,
+    SIG_RVA_SIM_TIME_MS,
+    SIG_RVA_CONV_START,
+    SIG_RVA_NET_ACTIVE,
+    SIG_RVA_LOOP_SITE,
+    SIG_RVA_LOOP_RESUME,
+    SIG_RVA_END_MISSION,
+    SIG_RVA_FN_SETPLAYERMODE,
+    SIG_RVA_CMD_SETS,
+    SIG_RVA_CMD_TABLE,
+    SIG_RVA_CMD_COUNTS,
+    SIG_RVA_SERVICE_MGR,
+    SIG_RVA_IID_QUESTDATA,
+    SIG_RVA_PHYS_MODELS,
+    SIG_RVA_FN_HASHLOOKUP,
+    SIG_RVA_NETMSG_QUESSET,
+    SIG_RVA_NETMSG_QUESCREATE,
+    SIG_RVA_FN_QUESSET,
+    SIG_RVA_FN_QUESCREATE,
+    SIG_RVA_LOADOUT_START,
+    SIG_RVA_LOADOUT_FRONT,
+    SIG_RVA_LOADOUT_CART,
+    SIG_RVA_LOADOUT_COUNT,
+    SIG_RVA_LOADOUT_DIRTY,
+    SIG_RVA_FN_LOADOUT_CLEAR,
+    SIG_RVA_FN_LOADOUT_LIST,
+    SIG_RVA_IID_OBJSYS,
+    SIG_RVA_IID_CONTAINSYS,
+    SIG_RVA_KEX_CONSOLE_FN,
+    SIG_RVA_KEX_ARGS_PTR,
+    SIG_RVA_ACH_UNLOCK,
+    SIG_RVA_ACH_PROGRESS,
+    SIG_RVA_ACH_INCSTAT,
+    SIG_RVA_ACH_SETSTAT,
+    SIG_RVA_ACH_REQUEST,
+    SIG_RVA_GHOST_TAGS,
+    SIG_RVA_CREATURE_ATTACH_REL,
+    SIG_RVA_CREATURE_MGR,
+    SIG_RVA_NEW_COORD,
+    SIG_RVA_CREATURE_MODE,
+    SIG_RVA_GHOST_PLAY,
+    SIG_RVA_PICKUP_GATE,
+    SIG_RVA_PHYS_SITE,
+    SIG_RVA_PHYS_ALT,
+    SIG_RVA_PHYS_RESUME,
+    SIG_RVA_KEX_ASSERT,
+    SIG_RVA_LOCAL_CHECK,
+    SIG_RVA_NONET_CTOR,
+    SIG_RVA_NONET_INIT,
+    SIG_RVA_MEDIA_DEFAULT,
+    SIG_RVA_JOIN_WAITFLAG,
+    SIG_RVA_AI_HANDOFF,
+    SIG_RVA_RESEND_LOAD,
+    SIG_RVA_RESEND_LIMIT,
+    SIG_RVA_AI_GHOSTVEL,
+    SIG_RVA_AI_GHOSTVEL_TAIL,
+    SIG_RVA_AI_HB_GAP,
+    SIG_RVA_AI_RATE_LOAD,
+    SIG_RVA_STEER_HALF,
+    SIG_RVA_STEER_RESUME,
+    SIG_RVA_GHOST_RECV,
+    SIG_RVA_GHOST_RECV_BODY,
+    SIG_RVA_GHOST_REMOTE_HASH,
+    SIG_RVA_ACK_COMPARE,
+    SIG_RVA_VERIFYMSG,
+    SIG_RVA_ZIP_LOAD,
+    SIG_RVA_RML_LOADTEX,
+    SIG_RVA_FX_DISPATCH,
+    SIG_RVA_DMG_FILTER,
+    SIG_RVA_DMG_NETRECV,
+    SIG_RVA_DMG_FROMNET,
+    SIG_RVA_KO_REACTION,
+    SIG_RVA_DMG_EVENT,
+    SIG_RVA_CULPRIT_ROOT,
+    SIG_RVA_STAT_ADD,
+    SIG_RVA_IS_AI,
+    SIG_RVA_AIFLAGS_PROP,
+    SIG_RVA_ACTREACT_SRV,
+    SIG_RVA_NETWORKING_SRV,
+    SIG_RVA_ON_GROUND,
+    SIG_RVA_STAT_GET,
+    SIG_RVA_ACH_SRV_OBJ,
+    SIG_RVA_ACH_MAIN,
+    SIG_RVA_THROW_OBJ,
+    SIG_RVA_DROP_FORCE,
+    SIG_RVA_FROB_SEND,
+    SIG_RVA_DROP_ITEM,
+    SIG_RVA_SNEAK_FILTER,
+    SIG_RVA_AWARE_PROP,
+    SIG_RVA_SNEAK_BONUS,
+    SIG_M05_RVA_ESCAPE_WIN,
+    SIG_RVA_IS_HOSTILE,
+    SIG_RVA_TEAM_CMP,
+    SIG_RVA_TEAM_PROP,
+    SIG_RVA_SESSION,
+    SIG_RVA_GHOST_LOCAL_HASH,
+    SIG_RVA_LAN_STR,
+    SIG_RVA_FLOAT_0P2,
+    SIG_COUNT
+};
+
+typedef struct { const char *name; unsigned char mod, kind; int off; const char *pat;
+                 int dispOff, end, addend; const char *pat2; int dispOff2, end2; unsigned at, at2, hint; } TfcSig;
+
+static const TfcSig g_sigDefs[SIG_COUNT] = {
+    { "RVA_LIMIT_BYTE", 0, 1, 0, "0F B6 0D ?? ?? ?? ?? 3B C1 7C 3F", 3, 7, 0, 0, 0, 0, 0x169543u, 0, 0x14AD844u },
+    { "RVA_LIMIT_CHECK", 0, 0, 0, "0F B6 0D ?? ?? ?? ?? 3B C1 7C 3F", 0, 0, 0, 0, 0, 0, 0x169543u, 0, 0x169543u },
+    { "RVA_REMOTE_INGAME", 0, 1, 0, "89 05 ?? ?? ?? ?? 48 8B 07 48 8B CF FF 50 10 90 48 8B 5C 24 30", 2, 6, 0, "44 89 05 ?? ?? ?? ?? 48 8B 07 48 8B CF", 3, 7, 0x4B5466u, 0x4B5465u, 0xF725B98u },
+    { "RVA_LOCAL_INGAME", 0, 1, 0, "89 15 ?? ?? ?? ?? 44 89 05 ?? ?? ?? ?? 48 8B 07", 2, 6, 0, "8B 05 ?? ?? ?? ?? 85 C0 7E 0D", 2, 6, 0x4B545Fu, 0x4B5697u, 0xF725B9Cu },
+    { "RVA_PAUSE_FEATURE", 0, 1, 0, "C7 05 ?? ?? ?? ?? 00 00 00 00 48 8B 0D ?? ?? ?? ?? 48 85 C9 74 1C 48 8B 01", 2, 10, 0, "83 3D ?? ?? ?? ?? 00 0F 85 ?? ?? ?? ?? C7 05 ?? ?? ?? ?? 01 00 00 00", 2, 7, 0x4B55CAu, 0x4B5504u, 0xF725B74u },
+    { "RVA_SYNCHING", 0, 1, 0, "89 2D ?? ?? ?? ?? 39 2D ?? ?? ?? ?? 0F 84 ?? ?? ?? ??", 2, 6, 0, "C7 05 ?? ?? ?? ?? 01 00 00 00 48 8B 01 FF 50 08", 2, 10, 0x4B0AC6u, 0x4AFFE7u, 0xF725AC0u },
+    { "RVA_PLAYER_OBJ", 0, 1, 0, "63 1D ?? ?? ?? ?? 44 3B E3 75 57", 2, 6, 0, "48 63 1D ?? ?? ?? ?? 44 3B E3", 3, 7, 0x472F2u, 0x472F1u, 0xF721CF8u },
+    { "RVA_SYNCH_DONE", 0, 1, 0, "83 3D ?? ?? ?? ?? 00 0F 84 ?? ?? ?? ?? 83 3D ?? ?? ?? ?? 00 0F 84 ?? ?? ?? ?? 83 B9 80 03 00 00 00", 15, 20, 0, "83 3D ?? ?? ?? ?? 00 74 12 44 89 4C 24 20", 2, 7, 0x4AA745u, 0x4AF45Au, 0xF725AC8u },
+    { "RVA_GAMEMODE_OK", 0, 1, 0, "83 3D ?? ?? ?? ?? 00 74 1A 85 C9", 2, 7, 0, "89 05 ?? ?? ?? ?? C7 05 ?? ?? ?? ?? 01 00 00 00 C3", 2, 6, 0x4B5490u, 0x4B5884u, 0xF725B70u },
+    { "RVA_NETMAN_PTR", 0, 1, 0, "8B 0D ?? ?? ?? ?? 48 8B 01 4C 8B 4C 24 30 45 33 C0", 2, 6, 0, "48 8B 0D ?? ?? ?? ?? 48 8B 01 4C 8B 4C 24 30 45 33 C0", 3, 7, 0x337A22u, 0x337A21u, 0xF725AD0u },
+    { "RVA_GHOST_FRAME_MS", 0, 1, 0, "63 05 ?? ?? ?? ?? 48 69 C8 00 00 64 00", 2, 6, 0, "48 63 05 ?? ?? ?? ?? 48 69 C8 00 00 64 00", 3, 7, 0x3C36BAu, 0x3C36B9u, 0x19DE0C4u },
+    { "RVA_FN_STARTSYNCH", 0, 0, 0, "48 89 5C 24 10 57 48 83 EC 20 8B 1D ?? ?? ?? ??", 0, 0, 0, 0, 0, 0, 0x4AFFB0u, 0, 0x4AFFB0u },
+    { "RVA_FN_PAUSECHECK", 0, 0, 0, "48 89 5C 24 08 57 48 83 EC 20 48 8B 0D ?? ?? ?? ?? 48 85 C9 74 1C 48 8B 01 4C 8D 44 24 38 48 8D 15 ?? ?? ?? ?? FF 10 85 C0 75 07 48 8B 7C 24 38 EB 02 33 FF 48 89 7C 24 38", 0, 0, 0, 0, 0, 0, 0x4B52E0u, 0, 0x4B52E0u },
+    { "RVA_HOOK", 0, 0, 0, "83 3D ?? ?? ?? ?? 00 0F 84 ?? ?? ?? ?? 48 8B 9F E0 02 00 00", 0, 0, 0, 0, 0, 0, 0x4AD2BCu, 0, 0x4AD2BCu },
+    { "RVA_HOOK_ZERO", 0, 0, 0, "33 C0 4C 8D 9C 24 80 00 00 00 49 8B 5B 38 49 8B 6B 48", 0, 0, 0, 0, 0, 0, 0x4AD237u, 0, 0x4AD237u },
+    { "RVA_HOOK_NONZERO", 0, 0, 0, "48 8B 9F E0 02 00 00 48 85 DB 74 24", 0, 0, 0, 0, 0, 0, 0x4AD2C9u, 0, 0x4AD2C9u },
+    { "RVA_FN_SLOTPATH", 0, 0, 0, "40 53 48 81 EC A0 02 00 00 83 F9 0F", 0, 0, 0, 0, 0, 0, 0x2C3D90u, 0, 0x2C3D90u },
+    { "RVA_FN_OPENSAVE", 0, 0, 0, "48 89 5C 24 08 57 48 81 EC 30 01 00 00 48 8B F9", 0, 0, 0, 0, 0, 0, 0x952F30u, 0, 0x952F30u },
+    { "RVA_FN_SAVEGAME", 0, 0, 0, "40 55 56 B8 28 10 00 00 E8 ?? ?? ?? ??", 0, 0, 0, 0, 0, 0, 0x43FF20u, 0, 0x43FF20u },
+    { "RVA_FN_LOADSAVE", 0, 0, 0, "48 89 5C 24 08 48 89 6C 24 20 56 57 41 56 48 81 EC 60 04 00 00", 0, 0, 0, 0, 0, 0, 0x440EC0u, 0, 0x440EC0u },
+    { "RVA_FN_FLUSHPLAYER", 0, 0, 0, "48 8B C4 44 89 40 18 48 89 48 08 41 55", 0, 0, 0, 0, 0, 0, 0x4ABF30u, 0, 0x4ABF30u },
+    { "RVA_AIMANAGER", 0, 1, 0, "8B 05 ?? ?? ?? ?? 44 8B 48 60", 2, 6, 0, "48 8B 05 ?? ?? ?? ?? 44 8B 48 60", 3, 7, 0x3344CAu, 0x3344C9u, 0x157BCD8u },
+    { "RVA_OBJNET", 0, 1, 0, "8B 0D ?? ?? ?? ?? 48 8B 01 8B D3 FF 50 40 85 C0 74 17", 2, 6, 0, "48 8B 0D ?? ?? ?? ?? 48 8B 01 8B D3 FF 50 40 85 C0 74 17", 3, 7, 0x420EFEu, 0x420EFDu, 0x19E89F0u },
+    { "RVA_FN_GHOSTLOCAL", 0, 0, 0, "85 C9 0F 88 ?? ?? ?? ?? 48 89 74 24 10", 0, 0, 0, 0, 0, 0, 0x18F190u, 0, 0x18F190u },
+    { "RVA_FN_GHOSTREMOTE", 0, 0, 0, "85 C9 0F 88 ?? ?? ?? ?? 48 89 74 24 18", 0, 0, 0, 0, 0, 0, 0x18F2D0u, 0, 0x18F2D0u },
+    { "RVA_FN_GHOSTLOOP", 0, 0, 0, "48 89 5C 24 18 48 89 74 24 20 57 48 83 EC 30 0F 29 74 24 20", 0, 0, 0, 0, 0, 0, 0x190100u, 0, 0x190100u },
+    { "RVA_PLAYER_MODE_PTR", 0, 1, 0, "8B 05 ?? ?? ?? ?? 45 33 F6 8B 15 ?? ?? ?? ??", 2, 6, 0, "48 8B 05 ?? ?? ?? ?? 45 33 F6 8B 15 ?? ?? ?? ??", 3, 7, 0x18AB7Au, 0x18AB79u, 0xF721D00u },
+    { "RVA_SIM_TIME_MS", 0, 1, 0, "8B 05 ?? ?? ?? ?? 85 C9 74 04 3B C1 76 19", 2, 6, 0, "48 8B 05 ?? ?? ?? ?? 85 C9 74 04 3B C1 76 19", 3, 7, 0x5DEAEu, 0x5DEADu, 0x19DE0C0u },
+    { "RVA_CONV_START", 0, 0, 0, "48 89 5C 24 08 48 89 6C 24 10 56 57 41 54 41 56 41 57 48 83 EC 30 44 8B E2", 0, 0, 0, 0, 0, 0, 0x3D4F70u, 0, 0x3D4F70u },
+    { "RVA_NET_ACTIVE", 0, 1, 0, "89 3D ?? ?? ?? ?? 39 BE 28 02 00 00", 2, 6, 0, "48 89 3D ?? ?? ?? ?? 39 BE 28 02 00 00", 3, 7, 0x4AB36Eu, 0x4AB36Du, 0xF725AC4u },
+    { "RVA_LOOP_SITE", 0, 0, 0, "48 8B 4E 10 48 8B 01 FF 50 38", 0, 0, 0, 0, 0, 0, 0x99C64Bu, 0, 0x99C64Bu },
+    { "RVA_LOOP_RESUME", 0, 0, 0, "48 8B 4E 10 48 8B 01 41 B9 02 00 00 00 4D 8B C4", 0, 0, 0, 0, 0, 0, 0x99C655u, 0, 0x99C655u },
+    { "RVA_END_MISSION", 0, 0, 0, "40 53 48 83 EC 20 48 8B 0D ?? ?? ?? ?? 48 85 C9 74 1C 48 8B 01 4C 8D 44 24 30 48 8D 15 ?? ?? ?? ?? FF 10 85 C0 75 07 48 8B 5C 24 30 EB 02 33 DB 48 89 5C 24 30 48 8B 03 4C 8D 05 ?? ?? ?? ?? BA 02 00 00 00", 0, 0, 0, 0, 0, 0, 0x439810u, 0, 0x439810u },
+    { "RVA_FN_SETPLAYERMODE", 0, 0, 0, "48 89 5C 24 08 57 48 83 EC 20 48 8B 1D ?? ?? ?? ?? 48 8D 05 ?? ?? ?? ??", 0, 0, 0, 0, 0, 0, 0x1A20E0u, 0, 0x1A20E0u },
+    { "RVA_CMD_SETS", 0, 1, 0, "8B 0D ?? ?? ?? ?? 4C 8D 05 ?? ?? ?? ?? 48 8D 15 ?? ?? ?? ?? 85 C9 7E 12 49 8B C0 48 39 10 74 3A FF C3", 2, 6, 0, "89 0D ?? ?? ?? ?? C7 44 24 48 01 00 00 00", 2, 6, 0x19058Au, 0x1905DEu, 0x19C7CE8u },
+    { "RVA_CMD_TABLE", 0, 1, 0, "8D 0D ?? ?? ?? ?? 4C 8D 05 ?? ?? ?? ?? 85 C9 7E 18 49 8B D1 66 0F 1F 44 00 00 4C 39 02 74 39 FF C0 48 83 C2 08 3B C1 7C F1 48 63 C1 4D 89 04 C1 48 8D 15 ?? ?? ?? ?? C7 04 82 01 00 00 00 39 3D ?? ?? ?? ?? 75 0A C7 05 ?? ?? ?? ?? FF FF FF FF FF C1 89 0D ?? ?? ?? ?? E8 ?? ?? ?? ??", 2, 6, 0, "4C 8D 0D ?? ?? ?? ?? 4C 8D 05 ?? ?? ?? ?? 85 C9 7E 18 49 8B D1 66 0F 1F 44 00 00 4C 39 02 74 39 FF C0 48 83 C2 08 3B C1 7C F1 48 63 C1 4D 89 04 C1 48 8D 15 ?? ?? ?? ?? C7 04 82 01 00 00 00 39 3D ?? ?? ?? ?? 75 0A C7 05 ?? ?? ?? ?? FF FF FF FF FF C1 89 0D ?? ?? ?? ?? E8 ?? ?? ?? ??", 3, 7, 0x1A5F96u, 0x1A5F95u, 0x19E7600u },
+    { "RVA_CMD_COUNTS", 0, 1, 0, "8D 0D ?? ?? ?? ?? C7 04 81 02 00 00 00", 2, 6, 0, "48 8D 0D ?? ?? ?? ?? C7 04 81 02 00 00 00", 3, 7, 0x32E4C6u, 0x32E4C5u, 0x19E7E00u },
+    { "RVA_SERVICE_MGR", 0, 1, 0, "8B 0D ?? ?? ?? ?? 48 85 C9 74 1A 48 8B 01 4C 8D 44 24 68 48 8D 15 ?? ?? ?? ?? FF 10 85 C0 4C 8B 7C 24 68", 2, 6, 0, "48 8B 0D ?? ?? ?? ?? 48 85 C9 74 1A 48 8B 01 4C 8D 44 24 68 48 8D 15 ?? ?? ?? ?? FF 10 85 C0 4C 8B 7C 24 68", 3, 7, 0x413FAu, 0x413F9u, 0xF6F8370u },
+    { "RVA_IID_QUESTDATA", 0, 1, 0, "8D 15 ?? ?? ?? ?? FF 10 48 8B 8C 24 A8 00 00 00", 2, 6, 0, "48 8D 15 ?? ?? ?? ?? FF 10 48 8B 8C 24 A8 00 00 00", 3, 7, 0x2E23E2u, 0x2E23E1u, 0xC8FC90u },
+    { "RVA_PHYS_MODELS", 0, 1, 0, "8D 0D ?? ?? ?? ?? 4C 8B C3 48 8D 54 24 20", 2, 6, 0, "48 8D 0D ?? ?? ?? ?? 4C 8B C3 48 8D 54 24 20", 3, 7, 0x4044Au, 0x40449u, 0x19D422Cu },
+    { "RVA_FN_HASHLOOKUP", 0, 0, 0, "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 20 48 8B 01 48 8B DA", 0, 0, 0, 0, 0, 0, 0x40390u, 0, 0x40390u },
+    { "RVA_NETMSG_QUESSET", 0, 1, 0, "8D 15 ?? ?? ?? ?? 48 8B C8 E8 ?? ?? ?? ?? EB 03 48 8B C3 48 89 47 78", 2, 6, 16, "48 8D 15 ?? ?? ?? ?? 48 8B C8 E8 ?? ?? ?? ?? EB 03 48 8B C3 48 89 47 78", 3, 7, 0x46B8C6u, 0x46B8C5u, 0xF6C7D0u },
+    { "RVA_NETMSG_QUESCREATE", 0, 1, 0, "8D 15 ?? ?? ?? ?? 48 8B C8 E8 ?? ?? ?? ?? EB 03 48 8B C3 48 89 47 70", 2, 6, 16, "48 8D 15 ?? ?? ?? ?? 48 8B C8 E8 ?? ?? ?? ?? EB 03 48 8B C3 48 89 47 70", 3, 7, 0x46B87Cu, 0x46B87Bu, 0xF6C8C0u },
+    { "RVA_FN_QUESSET", 0, 0, 0, "49 8B 00 4D 8B C8 44 8B C2 48 8B D1", 0, 0, 0, 0, 0, 0, 0x46BDD0u, 0, 0x46BDD0u },
+    { "RVA_FN_QUESCREATE", 0, 0, 0, "49 8B 01 4D 8B D1 45 8B C8 44 8B C2 48 8B D1 49 8B CA 48 FF A0 A0 00 00 00", 0, 0, 0, 0, 0, 0, 0x46BDB0u, 0, 0x46BDB0u },
+    { "RVA_LOADOUT_START", 0, 1, 0, "8B 05 ?? ?? ?? ?? 33 D2 E8 ?? ?? ?? ?? 44 8B 05 ?? ?? ?? ?? BA 01 00 00 00 E8 ?? ?? ?? ?? 44 8B 05 ?? ?? ?? ?? BA 02 00 00 00 E8 ?? ?? ?? ?? B1 11 C7 05 ?? ?? ?? ?? 01 00 00 00 EB 02 B1 01 48 8B 43 10 48 83 C0 08 88 08 B8 01 00 00 00 48 83 43 10 10 48 8B 5C 24 30", 2, 6, 0, "44 8B 05 ?? ?? ?? ?? 33 D2 E8 ?? ?? ?? ?? 44 8B 05 ?? ?? ?? ?? BA 01 00 00 00 E8 ?? ?? ?? ?? 44 8B 05 ?? ?? ?? ?? BA 02 00 00 00 E8 ?? ?? ?? ?? B1 11 C7 05 ?? ?? ?? ?? 01 00 00 00 EB 02 B1 01 48 8B 43 10 48 83 C0 08 88 08 B8 01 00 00 00 48 83 43 10 10 48 8B 5C 24 30", 3, 7, 0x2B2BFAu, 0x2B2BF9u, 0xF723280u },
+    { "RVA_LOADOUT_FRONT", 0, 1, 0, "8B 05 ?? ?? ?? ?? 8B 15 ?? ?? ?? ?? 48 8B CB FF 50 78 48 8B 07", 2, 6, 0, "44 8B 05 ?? ?? ?? ?? 8B 15 ?? ?? ?? ?? 48 8B CB FF 50 78 48 8B 07", 3, 7, 0x2B0E0Eu, 0x2B0E0Du, 0xF723284u },
+    { "RVA_LOADOUT_CART", 0, 1, 0, "8B 15 ?? ?? ?? ?? 48 8B CF FF 90 C0 00 00 00 48 8B F0", 2, 6, 0, "8B 05 ?? ?? ?? ?? BA 01 00 00 00 E8 ?? ?? ?? ?? 44 8B 05 ?? ?? ?? ?? BA 02 00 00 00 E8 ?? ?? ?? ?? 48 8B 43 10", 2, 6, 0x2B12DEu, 0x2B2B06u, 0xF723288u },
+    { "RVA_LOADOUT_COUNT", 0, 1, 0, "8B 0D ?? ?? ?? ?? 48 8B 01 45 33 C9 4C 8D 44 24 70 8B D6 FF 90 B8 00 00 00 85 C0", 2, 6, 0, "48 8B 0D ?? ?? ?? ?? 48 8B 01 45 33 C9 4C 8D 44 24 70 8B D6 FF 90 B8 00 00 00 85 C0", 3, 7, 0x2B10AAu, 0x2B10A9u, 0xF7232A8u },
+    { "RVA_LOADOUT_DIRTY", 0, 1, 0, "C7 05 ?? ?? ?? ?? 01 00 00 00 EB 02 B1 01 48 8B 43 10 48 83 C0 08 88 08 B8 01 00 00 00 48 83 43 10 10 48 83 C4 20", 2, 10, 0, "C7 05 ?? ?? ?? ?? 01 00 00 00 E8 ?? ?? ?? ?? 33 C0", 2, 10, 0x2B29EAu, 0x2B2CDEu, 0xF7232B8u },
+    { "RVA_FN_LOADOUT_CLEAR", 0, 0, 0, "48 89 5C 24 08 48 89 74 24 10 48 89 7C 24 18 55 41 54 41 55 41 56 41 57 48 8B EC 48 81 EC 80 00 00 00 48 8B 3D ?? ?? ?? ??", 0, 0, 0, 0, 0, 0, 0x2AE8B0u, 0, 0x2AE8B0u },
+    { "RVA_FN_LOADOUT_LIST", 0, 0, 0, "48 89 5C 24 18 89 54 24 10 48 89 4C 24 08 55 56 57 41 54 41 55 41 56 41 57 48 8D 6C 24 D9", 0, 0, 0, 0, 0, 0, 0x2B1410u, 0, 0x2B1410u },
+    { "RVA_IID_OBJSYS", 0, 1, 0, "8D 15 ?? ?? ?? ?? FF 10 85 C0 4C 8B 7C 24 68", 2, 6, 0, "48 8D 15 ?? ?? ?? ?? FF 10 85 C0 4C 8B 7C 24 68", 3, 7, 0x4140Eu, 0x4140Du, 0xC91370u },
+    { "RVA_IID_CONTAINSYS", 0, 1, 0, "8D 15 ?? ?? ?? ?? FF 10 85 C0 48 8B 5C 24 38 74 03 48 8B DF 48 89 5C 24 40 48 8B 03 41 B9 01 00 00 00", 2, 6, 0, "48 8D 15 ?? ?? ?? ?? FF 10 85 C0 48 8B 5C 24 38 74 03 48 8B DF 48 89 5C 24 40 48 8B 03 41 B9 01 00 00 00", 3, 7, 0x2B2836u, 0x2B2835u, 0xC90ED0u },
+    { "RVA_KEX_CONSOLE_FN", 0, 0, 0, "40 53 48 83 EC 20 65 48 8B 04 25 58 00 00 00 BA 30 01 00 00 48 8B 08 8B 04 0A 39 05 ?? ?? ?? ?? 7E 70", 0, 0, 0, 0, 0, 0, 0x13E420u, 0, 0x13E420u },
+    { "RVA_KEX_ARGS_PTR", 0, 1, 0, "48 83 EC 28 E8 ?? ?? ?? ?? 48 89 05 ?? ?? ?? ??", 12, 16, 0, "48 83 EC 28 E8 ?? ?? ?? ?? 48 89 05 ?? ?? ?? ??", 12, 16, 0xA5D0u, 0xA5D0u, 0x19C7E90u },
+    { "RVA_ACH_UNLOCK", 0, 0, 0, "48 89 5C 24 18 57 48 83 EC 60 80 B9 1C 01 00 00 00", 0, 0, 0, 0, 0, 0, 0x263E30u, 0, 0x263E30u },
+    { "RVA_ACH_PROGRESS", 0, 0, 0, "48 89 74 24 18 44 89 4C 24 20 55", 0, 0, 0, 0, 0, 0, 0x2644E0u, 0, 0x2644E0u },
+    { "RVA_ACH_INCSTAT", 0, 0, 0, "48 89 5C 24 10 4C 89 44 24 18 55 56 57 48 8B EC", 0, 0, 0, 0, 0, 0, 0x264300u, 0, 0x264300u },
+    { "RVA_ACH_SETSTAT", 0, 0, 0, "48 89 5C 24 10 48 89 74 24 18 55 57 41 54 41 56 41 57 48 8D 6C 24 D1", 0, 0, 0, 0, 0, 0, 0x263120u, 0, 0x263120u },
+    { "RVA_ACH_REQUEST", 0, 0, 0, "48 89 5C 24 08 48 89 6C 24 20 48 89 54 24 10 56 57", 0, 0, 0, 0, 0, 0, 0x3873B0u, 0, 0x3873B0u },
+    { "RVA_GHOST_TAGS", 0, 0, 0, "40 53 55 56 57 41 56 48 83 EC 20 44 0F B6 71 7E", 0, 0, 0, 0, 0, 0, 0x193E20u, 0, 0x193E20u },
+    { "RVA_CREATURE_ATTACH_REL", 0, 1, 0, "8B 0D ?? ?? ?? ?? 4C 8D 4C 24 48 44 8B C3", 2, 6, 0, "48 8B 0D ?? ?? ?? ?? 4C 8D 4C 24 48 44 8B C3", 3, 7, 0x3F65Au, 0x3F659u, 0x150ADC0u },
+    { "RVA_CREATURE_MGR", 0, 1, 0, "8B 15 ?? ?? ?? ?? 4C 63 C9 4D 8B E1", 2, 6, 0, "48 8B 15 ?? ?? ?? ?? 4C 63 C9 4D 8B E1", 3, 7, 0x3FC72u, 0x3FC71u, 0x19D74C0u },
+    { "RVA_NEW_COORD", 0, 0, 0, "40 53 48 83 EC 20 48 8B 15 ?? ?? ?? ?? 8B D9", 0, 0, 0, 0, 0, 0, 0x51FC0u, 0, 0x51FC0u },
+    { "RVA_CREATURE_MODE", 0, 0, 0, "48 89 5C 24 10 55 56 57 48 83 EC 30 48 63 F9", 0, 0, 0, 0, 0, 0, 0x40590u, 0, 0x40590u },
+    { "RVA_GHOST_PLAY", 0, 0, 0, "48 89 5C 24 08 55 56 57 41 54 41 55 41 56 41 57 48 8D 6C 24 D9 48 81 EC F0 00 00 00 4C 8B F9", 0, 0, 0, 0, 0, 0, 0x193980u, 0, 0x193980u },
+    { "RVA_PICKUP_GATE", 0, 0, 0, "48 8B 03 8B D5 48 8B CB FF 50 40 85 C0", 0, 0, 0, 0, 0, 0, 0x421173u, 0, 0x421173u },
+    { "RVA_PHYS_SITE", 0, 0, 0, "F7 43 30 00 00 00 10 74 36 48 8B 83 48 02 00 00", 0, 0, 0, 0, 0, 0, 0x518147u, 0, 0x518147u },
+    { "RVA_PHYS_ALT", 0, 0, 0, "33 FF 39 7B 1C 0F 8E ?? ?? ?? ?? 8B F7", 0, 0, 0, 0, 0, 0, 0x518186u, 0, 0x518186u },
+    { "RVA_PHYS_RESUME", 0, 0, 0, "F3 0F 10 00 0F 2F 05 ?? ?? ?? ?? 76 0A", 0, 0, 0, 0, 0, 0, 0x518157u, 0, 0x518157u },
+    { "RVA_KEX_ASSERT", 0, 0, 0, "40 55 53 56 57 41 54 41 56 41 57 48 8D AC 24 C0 F7 FF FF", 0, 0, 0, 0, 0, 0, 0x13DA20u, 0, 0x13DA20u },
+    { "RVA_LOCAL_CHECK", 0, 0, 0, "0F 84 ?? ?? ?? ?? 8B 05 ?? ?? ?? ?? 0F BA E0 08 73 17", 0, 0, 0, 0, 0, 0, 0x15E78Eu, 0, 0x15E78Eu },
+    { "RVA_NONET_CTOR", 0, 0, 0, "74 1A 8B 45 48 0F AF 05 ?? ?? ?? ??", 0, 0, 0, 0, 0, 0, 0x4AD6AFu, 0, 0x4AD6AFu },
+    { "RVA_NONET_INIT", 0, 0, 0, "74 1A 8B 45 28 0F AF 05 ?? ?? ?? ??", 0, 0, 0, 0, 0, 0, 0x4AAC51u, 0, 0x4AAC51u },
+    { "RVA_MEDIA_DEFAULT", 0, 0, 0, "F2 0F 10 05 ?? ?? ?? ?? F2 41 0F 11 07 0F B6 05 ?? ?? ?? ??", 0, 0, 0, 0, 0, 0, 0x4AACF5u, 0, 0x4AACF5u },
+    { "RVA_JOIN_WAITFLAG", 0, 0, 0, "41 C6 47 55 01 48 8B 05 ?? ?? ?? ??", 0, 0, 0, 0, 0, 0, 0x163FAFu, 0, 0x163FAFu },
+    { "RVA_AI_HANDOFF", 0, 0, 0, "48 89 5C 24 10 48 89 6C 24 18 56 57 41 56 48 83 EC 50 41 8B E8", 0, 0, 0, 0, 0, 0, 0x3F1880u, 0, 0x3F1880u },
+    { "RVA_RESEND_LOAD", 0, 0, 0, "F2 0F 10 35 ?? ?? ?? ?? F2 0F 10 3D ?? ?? ?? ?? 0F B6 B5 E8 01 00 00", 0, 0, 0, 0, 0, 0, 0x10E195u, 0, 0x10E195u },
+    { "RVA_RESEND_LIMIT", 0, 0, 0, "41 80 BD 0E 01 00 00 28 0F 82 ?? ?? ?? ??", 0, 0, 0, 0, 0, 0, 0x10EBA5u, 0, 0x10EBA5u },
+    { "RVA_AI_GHOSTVEL", 0, 0, 0, "48 8B 0D ?? ?? ?? ?? 4C 8D 44 24 30 8B 17", 0, 0, 0, 0, 0, 0, 0x19518Eu, 0, 0x19518Eu },
+    { "RVA_AI_GHOSTVEL_TAIL", 0, 0, 0, "41 BF 00 02 00 00 66 83 4B 1E 08", 0, 0, 0, 0, 0, 0, 0x1951BEu, 0, 0x1951BEu },
+    { "RVA_AI_HB_GAP", 0, 1, 0, "8D 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 8B 0D ?? ?? ?? ?? 81 F9 00 01 00 00", 2, 6, 28, "48 8D 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 8B 0D ?? ?? ?? ?? 81 F9 00 01 00 00", 3, 7, 0x190560u, 0x19055Fu, 0xC676CCu },
+    { "RVA_AI_RATE_LOAD", 0, 0, 0, "F3 0F 10 0D ?? ?? ?? ?? 8B CF E8 ?? ?? ?? ?? EB 3A", 0, 0, 0, 0, 0, 0, 0x3E8A25u, 0, 0x3E8A25u },
+    { "RVA_STEER_HALF", 0, 0, 0, "F3 45 0F 59 CC F3 45 0F 59 D4 F3 45 0F 59 DC", 0, 0, 0, 0, 0, 0, 0x192F89u, 0, 0x192F89u },
+    { "RVA_STEER_RESUME", 0, 0, 0, "F3 0F 58 F4 F3 44 0F 11 4C 24 20", 0, 0, 0, 0, 0, 0, 0x192F98u, 0, 0x192F98u },
+    { "RVA_GHOST_RECV", 0, 0, 0, "85 C9 0F 84 ?? ?? ?? ?? 48 8B C4 53", 0, 0, 0, 0, 0, 0, 0x192300u, 0, 0x192300u },
+    { "RVA_GHOST_RECV_BODY", 0, 0, 0, "48 8B C4 53 56 41 56 41 57 48 83 EC 58", 0, 0, 0, 0, 0, 0, 0x192308u, 0, 0x192308u },
+    { "RVA_GHOST_REMOTE_HASH", 0, 1, 0, "8D 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B 45 90 48 85 C0 74 05", 2, 6, 0, "48 8D 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B 45 90 48 85 C0 74 05", 3, 7, 0x44A1Eu, 0x44A1Du, 0x19C9220u },
+    { "RVA_ACK_COMPARE", 0, 0, 0, "66 41 3B CE 0F 87 ?? ?? ?? ??", 0, 0, 0, 0, 0, 0, 0x10F049u, 0, 0x10F049u },
+    { "RVA_VERIFYMSG", 0, 0, 0, "48 89 5C 24 10 48 89 74 24 18 55 57 41 54 41 56 41 57 48 8B EC 48 83 EC 70 49 8B F8", 0, 0, 0, 0, 0, 0, 0x1104E0u, 0, 0x1104E0u },
+    { "RVA_ZIP_LOAD", 0, 0, 0, "48 89 4C 24 08 56 57 41 56 48 81 EC D0 02 00 00", 0, 0, 0, 0, 0, 0, 0x49E070u, 0, 0x49E070u },
+    { "RVA_RML_LOADTEX", 0, 0, 0, "48 89 5C 24 08 55 56 57 41 54 41 55 41 56 41 57 48 8D AC 24 50 F9 FF FF", 0, 0, 0, 0, 0, 0, 0x5B1FA0u, 0, 0x5B1FA0u },
+    { "RVA_FX_DISPATCH", 0, 0, 0, "48 89 5C 24 10 48 89 6C 24 18 48 89 74 24 20 57 41 56 41 57 48 83 EC 30 4D 8B F9", 0, 0, 0, 0, 0, 0, 0x3A2610u, 0, 0x3A2610u },
+    { "RVA_DMG_FILTER", 0, 0, 0, "48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 40 83 3D ?? ?? ?? ?? 00", 0, 0, 0, 0, 0, 0, 0x44B9F0u, 0, 0x44B9F0u },
+    { "RVA_DMG_NETRECV", 0, 0, 0, "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 30 49 8B F8", 0, 0, 0, 0, 0, 0, 0x44B950u, 0, 0x44B950u },
+    { "RVA_DMG_FROMNET", 0, 1, 0, "C7 05 ?? ?? ?? ?? 01 00 00 00 48 8B 03 C7 44 24 28 00 00 00 00", 2, 10, 0, "C7 05 ?? ?? ?? ?? 00 00 00 00 48 8B 03 48 8B CB FF 50 10 90 48 8B 5C 24 40", 2, 10, 0x44B99Au, 0x44B9C6u, 0xF723AA0u },
+    { "RVA_KO_REACTION", 0, 0, 0, "48 89 5C 24 08 48 89 74 24 18 55 57 41 54 41 56 41 57 48 8B EC 48 81 EC 80 00 00 00", 0, 0, 0, 0, 0, 0, 0x4178D0u, 0, 0x4178D0u },
+    { "RVA_DMG_EVENT", 0, 0, 0, "48 89 5C 24 10 55 56 57 41 56 41 57 48 8D 6C 24 C9", 0, 0, 0, 0, 0, 0, 0x44BFC0u, 0, 0x44BFC0u },
+    { "RVA_CULPRIT_ROOT", 0, 0, 0, "48 89 5C 24 08 57 48 83 EC 30 48 8B 3D ?? ?? ?? ?? 8B D9", 0, 0, 0, 0, 0, 0, 0x46FC00u, 0, 0x46FC00u },
+    { "RVA_STAT_ADD", 0, 0, 0, "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 41 56 41 57 48 83 EC 20 45 8B F8", 0, 0, 0, 0, 0, 0, 0x442BC0u, 0, 0x442BC0u },
+    { "RVA_IS_AI", 0, 0, 0, "48 8B 05 ?? ?? ?? ?? 48 85 C0 74 4E 44 8B 48 60", 0, 0, 0, 0, 0, 0, 0x3E8220u, 0, 0x3E8220u },
+    { "RVA_AIFLAGS_PROP", 0, 1, 0, "8B 0D ?? ?? ?? ?? 48 8B 01 8B D3 FF 90 90 00 00 00 48 8B 4F 10", 2, 6, 0, "48 8B 0D ?? ?? ?? ?? 48 8B 01 8B D3 FF 90 90 00 00 00 48 8B 4F 10", 3, 7, 0x3DB32Au, 0x3DB329u, 0xF7239E0u },
+    { "RVA_ACTREACT_SRV", 0, 1, 0, "8B 0D ?? ?? ?? ?? 48 8B 01 FF 50 38 44 8B E0", 2, 6, 0, "48 8B 0D ?? ?? ?? ?? 48 8B 01 FF 50 38 44 8B E0", 3, 7, 0x2F84F2u, 0x2F84F1u, 0xF723390u },
+    { "RVA_NETWORKING_SRV", 0, 1, 0, "8B 0D ?? ?? ?? ?? 48 8B 01 89 54 24 70 48 8D 54 24 70 FF 50 40", 2, 6, 0, "48 8B 0D ?? ?? ?? ?? 48 8B 01 89 54 24 70 48 8D 54 24 70 FF 50 40", 3, 7, 0x30A432u, 0x30A431u, 0xF723458u },
+    { "RVA_ON_GROUND", 0, 0, 0, "48 8B C4 55 53 56 57 41 54 41 55 41 56 41 57 48 8D 6C 24 B8 48 81 EC 48 01 00 00 0F 29 70 A8 48 8D 54 24 60", 0, 0, 0, 0, 0, 0, 0x5184C0u, 0, 0x5184C0u },
+    { "RVA_STAT_GET", 0, 0, 0, "48 89 5C 24 08 48 89 74 24 18 57 48 83 EC 20 48 8B F1 33 FF 48 8B 0D ?? ?? ?? ??", 0, 0, 0, 0, 0, 0, 0x442C70u, 0, 0x442C70u },
+    { "RVA_ACH_SRV_OBJ", 0, 1, 0, "8B 05 ?? ?? ?? ?? 48 8D 0D ?? ?? ?? ?? FF 50 38 83 F8 01 75 53", 2, 6, 0, "48 8B 05 ?? ?? ?? ?? 48 8D 0D ?? ?? ?? ?? FF 50 38 83 F8 01 75 53", 3, 7, 0x417B26u, 0x417B25u, 0x14B5098u },
+    { "RVA_ACH_MAIN", 0, 0, 0, "40 53 48 83 EC 20 33 DB 48 8D 05 ?? ?? ?? ??", 0, 0, 0, 0, 0, 0, 0x3875E0u, 0, 0x3875E0u },
+    { "RVA_THROW_OBJ", 0, 0, 0, "48 8B C4 48 89 58 08 48 89 70 10 48 89 78 18 55 41 54 41 55 41 56 41 57 48 8D 68 A8", 0, 0, 0, 0, 0, 0, 0x420540u, 0, 0x420540u },
+    { "RVA_DROP_FORCE", 0, 1, 0, "10 0D ?? ?? ?? ?? F3 0F 5A C0 44 0F 29 6C 24 40", 2, 6, 0, "0F 10 0D ?? ?? ?? ?? F3 0F 5A C0 44 0F 29 6C 24 40", 3, 7, 0x415A0Au, 0x415A09u, 0xDAE1B8u },
+    { "RVA_FROB_SEND", 0, 0, 0, "48 8B C4 48 89 58 18 55 56 57 41 56 41 57 48 83 EC 50", 0, 0, 0, 0, 0, 0, 0x461CE0u, 0, 0x461CE0u },
+    { "RVA_DROP_ITEM", 0, 0, 0, "40 53 48 83 EC 20 48 8B 0D ?? ?? ?? ?? BA 01 00 00 00", 0, 0, 0, 0, 0, 0, 0x420980u, 0, 0x420980u },
+    { "RVA_SNEAK_FILTER", 0, 0, 0, "48 89 5C 24 08 48 89 6C 24 10 56 57 41 56 48 83 EC 30 49 8B F0 8B EA", 0, 0, 0, 0, 0, 0, 0x44BB40u, 0, 0x44BB40u },
+    { "RVA_AWARE_PROP", 0, 1, 0, "8B 0D ?? ?? ?? ?? 48 8B 01 4C 8B 44 24 40 8B D3 FF 90 90 00 00 00", 2, 6, 0, "48 8B 0D ?? ?? ?? ?? 48 8B 01 4C 8B 44 24 40 8B D3 FF 90 90 00 00 00", 3, 7, 0x40C92Au, 0x40C929u, 0x157BDD8u },
+    { "RVA_SNEAK_BONUS", 0, 1, 0, "8B 0D ?? ?? ?? ?? 83 C1 64 0F AF 0E", 2, 6, 0, 0, 0, 0, 0x44BBCFu, 0, 0x19D3C40u },
+    { "M05_RVA_ESCAPE_WIN", 1, 0, 0, "48 89 5C 24 08 57 48 83 EC 50 48 8B 0D ?? ?? ?? ??", 0, 0, 0, 0, 0, 0, 0x3BBD0u, 0, 0x3BBD0u },
+    { "RVA_IS_HOSTILE", 0, 0, 0, "40 53 55 56 57 41 56 48 83 EC 30 44 8B F2", 0, 0, 0, 0, 0, 0, 0x3D7E70u, 0, 0x3D7E70u },
+    { "RVA_TEAM_CMP", 0, 0, 0, "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 20 57 48 83 EC 20 8B E9", 0, 0, 0, 0, 0, 0, 0x412430u, 0, 0x412430u },
+    { "RVA_TEAM_PROP", 0, 1, 0, "48 8B 46 18 4C 8D 44 24 70 48 8B 0D ?? ?? ?? ??", 12, 16, 0, "48 8B 46 18 4C 8D 44 24 70 48 8B 0D ?? ?? ?? ??", 12, 16, 0x3C0888u, 0x3C0888u, 0x157BDB8u },
+    { "RVA_SESSION", 0, 1, 0, "8D 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 90 48 8B 5C 24 38", 2, 6, 0, "48 8D 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 90 48 8B 5C 24 38", 3, 7, 0x166DEAu, 0x166DE9u, 0x14AD7F0u },
+    { "RVA_GHOST_LOCAL_HASH", 0, 1, 0, "8D 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B 44 24 28 48 85 C0 74 49 48 39 38", 2, 6, 0, "48 8D 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B 44 24 28 48 85 C0 74 49 48 39 38", 3, 7, 0x5890Eu, 0x5890Du, 0x19C9200u },
+    { "RVA_LAN_STR", 0, 1, 0, "8D 15 ?? ?? ?? ?? 4C 8B C3 48 8B 8C 24 88 00 00 00", 2, 6, 0, "48 8D 15 ?? ?? ?? ?? 4C 8B C3 48 8B 8C 24 88 00 00 00", 3, 7, 0x1628EEu, 0x1628EDu, 0xC2C28Cu },
+    { "RVA_FLOAT_0P2", 0, 1, 0, "10 05 ?? ?? ?? ?? 0F 28 CE 41 0F 54 CD", 2, 6, 0, "0F 10 05 ?? ?? ?? ?? 0F 28 CE 41 0F 54 CD", 3, 7, 0x16E73Au, 0x16E739u, 0xDAE24Cu },
+};
+
+static unsigned g_rva[SIG_COUNT];
+
+#define RVA_LIMIT_BYTE (g_rva[SIG_RVA_LIMIT_BYTE])
+#define RVA_LIMIT_CHECK (g_rva[SIG_RVA_LIMIT_CHECK])
+#define RVA_REMOTE_INGAME (g_rva[SIG_RVA_REMOTE_INGAME])
+#define RVA_LOCAL_INGAME (g_rva[SIG_RVA_LOCAL_INGAME])
+#define RVA_PAUSE_FEATURE (g_rva[SIG_RVA_PAUSE_FEATURE])
+#define RVA_SYNCHING (g_rva[SIG_RVA_SYNCHING])
+#define RVA_PLAYER_OBJ (g_rva[SIG_RVA_PLAYER_OBJ])
+#define RVA_SYNCH_DONE (g_rva[SIG_RVA_SYNCH_DONE])
+#define RVA_GAMEMODE_OK (g_rva[SIG_RVA_GAMEMODE_OK])
+#define RVA_NETMAN_PTR (g_rva[SIG_RVA_NETMAN_PTR])
+#define RVA_GHOST_FRAME_MS (g_rva[SIG_RVA_GHOST_FRAME_MS])
+#define RVA_FN_STARTSYNCH (g_rva[SIG_RVA_FN_STARTSYNCH])
+#define RVA_FN_PAUSECHECK (g_rva[SIG_RVA_FN_PAUSECHECK])
+#define RVA_HOOK (g_rva[SIG_RVA_HOOK])
+#define RVA_HOOK_ZERO (g_rva[SIG_RVA_HOOK_ZERO])
+#define RVA_HOOK_NONZERO (g_rva[SIG_RVA_HOOK_NONZERO])
+#define RVA_FN_SLOTPATH (g_rva[SIG_RVA_FN_SLOTPATH])
+#define RVA_FN_OPENSAVE (g_rva[SIG_RVA_FN_OPENSAVE])
+#define RVA_FN_SAVEGAME (g_rva[SIG_RVA_FN_SAVEGAME])
+#define RVA_FN_LOADSAVE (g_rva[SIG_RVA_FN_LOADSAVE])
+#define RVA_FN_FLUSHPLAYER (g_rva[SIG_RVA_FN_FLUSHPLAYER])
+#define RVA_AIMANAGER (g_rva[SIG_RVA_AIMANAGER])
+#define RVA_OBJNET (g_rva[SIG_RVA_OBJNET])
+#define RVA_FN_GHOSTLOCAL (g_rva[SIG_RVA_FN_GHOSTLOCAL])
+#define RVA_FN_GHOSTREMOTE (g_rva[SIG_RVA_FN_GHOSTREMOTE])
+#define RVA_FN_GHOSTLOOP (g_rva[SIG_RVA_FN_GHOSTLOOP])
+#define RVA_PLAYER_MODE_PTR (g_rva[SIG_RVA_PLAYER_MODE_PTR])
+#define RVA_SIM_TIME_MS (g_rva[SIG_RVA_SIM_TIME_MS])
+#define RVA_CONV_START (g_rva[SIG_RVA_CONV_START])
+#define RVA_NET_ACTIVE (g_rva[SIG_RVA_NET_ACTIVE])
+#define RVA_LOOP_SITE (g_rva[SIG_RVA_LOOP_SITE])
+#define RVA_LOOP_RESUME (g_rva[SIG_RVA_LOOP_RESUME])
+#define RVA_END_MISSION (g_rva[SIG_RVA_END_MISSION])
+#define RVA_FN_SETPLAYERMODE (g_rva[SIG_RVA_FN_SETPLAYERMODE])
+#define RVA_CMD_SETS (g_rva[SIG_RVA_CMD_SETS])
+#define RVA_CMD_TABLE (g_rva[SIG_RVA_CMD_TABLE])
+#define RVA_CMD_COUNTS (g_rva[SIG_RVA_CMD_COUNTS])
+#define RVA_SERVICE_MGR (g_rva[SIG_RVA_SERVICE_MGR])
+#define RVA_IID_QUESTDATA (g_rva[SIG_RVA_IID_QUESTDATA])
+#define RVA_PHYS_MODELS (g_rva[SIG_RVA_PHYS_MODELS])
+#define RVA_FN_HASHLOOKUP (g_rva[SIG_RVA_FN_HASHLOOKUP])
+#define RVA_NETMSG_QUESSET (g_rva[SIG_RVA_NETMSG_QUESSET])
+#define RVA_NETMSG_QUESCREATE (g_rva[SIG_RVA_NETMSG_QUESCREATE])
+#define RVA_FN_QUESSET (g_rva[SIG_RVA_FN_QUESSET])
+#define RVA_FN_QUESCREATE (g_rva[SIG_RVA_FN_QUESCREATE])
+#define RVA_LOADOUT_START (g_rva[SIG_RVA_LOADOUT_START])
+#define RVA_LOADOUT_FRONT (g_rva[SIG_RVA_LOADOUT_FRONT])
+#define RVA_LOADOUT_CART (g_rva[SIG_RVA_LOADOUT_CART])
+#define RVA_LOADOUT_COUNT (g_rva[SIG_RVA_LOADOUT_COUNT])
+#define RVA_LOADOUT_DIRTY (g_rva[SIG_RVA_LOADOUT_DIRTY])
+#define RVA_FN_LOADOUT_CLEAR (g_rva[SIG_RVA_FN_LOADOUT_CLEAR])
+#define RVA_FN_LOADOUT_LIST (g_rva[SIG_RVA_FN_LOADOUT_LIST])
+#define RVA_IID_OBJSYS (g_rva[SIG_RVA_IID_OBJSYS])
+#define RVA_IID_CONTAINSYS (g_rva[SIG_RVA_IID_CONTAINSYS])
+#define RVA_KEX_CONSOLE_FN (g_rva[SIG_RVA_KEX_CONSOLE_FN])
+#define RVA_KEX_ARGS_PTR (g_rva[SIG_RVA_KEX_ARGS_PTR])
+#define RVA_ACH_UNLOCK (g_rva[SIG_RVA_ACH_UNLOCK])
+#define RVA_ACH_PROGRESS (g_rva[SIG_RVA_ACH_PROGRESS])
+#define RVA_ACH_INCSTAT (g_rva[SIG_RVA_ACH_INCSTAT])
+#define RVA_ACH_SETSTAT (g_rva[SIG_RVA_ACH_SETSTAT])
+#define RVA_ACH_REQUEST (g_rva[SIG_RVA_ACH_REQUEST])
+#define RVA_GHOST_TAGS (g_rva[SIG_RVA_GHOST_TAGS])
+#define RVA_CREATURE_ATTACH_REL (g_rva[SIG_RVA_CREATURE_ATTACH_REL])
+#define RVA_CREATURE_MGR (g_rva[SIG_RVA_CREATURE_MGR])
+#define RVA_NEW_COORD (g_rva[SIG_RVA_NEW_COORD])
+#define RVA_CREATURE_MODE (g_rva[SIG_RVA_CREATURE_MODE])
+#define RVA_GHOST_PLAY (g_rva[SIG_RVA_GHOST_PLAY])
+#define RVA_PICKUP_GATE (g_rva[SIG_RVA_PICKUP_GATE])
+#define RVA_PHYS_SITE (g_rva[SIG_RVA_PHYS_SITE])
+#define RVA_PHYS_ALT (g_rva[SIG_RVA_PHYS_ALT])
+#define RVA_PHYS_RESUME (g_rva[SIG_RVA_PHYS_RESUME])
+#define RVA_KEX_ASSERT (g_rva[SIG_RVA_KEX_ASSERT])
+#define RVA_LOCAL_CHECK (g_rva[SIG_RVA_LOCAL_CHECK])
+#define RVA_NONET_CTOR (g_rva[SIG_RVA_NONET_CTOR])
+#define RVA_NONET_INIT (g_rva[SIG_RVA_NONET_INIT])
+#define RVA_MEDIA_DEFAULT (g_rva[SIG_RVA_MEDIA_DEFAULT])
+#define RVA_JOIN_WAITFLAG (g_rva[SIG_RVA_JOIN_WAITFLAG])
+#define RVA_AI_HANDOFF (g_rva[SIG_RVA_AI_HANDOFF])
+#define RVA_RESEND_LOAD (g_rva[SIG_RVA_RESEND_LOAD])
+#define RVA_RESEND_LIMIT (g_rva[SIG_RVA_RESEND_LIMIT])
+#define RVA_AI_GHOSTVEL (g_rva[SIG_RVA_AI_GHOSTVEL])
+#define RVA_AI_GHOSTVEL_TAIL (g_rva[SIG_RVA_AI_GHOSTVEL_TAIL])
+#define RVA_AI_HB_GAP (g_rva[SIG_RVA_AI_HB_GAP])
+#define RVA_AI_RATE_LOAD (g_rva[SIG_RVA_AI_RATE_LOAD])
+#define RVA_STEER_HALF (g_rva[SIG_RVA_STEER_HALF])
+#define RVA_STEER_RESUME (g_rva[SIG_RVA_STEER_RESUME])
+#define RVA_GHOST_RECV (g_rva[SIG_RVA_GHOST_RECV])
+#define RVA_GHOST_RECV_BODY (g_rva[SIG_RVA_GHOST_RECV_BODY])
+#define RVA_GHOST_REMOTE_HASH (g_rva[SIG_RVA_GHOST_REMOTE_HASH])
+#define RVA_ACK_COMPARE (g_rva[SIG_RVA_ACK_COMPARE])
+#define RVA_VERIFYMSG (g_rva[SIG_RVA_VERIFYMSG])
+#define RVA_ZIP_LOAD (g_rva[SIG_RVA_ZIP_LOAD])
+#define RVA_RML_LOADTEX (g_rva[SIG_RVA_RML_LOADTEX])
+#define RVA_FX_DISPATCH (g_rva[SIG_RVA_FX_DISPATCH])
+#define RVA_DMG_FILTER (g_rva[SIG_RVA_DMG_FILTER])
+#define RVA_DMG_NETRECV (g_rva[SIG_RVA_DMG_NETRECV])
+#define RVA_DMG_FROMNET (g_rva[SIG_RVA_DMG_FROMNET])
+#define RVA_KO_REACTION (g_rva[SIG_RVA_KO_REACTION])
+#define RVA_DMG_EVENT (g_rva[SIG_RVA_DMG_EVENT])
+#define RVA_CULPRIT_ROOT (g_rva[SIG_RVA_CULPRIT_ROOT])
+#define RVA_STAT_ADD (g_rva[SIG_RVA_STAT_ADD])
+#define RVA_IS_AI (g_rva[SIG_RVA_IS_AI])
+#define RVA_AIFLAGS_PROP (g_rva[SIG_RVA_AIFLAGS_PROP])
+#define RVA_ACTREACT_SRV (g_rva[SIG_RVA_ACTREACT_SRV])
+#define RVA_NETWORKING_SRV (g_rva[SIG_RVA_NETWORKING_SRV])
+#define RVA_ON_GROUND (g_rva[SIG_RVA_ON_GROUND])
+#define RVA_STAT_GET (g_rva[SIG_RVA_STAT_GET])
+#define RVA_ACH_SRV_OBJ (g_rva[SIG_RVA_ACH_SRV_OBJ])
+#define RVA_ACH_MAIN (g_rva[SIG_RVA_ACH_MAIN])
+#define RVA_THROW_OBJ (g_rva[SIG_RVA_THROW_OBJ])
+#define RVA_DROP_FORCE (g_rva[SIG_RVA_DROP_FORCE])
+#define RVA_FROB_SEND (g_rva[SIG_RVA_FROB_SEND])
+#define RVA_DROP_ITEM (g_rva[SIG_RVA_DROP_ITEM])
+#define RVA_SNEAK_FILTER (g_rva[SIG_RVA_SNEAK_FILTER])
+#define RVA_AWARE_PROP (g_rva[SIG_RVA_AWARE_PROP])
+#define RVA_SNEAK_BONUS (g_rva[SIG_RVA_SNEAK_BONUS])
+#define M05_RVA_ESCAPE_WIN (g_rva[SIG_M05_RVA_ESCAPE_WIN])
+#define RVA_IS_HOSTILE (g_rva[SIG_RVA_IS_HOSTILE])
+#define RVA_TEAM_CMP (g_rva[SIG_RVA_TEAM_CMP])
+#define RVA_TEAM_PROP (g_rva[SIG_RVA_TEAM_PROP])
+#define RVA_SESSION (g_rva[SIG_RVA_SESSION])
+#define RVA_GHOST_LOCAL_HASH (g_rva[SIG_RVA_GHOST_LOCAL_HASH])
+#define RVA_LAN_STR (g_rva[SIG_RVA_LAN_STR])
+#define RVA_FLOAT_0P2 (g_rva[SIG_RVA_FLOAT_0P2])
