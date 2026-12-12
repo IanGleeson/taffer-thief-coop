@@ -3,7 +3,7 @@
 # usage: menutest.ps1 <tag> [local] [links=N]
 #   local: install into <game>\local and launch with -local (otherwise <game>\res)
 #   links=N: Down presses from Continue to reach CO-OP TEST (default 6)
-$tag = $args[0]; $useLocal = ($args -contains 'local'); $slot20 = ($args -contains 'slot20')   # slot20: copy quick.sav to game0020.sav, the page loads slot 20
+$tag = $args[0]; $useLocal = ($args -contains 'local'); $slot20 = ($args -contains 'slot20')   # slot20: copy the test save (game0005.sav) to game0020.sav, the page loads slot 20
 $downs = 6; foreach ($opt in $args) { if ("$opt" -match '^links=(\d+)$') { $downs = [int]$Matches[1] } }
 $G = 'd:\SteamLibrary\steamapps\common\Thief The Dark Project Remastered'
 $T = "$G\_dromed\tools\tg.ps1"
@@ -24,7 +24,7 @@ Copy-Item "$G\mods-src\_coop\menutest\menu" "$DST\menu" -Recurse
 [System.IO.File]::WriteAllText($REL, "tfc_state = { n = 2, msg = `"rel file`" }`r`n")
 if ($useLocal) { $env:TG_ARGS = '-local' }
 $S20 = "$SG\saves\game0020.sav"
-if ($slot20) { if (Test-Path $S20) { "game0020.sav exists - abort"; exit 1 }; Copy-Item "$SG\saves\quick.sav" $S20 }
+if ($slot20) { if (Test-Path $S20) { "game0020.sav exists - abort"; exit 1 }; Copy-Item "$SG\saves\game0005.sav" $S20 }
 try {
   Tg start
   Start-Sleep -Seconds 2

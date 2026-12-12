@@ -1,4 +1,4 @@
-﻿# One co-op test run on this PC: host via Steam, client from the exe, both join, both load the Quick Save.
+﻿# One co-op test run on this PC: host via Steam, client from the exe, both join, both load the test save (File 6).
 # usage: coop_run.ps1 <tag> [menu] [probe] [nopause] [aighost] [manual] [test=<name>] [quiet] [wait=N] [newgame [mission=N] [ending]]
 #   menu:  start the session through the Co-op pages (Host / Join / Load Game) instead of console commands
 #   probe: also install the probe scripts (on-screen/log probe, door and loot watch)
@@ -86,15 +86,17 @@ Copy-Item "$SRC\mods-src\_coop\dxgi.dll" "$G\dxgi.dll" -Force
 Remove-Item "$SG\tfcoop_*.log" -ErrorAction SilentlyContinue
 Remove-Item "$SG\tfcoop_last.txt", "$SG\tfcoop_recent.txt" -ErrorAction SilentlyContinue   # empty address field: the run types it
 $CFG = "$SG\tp_coop.json"; $CFGB = "$Q\tp_coop.json.$tag.bak"; $hadCfg = Test-Path $CFG; if ($hadCfg) { Copy-Item $CFG $CFGB -Force }   # the Settings page writes it
-$QS = "$SG\saves\quick.sav"; $QSB = "$Q\quick.sav.$tag.bak"; Copy-Item $QS $QSB -Force; $qsHash = (Get-FileHash $QS).Hash   # the test save must never change
+$TS = "$SG\saves\game0005.sav"; $TSB = "$Q\game0005.sav.$tag.bak"; Copy-Item $TS $TSB -Force; $tsHash = (Get-FileHash $TS).Hash   # the test save (File 6) must never change
+$QS = "$SG\saves\quick.sav"; $QSB = "$Q\quick.sav.$tag.bak"; $hadQs = Test-Path $QS; if ($hadQs) { Copy-Item $QS $QSB -Force; $qsHash = (Get-FileHash $QS).Hash }   # the user's own quick save: put back after the run
 # the tfcoop package (as build.py would put it in the kpf) + the co-op menu
 & python -I "$SRC\mods-src\build.py" stage _coop/tfcoop "$G\res" | Out-Null
 Copy-Item "$SRC\mods-src\_coop\tfcoop\local" "$G\local" -Recurse
 # gold=own|shared|split: the host's shop money setting (both copies read this file; the host's applies)
 Remove-Item "$SG\tfcoop_kit.txt" -ErrorAction SilentlyContinue
-$GEAR = "$SG\tfcoop_gear_15.txt"; $GEARB = "$Q\tfcoop_gear_15.$tag.bak"; $hadGear = Test-Path $GEAR; if ($hadGear) { Copy-Item $GEAR $GEARB -Force }
+$GEAR = "$SG\tfcoop_gear_5.txt"; $GEARB = "$Q\tfcoop_gear_5.$tag.bak"; $hadGear = Test-Path $GEAR; if ($hadGear) { Copy-Item $GEAR $GEARB -Force }   # the test save's (slot 5)
+$GEARQ = "$SG\tfcoop_gear_15.txt"; $GEARQB = "$Q\tfcoop_gear_15.$tag.bak"; $hadGearQ = Test-Path $GEARQ; if ($hadGearQ) { Copy-Item $GEARQ $GEARQB -Force }   # the quick save's (the quicksave option writes it)
 Remove-Item $GEAR -ErrorAction SilentlyContinue
-if ($args -contains 'gearseed') {   # 9 sleep darts, 50 gold and tp_qt_c=777 for the client when the Quick Save loads
+if ($args -contains 'gearseed') {   # 9 sleep darts, 50 gold and tp_qt_c=777 for the client when the test save (File 6) loads
   [System.IO.File]::WriteAllText($GEAR, "name=Player Two`ngear=-6095:9,`nloot=50,0,0`nq 1 777 tp_qt_c`n"); "gearseed: written"
 }
 $sets = @(); foreach ($opt in $args) { if ("$opt" -match '^(gold|shop)=(\w+)$') { $sets += "`"$($Matches[1])`": `"$($Matches[2])`""; "$($Matches[1]): $($Matches[2])" } }
@@ -106,7 +108,7 @@ if ($probe) {
 }
 # test=<name>: tell the scripts which driven test to run (::TFC_TEST)
 # quiet: every mission AI blind, deaf and Neutral from load (mods-src/_devtools tp_devquiet.nut), for tests that
-# don't need guards (the Bafford Quick Save's two street guards otherwise walk over and fight). Off by default:
+# don't need guards (the Bafford test save's two street guards otherwise walk over and fight). Off by default:
 # most driven co-op tests pick a mission guard on purpose.
 if ($args -contains 'quiet') {
   Copy-Item "$SRC\mods-src\_devtools\sq_scripts\tp_devquiet.nut" "$G\res\sq_scripts\" -Force
@@ -264,7 +266,7 @@ try {
       WaitLog $B $markB 'hook: synch done' 30 'client synched'
       TgP $B waitplay 20
     } else {
-    "--- host: Load Game > Quick Save"
+    "--- host: Load Game > File 6 (the test save)"
     $markB = tgLogSize "tfcoop_$B.log"
     KeyP $A 1C; Start-Sleep -Milliseconds 300     # Load Game (first button)
     TgP $A listload
@@ -629,10 +631,10 @@ try {
       Shot $B 'restart_back'
     }
     if ($args -contains 'quicksave') {
-      "--- host: a real quick save (Alt+S); the client's gear goes with it (quick.sav is restored afterwards)"
+      "--- host: a real quick save (F5); the client's gear goes with it (the user's quick.sav is restored afterwards)"
       Start-Sleep -Seconds 6   # the client reports its gear every 5 s
       $markA = tgLogSize "tfcoop_$A.log"
-      TgP $A front | Out-Null; TgP $A down '38' | Out-Null; KeyP $A '1F'; TgP $A up '38' | Out-Null
+      TgP $A front | Out-Null; KeyP $A '3F'
       WaitLog $A $markA 'gear: the partner''s gear kept with save 15' 10 'gear kept with the quick save'
       Start-Sleep -Seconds 1
     }
@@ -655,7 +657,7 @@ try {
       DebriefContinue $A; Start-Sleep -Seconds 4; Shot $A 'fail_host_restart'
       "--- host: the restart plays the briefing like a new mission: skip it, Play"; TgP $A toplay
     } else {
-      "--- host: Load Game on its debrief > Quick Save; the client stays on its debrief"
+      "--- host: Load Game on its debrief > File 6 (the test save); the client stays on its debrief"
       $markB = tgLogSize "tfcoop_$B.log"
       DebriefLeft $A; Start-Sleep -Milliseconds 1200; Shot $A 'failload_list'
       TgP $A listload
@@ -868,8 +870,11 @@ try {
   Remove-Item "$SG\tfcoop_slowsend.txt", "$SG\tfcoop_kit.txt", "$SG\tfcoop_testlink.txt", "$SG\tfcoop_netsim.txt", "$SG\tfcoop_seqwrap.txt", "$SG\tfcoop_noackfix.txt", "$SG\tfcoop_bmseed.txt" -Force -ErrorAction SilentlyContinue
   if (Test-Path $GEAR) { "gear file at the end:"; Get-Content $GEAR | Select-Object -First 4 }
   if ($hadGear) { Copy-Item $GEARB $GEAR -Force } else { Remove-Item $GEAR -Force -ErrorAction SilentlyContinue }
+  if ($hadGearQ) { Copy-Item $GEARQB $GEARQ -Force } else { Remove-Item $GEARQ -Force -ErrorAction SilentlyContinue }
   if ($hadCfg) { Copy-Item $CFGB $CFG -Force } else { Remove-Item $CFG -Force -ErrorAction SilentlyContinue }
   Remove-Item "$SG\tfcoop_recent.txt" -Force -ErrorAction SilentlyContinue   # test hosts only
-  if ((Get-FileHash $QS).Hash -ne $qsHash) { Copy-Item $QSB $QS -Force; "WARNING: quick.sav CHANGED during the run - restored from $QSB" } else { "quick.sav unchanged" }
+  if ((Get-FileHash $TS).Hash -ne $tsHash) { Copy-Item $TSB $TS -Force; "WARNING: the test save (game0005.sav) CHANGED during the run - restored from $TSB" } else { "test save unchanged" }
+  if ($hadQs) { if ((Get-FileHash $QS).Hash -ne $qsHash) { Copy-Item $QSB $QS -Force; "quick.sav (the user's) put back from $QSB" } }
+  elseif (Test-Path $QS) { Remove-Item $QS -Force; "quick.sav made by the run removed" }
   "cleanup: dxgi.dll=$(Test-Path "$G\dxgi.dll") steam_appid.txt=$(Test-Path "$G\steam_appid.txt") res=$(Test-Path "$G\res") local=$(Test-Path "$G\local")"
 }

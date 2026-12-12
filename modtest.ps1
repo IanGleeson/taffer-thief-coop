@@ -1,7 +1,7 @@
 # Install-path test in the TEST COPY of the game (make_testgame.py; TFCOOP_GAME, default D:\ThiefTest): the package as
 # players get it (dxgi.dll + local\ menu + mods\tfcoop.kpf), tfcoop enabled in cam_mod.ini, NO launch options. Checks
 # that the proxy switches itself on, then plays single player (regression). Never touches the real game folder.
-# Shared with the real game: Saved Games (cam_mod.ini is backed up and put back; quick.sav must not change).
+# Shared with the real game: Saved Games (cam_mod.ini is backed up and put back; the test save and quick.sav must not change).
 # usage: modtest.ps1 <tag>
 $tag = $args[0]
 $SRC = 'd:\SteamLibrary\steamapps\common\Thief The Dark Project Remastered'
@@ -16,7 +16,7 @@ if ($G -eq $SRC) { "TFCOOP_GAME is the real game folder - this test only runs in
 if (-not (Test-Path "$G\Thief1Remastered.exe")) { "no test copy at $G - run: python -I mods-src/_coop/make_testgame.py"; exit 1 }
 if (Get-Process -Name Thief1Remastered -ErrorAction SilentlyContinue) { "Thief already running - abort"; exit 1 }
 if ((Test-Path "$G\local") -or (Test-Path "$G\res")) { "local\ or res\ exists in the test copy - abort (an interrupted run? remove them)"; exit 1 }
-$QS = "$SG\saves\quick.sav"; $qsHash = (Get-FileHash $QS).Hash
+$QS = "$SG\saves\game0005.sav"; $qsHash = (Get-FileHash $QS).Hash   # the test save (File 6)
 Copy-Item $INI $BAK -Force
 $text = [System.IO.File]::ReadAllText($INI)
 if ($text -notmatch '(?m)^mod_path .*kpf:/mods/tfcoop') { $text = $text -replace '(?m)^mod_path kpf:/mods/', 'mod_path kpf:/mods/tfcoop+kpf:/mods/'; [System.IO.File]::WriteAllText($INI, $text) }
@@ -34,7 +34,7 @@ try {
   Tg shot "$Q\$tag`_play1.png" 1280 | Out-Null
   Tg hold 11 2500 | Out-Null
   Tg shot "$Q\$tag`_play2.png" 1280 | Out-Null
-  "--- quick load (Alt+L) through the proxy's quick_load wrapper"; Tg qload
+  "--- load File 6 again from the pause menu (F9 would load the user's own quick save)"; Tg qload
   Tg run 6
 } finally {
   Tg quit | Out-Null
@@ -42,7 +42,7 @@ try {
   Copy-Item $BAK $INI -Force
   Remove-Item "$G\dxgi.dll", "$G\steam_appid.txt" -Force -ErrorAction SilentlyContinue
   Remove-Item "$G\local" -Recurse -Force -ErrorAction SilentlyContinue
-  "cleanup: ini restored=$(((Get-FileHash $INI).Hash) -eq ((Get-FileHash $BAK).Hash)) dxgi=$(Test-Path "$G\dxgi.dll") local=$(Test-Path "$G\local") quick.sav unchanged=$((Get-FileHash $QS).Hash -eq $qsHash)"
+  "cleanup: ini restored=$(((Get-FileHash $INI).Hash) -eq ((Get-FileHash $BAK).Hash)) dxgi=$(Test-Path "$G\dxgi.dll") local=$(Test-Path "$G\local") test save unchanged=$((Get-FileHash $QS).Hash -eq $qsHash)"
   $new = Get-ChildItem "$SG\tfcoop_*.log" | Where-Object { $logsBefore -notcontains $_.Name } | Sort-Object LastWriteTime | Select-Object -Last 1
   if ($new) { "=== proxy log $($new.Name):"; Get-Content $new.FullName | Where-Object { $_ -notmatch 'ghosts|queues|flow' } | Select-Object -First 25 }
   "=== darkscript COOP / errors:"; Select-String -Path "$SG\darkscript.log" -Pattern 'COOP|rror' -ErrorAction SilentlyContinue | Select-Object -First 25 | ForEach-Object { $_.Line }
