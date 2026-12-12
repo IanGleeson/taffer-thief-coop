@@ -800,6 +800,21 @@ function TfcShowPartner()
     TfcSlog("partner back in the mission: avatar " + av + " shown");
 }
 
+// A dead player is out of the fight, but nothing told the AIs (on your own the game's death ends the mission, so it
+// never had to): a zombie kept swinging at the host's body until he came back (run cd2). On the host, where the AIs
+// are real, a dead player goes to the servants' team (Neutral), as a partner who left does (TfcHidePartner), and
+// back to the players' team (Good) on coming back. Only here: the other machine's AIs are copies.
+function TfcDownTeam(o, down, why)
+{
+    if (TfcMe() != 1 || !o || !Object.Exists(o)) return;
+    if (!down && o != ::TfcNet.player && TfcPartnerAway()) return;   // gone from the mission: stays Neutral
+    local t = down ? 1 : 0;
+    try { Property.SetLocal(o, "AI_Team", "", t); } catch (e) { try { Property.SetLocal(o, "AI_Team", t); } catch (e2) {} }
+    local now = -1;
+    try { now = Property.Get(o, "AI_Team"); } catch (e) {}
+    TfcSlog("death: " + why + " - " + o + " on team " + now + (down ? " (out of the fight)" : ""));
+}
+
 // a spot the other player passed through at least 2 s ago and is now 2.5 ft or more away from (open floor)
 function TfcPartnerSpot()
 {
@@ -886,6 +901,7 @@ function TfcRespawn(plr)
     Property.SetSimple(plr, "HitPoints", (mx == null) ? 15 : mx);
     Object.Teleport(plr, spot + vector(0, 0, 0.5), vector(0, 0, (how == "start") ? D.startH : Object.Facing(plr).z));
     Debug.Command("tfcoop_hold_death", "0");
+    TfcDownTeam(plr, false, "we're back");
     D.dead = false;
     D.life++;
     Networking.Broadcast(plr, "TfcAlive", false, how + " " + D.life);
@@ -3598,6 +3614,7 @@ class ZZCoopNet extends SqRootScript
             return;
         }
         Debug.Command("tfcoop_hold_death", "1");
+        TfcDownTeam(self, true, "we died");
         Networking.Broadcast(self, "TfcDead", false, D.mode + " " + D.life);
         TfcNetLog("death: dead (" + D.mode + ")" + ((D.mode == "respawn") ? format(", back in %.0f s at %s", D.delay, D.at) : ""));
         SetOneShotTimer("TfcDeathWatch", 2.5);
@@ -3615,6 +3632,7 @@ class ZZCoopNet extends SqRootScript
         if (D.partnerDead && how != "end" && how != "all") return;   // already known (heartbeat first)
         D.partnerDead = true;
         TfcNetLog("death: partner died (" + how + ")");
+        TfcDownTeam(TfcPartnerAvatar(), true, "partner died");
         // v18: both died within the message's trip (each saw the other alive when it died): in watch mode nobody
         // would be left to end the mission. Both machines see this and both end it (TfcEndMissionNow runs once).
         if (D.dead && !D.ending && D.mode == "watch" && how == "watch") {
@@ -3654,6 +3672,7 @@ class ZZCoopNet extends SqRootScript
         if (!D.partnerDead) return;
         D.partnerDead = false;
         TfcNetLog("death: partner is back (" + message().data + ")");
+        TfcDownTeam(TfcPartnerAvatar(), false, "partner is back");
         TfcSay(TfcPartnerName() + " is back.", 3000);
     }
 

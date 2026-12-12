@@ -6,6 +6,7 @@
 #   gh.sh strs <program> <outfile> <substring>...  strings containing text + their users
 #   gh.sh vt <program> <outfile> <class>...   dump RTTI vftables
 #   gh.sh names <program> <names.txt>       (re)apply names from a names file
+#   gh.sh insns <program> <outfile> <count> <rva|name>...   first instructions + bytes (for detours)
 # <program> is the exe file name as imported, e.g. Thief1Remastered.exe
 # Project: C:\Users\Ian_G\tools\ghidra_proj\tfcoop (one project, one program per exe; one run at a time).
 set -e
@@ -33,6 +34,9 @@ case "$1" in
   vt)
     prog=$2; out=$(cygpath -w "$3"); shift 3
     run -process "$prog" -noanalysis -postScript VTable.java "$out" "$@" ;;
+  insns)
+    prog=$2; out=$(cygpath -w "$3"); shift 3
+    run -process "$prog" -noanalysis -postScript Insns.java "$out" "$@" ;;
   names)
     run -process "$2" -noanalysis -postScript ApplyNames.java "$(cygpath -w "$3")" ;;
   *) sed -n '2,10p' "$0" ;;

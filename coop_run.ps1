@@ -1,5 +1,5 @@
 ﻿# One co-op test run on this PC: host via Steam, client from the exe, both join, both load the Quick Save.
-# usage: coop_run.ps1 <tag> [menu] [probe] [nopause] [aighost] [manual] [test=<name>] [wait=N] [newgame [mission=N] [ending]]
+# usage: coop_run.ps1 <tag> [menu] [probe] [nopause] [aighost] [manual] [test=<name>] [quiet] [wait=N] [newgame [mission=N] [ending]]
 #   menu:  start the session through the Co-op pages (Host / Join / Load Game) instead of console commands
 #   probe: also install the probe scripts (on-screen/log probe, door and loot watch)
 # Installs for the run only, and removes afterwards: dxgi.dll, steam_appid.txt (2nd copy), res\ (the tfcoop
@@ -105,6 +105,14 @@ if ($probe) {
   Remove-Item "$SG\coop_probe_*.txt" -ErrorAction SilentlyContinue
 }
 # test=<name>: tell the scripts which driven test to run (::TFC_TEST)
+# quiet: every mission AI blind, deaf and Neutral from load (mods-src/_devtools tp_devquiet.nut), for tests that
+# don't need guards (the Bafford Quick Save's two street guards otherwise walk over and fight). Off by default:
+# most driven co-op tests pick a mission guard on purpose.
+if ($args -contains 'quiet') {
+  Copy-Item "$SRC\mods-src\_devtools\sq_scripts\tp_devquiet.nut" "$G\res\sq_scripts\" -Force
+  Copy-Item "$SRC\mods-src\_devtools\dbmods\zz_tp_devquiet.dml" "$G\res\dbmods\" -Force
+  "quiet: mission AIs blind, deaf and Neutral"
+}
 foreach ($opt in $args) { if ("$opt" -match '^test=(\w+)$') { [System.IO.File]::WriteAllText("$G\res\sq_scripts\zz_coop_testcfg.nut", "::TFC_TEST <- `"$($Matches[1])`";`r`n"); "test: $($Matches[1])" } }
 if ($args -contains 'slow') { [System.IO.File]::WriteAllText("$SG\tfcoop_slowsend.txt", "test") } else { Remove-Item "$SG\tfcoop_slowsend.txt" -ErrorAction SilentlyContinue }   # slow: visible save transfer
 if ($nopause) { [System.IO.File]::WriteAllText("$SG\tfcoop_nopause.txt", "test") } else { Remove-Item "$SG\tfcoop_nopause.txt" -ErrorAction SilentlyContinue }

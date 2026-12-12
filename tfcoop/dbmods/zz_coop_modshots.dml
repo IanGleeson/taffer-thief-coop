@@ -44,3 +44,12 @@ DML1
 	"Script 1" "ZZShotWatch"
 	"Don't Inherit" TRUE
 }
+
+// Taffer's Tools 1.4.0: Meat Bait (thrown by the game). Each game runs its own copy; the host's calls the
+// creatures and tells the other game when they eat it and when it's gone.
++ObjProp "TP_Bait" "Scripts"
+{
+	"Script 0" "TPBaitScript"
+	"Script 1" "ZZShotWatch"
+	"Don't Inherit" TRUE
+}

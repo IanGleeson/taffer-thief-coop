@@ -63,6 +63,12 @@ PLAYING
     game too. While you're under an Invisibility Potion the host's guards
     can't see you, but in co-op they won't notice you by sound or touch
     either.
+  - Meat Bait lands in both games too. The host's creatures go to it, and
+    once they have eaten it, it's gone from both games. A Votive Candle set
+    down burns in both games; the host's undead keep away from it. Grave
+    Dust and Blessed Oil work for both players: the undead live in the
+    host's game, so it does what the tool asks, whoever used it. Grave Dust
+    covers only the player who used it: the undead still go for the other.
   - After a failed mission the other player clicks Continue and waits on
     the Co-op page for the host's choice.
   - Only the host can save. Saves are the host's normal saves; to carry on
@@ -75,7 +81,8 @@ PLAYING
   - When one player dies, they watch the other and come back after 10
     seconds. The host can change this on the Co-op page (Settings): come
     back after a while, watch until the mission ends, or end the mission.
-    Each player chooses there how they watch the other one.
+    Each player chooses there how they watch the other one. Guards and
+    creatures leave a dead player alone until they're back.
   - You see where the other player is: their name over them while they're
     on your screen (grey when a wall is between you), and an arrow above
     the light gem that turns to point their way (up is straight ahead).

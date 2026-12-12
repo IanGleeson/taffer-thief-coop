@@ -321,6 +321,8 @@ static void GhostAllAIs(unsigned char *img)
 
 // v11: each player's own shop (defined further down)
 static volatile int g_kit;
+static volatile int g_dustHooks;  // v24: Grave Dust hooks in (grave dust section)
+static void DustClear(const char *why);   // v25 (grave dust section)
 static volatile int g_kitAbort;   // v19: the session ended (session thread): the game thread drops the shop run / load
 static ULONGLONG g_kitSince, g_kitArmedAt;
 static int g_kitLeft;
@@ -971,11 +973,15 @@ static void EconSync(void)
             int sync = (g_nudged && !g_missionEnded && *(volatile int *)(g_img + RVA_PLAYER_OBJ)) ? 1 : 0;
             if (inSession || QuestExists(q, "tp_coop_sync"))
                 if (!QuestExists(q, "tp_coop_sync") || QuestGet(q, "tp_coop_sync") != sync) QuestPut(q, "tp_coop_sync", sync, 1);
+            if (!sync) DustClear("mission over");   // v25: object ids mean nothing in the next mission
             // the HUD's screen pixels per canvas unit (x1000) for the script: DrawSubBitmap clips a bitmap's source
             // rectangle at the bitmap's size in SCREEN pixels, so the script picks letter / arrow sheets no denser
             int hud = HudScale1000();
             if (hud && (inSession || QuestExists(q, "tp_coop_hudscale")))
                 if (!QuestExists(q, "tp_coop_hudscale") || QuestGet(q, "tp_coop_hudscale") != hud) QuestPut(q, "tp_coop_hudscale", hud, 1);
+            // v24: Grave Dust can spare one player (tfcoop_dust) - the script uses it when this is 1
+            if (g_dustHooks && (inSession || QuestExists(q, "tp_coop_dust")))
+                if (!QuestExists(q, "tp_coop_dust") || QuestGet(q, "tp_coop_dust") != 1) QuestPut(q, "tp_coop_dust", 1, 1);
             int kitWant = (g_kit == 1) ? 1 : (g_kit == 4) ? 2 : 0;
             if (kitWant == 1 || (QuestExists(q, "tp_coop_kit") && QuestGet(q, "tp_coop_kit") == 1 && kitWant == 0))
                 if (QuestGet(q, "tp_coop_kit") != kitWant) QuestPut(q, "tp_coop_kit", kitWant, 1);
@@ -1231,6 +1237,7 @@ typedef struct { const char *name; int type; int pad; void *fn; const char *help
 static void __cdecl CmdOwnShot(const char *arg);   // v16 (combat section)
 static void __cdecl CmdIds(const char *arg);
 static void __cdecl CmdMelee(const char *arg);
+static void __cdecl CmdDust(const char *arg);       // v24 (grave dust section)
 static void __cdecl CmdCredit(const char *arg);
 static void __cdecl CmdKoSource(const char *arg);
 static void __cdecl CmdFrob(const char *arg);
@@ -1242,7 +1249,7 @@ static void __cdecl CmdBodyFall(const char *arg);
 static void __cdecl CmdAvTags(const char *arg);
 static void __cdecl CmdAttachXf(const char *arg);
 static void __cdecl CmdPose(const char *arg);
-static DarkCmd g_cmds[29] = {
+static DarkCmd g_cmds[30] = {
     { "tfcoop_hold_death", 5, 0, (void *)CmdHoldDeath, "Co-op: 1 keeps the mission going while the local player is dead", 0xFFFFFFFFull },
     { "tfcoop_revive",     0, 0, (void *)CmdRevive,    "Co-op: bring the dead local player back to standing", 0xFFFFFFFFull },
     { "tfcoop_unfade",     0, 0, (void *)CmdUnfade,    "Co-op: lift the death fade-out (dead player watching the other)", 0xFFFFFFFFull },
@@ -1261,6 +1268,7 @@ static DarkCmd g_cmds[29] = {
     { "tfcoop_shot",       5, 0, (void *)CmdOwnShot,   "Co-op (mission script): a shot that has a twin on the other copy", 0xFFFFFFFFull },
     { "tfcoop_ids",        5, 0, (void *)CmdIds,       "Co-op (mission script): the Knockout stimulus id", 0xFFFFFFFFull },
     { "tfcoop_melee",      5, 0, (void *)CmdMelee,     "Co-op (mission script): our melee weapons' object ids", 0xFFFFFFFFull },
+    { "tfcoop_dust",       5, 0, (void *)CmdDust,      "Co-op (mission script, host): <undead team> <player>[:<undead it hurt>,...] ... - players the undead leave alone", 0xFFFFFFFFull },
     { "tfcoop_credit",     5, 0, (void *)CmdCredit,    "Co-op (mission script, host): the partner was detected (their stats)", 0xFFFFFFFFull },
     { "tfcoop_kosrc",      5, 0, (void *)CmdKoSource,  "Co-op (mission script): the stand-in object that sources the partner's knockouts", 0xFFFFFFFFull },
     { "tfcoop_frob",       5, 0, (void *)CmdFrob,      "Co-op (tests): the local player frobs a world object as with the Use button: tfcoop_frob <obj>", 0xFFFFFFFFull },
@@ -3130,6 +3138,105 @@ static void CombatTick(void)
     }
 }
 
+// --- v24: Taffer's Tools' Grave Dust in co-op ------------------------------------------------------------
+// Single player makes every undead Neutral while the dust works. In co-op that would cover both players: an AI
+// has one team for everyone. Two checks decide whether an AI fights someone (found with Ghidra, 12 December
+// 2026): 0x3D6BB0, an AI's "hostile to this target?" (a virtual of the AI; rcx = the AI, whose object id is
+// at *(int **)(rcx + 0x18), rdx = the target): same team or Neutral = no, then the AI's non-hostile setting;
+// and 0x411170 (obj1, obj2), the plain team comparison many AI parts use: 0 enemies, 1 same team, 2 indifferent.
+// (Putting the player on the undead's team doesn't work: guards then stop fighting them too.) The host's script
+// sends the dusted players (tfcoop_dust): both checks then answer "not hostile" / "indifferent" for an AI on the
+// undead team and a dusted player, unless that player has hurt that undead since (it knows them). Everything
+// else - guards, the partner without dust - gets the game's own answer.
+#define RVA_IS_HOSTILE     0x3D6BB0u   // bool (AI, target)
+#define RVA_TEAM_CMP       0x411170u   // int (obj1, obj2)
+#define RVA_TEAM_PROP      0x1578D78u  // the "AI_Team" property (cIntegralProperty *): vtable +0xB8 = Get(prop, obj, int *out, 7)
+static const unsigned char HOSTILE_BYTES[7] = { 0x40, 0x53, 0x55, 0x56, 0x57, 0x41, 0x56 };   // push rbx, rbp, rsi, rdi, r14
+static const unsigned char TEAMCMP_BYTES[5] = { 0x48, 0x89, 0x5C, 0x24, 0x08 };               // mov [rsp+8],rbx
+#define DUST_PLAYERS 4
+#define DUST_KNOWN 32
+typedef struct { int who; int n; int known[DUST_KNOWN]; } DustEntry;
+static DustEntry g_dust[DUST_PLAYERS];
+static volatile int g_dustN, g_dustTeam = -1, g_dustHooks;
+// v25: the script repeats the list every second while anyone is dusted; a list not repeated for DUST_STALE_MS
+// (the script stopped, an error) counts as empty, and it's emptied when the mission ends
+#define DUST_STALE_MS 10000
+static volatile ULONGLONG g_dustStamp;
+static char g_dustLast[256];
+static int DustLive(void)
+{
+    return g_dustN > 0 && GetTickCount64() - g_dustStamp < DUST_STALE_MS;
+}
+static void DustClear(const char *why)
+{
+    if (g_dustN <= 0) return;
+    g_dustN = 0; g_dustLast[0] = 0;
+    Log("grave dust: list emptied (%s)", why);
+}
+static int AiTeam(int obj)   // the AI_Team property as the game reads it (7 = not set)
+{
+    int out = 7;
+    __try {
+        void *prop = *(void **)(g_img + RVA_TEAM_PROP);
+        if (!prop) return -1;
+        typedef void (__cdecl *GetFn)(void *, int, int *, int);
+        ((GetFn)((*(void ***)prop)[0xB8 / 8]))(prop, obj, &out, 7);
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+    return out;
+}
+static int DustSpares(int ai, int target)   // 1: this AI leaves this target alone
+{
+    if (!DustLive() || g_dustTeam < 0 || !ai || !target) return 0;
+    for (int i = 0; i < g_dustN && i < DUST_PLAYERS; i++) {
+        if (g_dust[i].who != target) continue;
+        for (int k = 0; k < g_dust[i].n && k < DUST_KNOWN; k++) if (g_dust[i].known[k] == ai) return 0;
+        return AiTeam(ai) == g_dustTeam;
+    }
+    return 0;
+}
+static int __cdecl HostileGate(void *ai, int target)   // gate: 1 = "not hostile" (returns 0), 0 = the game decides
+{
+    if (!DustLive()) return 0;
+    int obj = 0;
+    __try { obj = **(int **)((char *)ai + 0x18); } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+    return DustSpares(obj, target) ? 1 : 0;
+}
+static int __cdecl TeamCmpGate(int a, int b)   // gate: 3 = "indifferent" (returns 2), 0 = the game decides
+{
+    if (!DustLive()) return 0;
+    return (DustSpares(a, b) || DustSpares(b, a)) ? 3 : 0;
+}
+static void __cdecl CmdDust(const char *arg)   // "<team> <player>[:<a>,<b>...] ..." (nothing after the team = none)
+{
+    DustEntry d[DUST_PLAYERS]; int n = 0, team = -1; const char *q = arg ? arg : "";
+    memset(d, 0, sizeof d);
+    while (*q == ' ') q++;
+    if (*q) { team = atoi(q); while (*q && *q != ' ') q++; }
+    while (*q && n < DUST_PLAYERS) {
+        while (*q == ' ') q++;
+        if (!*q) break;
+        d[n].who = atoi(q); while (*q && *q != ' ' && *q != ':') q++;
+        if (*q == ':') {
+            q++;
+            while (*q && *q != ' ') {
+                if (d[n].n < DUST_KNOWN) d[n].known[d[n].n++] = atoi(q);
+                while (*q && *q != ' ' && *q != ',') q++;
+                if (*q == ',') q++;
+            }
+        }
+        if (d[n].who) n++;
+    }
+    const char *a = arg ? arg : "";
+    g_dustStamp = GetTickCount64();
+    if (!strcmp(a, g_dustLast) && g_dustN == n) return;   // the script's once-a-second repeat
+    g_dustN = 0;                       // (the gates read only up to g_dustN: emptied first, filled, then set)
+    memcpy(g_dust, d, sizeof d);
+    g_dustTeam = team;
+    g_dustN = n;
+    strncpy_s(g_dustLast, sizeof g_dustLast, a, _TRUNCATE);
+    Log("grave dust: undead team %d leave alone %d player(s)%s%s", team, n, n ? ": " : "", n ? a : "");
+}
+
 static void InstallCombat(unsigned char *img)   // DllMain, co-op on
 {
     int a = EntryDetour(img + RVA_FX_DISPATCH, FXD_BYTES, (void *)FxDispatchHook, 0, 0, "combat (effects)");
@@ -3141,6 +3248,10 @@ static void InstallCombat(unsigned char *img)   // DllMain, co-op on
     Log("combat: hooks effects %d, damage filter %d, forwarded damage %d, knockout %d, damage events %d", a, b, c, d, e);
     Log("combat: sneak attack hook %d", f);
     Log("body: drop gate %d", EntryDetourLen(img + RVA_THROW_OBJ, THROWOBJ_BYTES, 7, (void *)BodyThrowGate, 0, 3 | 0x10, "body (throw)"));
+    int h = EntryDetourLen(img + RVA_IS_HOSTILE, HOSTILE_BYTES, 7, (void *)HostileGate, 0, 3, "grave dust (hostile)");
+    int t = EntryDetour(img + RVA_TEAM_CMP, TEAMCMP_BYTES, (void *)TeamCmpGate, 0, 3, "grave dust (team compare)");
+    g_dustHooks = h && t;
+    Log("grave dust: hooks hostile %d, team compare %d", h, t);
 }
 
 static void InstallModPictures(unsigned char *img)   // DllMain: no game threads yet
@@ -3170,7 +3281,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
             OpenLog();
             g_verbose = viaArg || FlagFile("tfcoop_debug.txt");   // v19: before the first lines (the log limit reads it)
             unsigned char *img = (unsigned char *)GetModuleHandleW(NULL);
-            Log("tfcoop proxy v23 loaded (%s), image base %p", viaMod ? "tfcoop mod enabled" : "-multiplayer", img);
+            Log("tfcoop proxy v25 loaded (%s), image base %p", viaMod ? "tfcoop mod enabled" : "-multiplayer", img);
             Log("start-up: Saved Games folder %s", SaveDir());
             int ok = 1;
             // the engine stops at start-up with an error dialog when it mounts a <game>\local that isn't there
