@@ -51,9 +51,11 @@ static int SigText(unsigned char *base, unsigned *va, unsigned *size)
     return 0;
 }
 
-static unsigned SigData(unsigned char *base, unsigned at, int dispOff, int end, int addend)
+// kind 1: RIP-relative (next instruction + disp32); kind 2: an image-base-relative table read, the disp32 is the rva
+static unsigned SigData(unsigned char *base, int kind, unsigned at, int dispOff, int end, int addend)
 {
-    return (unsigned)((long long)at + end + *(int *)(base + at + dispOff) + addend);
+    int disp = *(int *)(base + at + dispOff);
+    return kind == 2 ? (unsigned)disp + (unsigned)addend : (unsigned)((long long)at + end + disp + addend);
 }
 
 static int g_sigsOk;   // 1 when every exe entry was found
@@ -63,9 +65,11 @@ static int SigResolve(unsigned char *base, int mod)
 {
     unsigned tva, tsize;
     if (!SigText(base, &tva, &tsize)) { Log("sigs: no .text section"); return SIG_COUNT; }
+    unsigned isize = ((IMAGE_NT_HEADERS *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew))->OptionalHeader.SizeOfImage;
     static SigPat pats[SIG_COUNT][2];
     int pend[SIG_COUNT * 2], npend = 0, missing = 0, scanned = 0;
-    unsigned found[SIG_COUNT][2]; int count[SIG_COUNT][2];
+    unsigned found[SIG_COUNT][2]; int count[SIG_COUNT][2]; char parsed[SIG_COUNT][2];
+    memset(parsed, 0, sizeof parsed);
     for (int i = 0; i < SIG_COUNT; i++) {
         const TfcSig *d = &g_sigDefs[i];
         count[i][0] = count[i][1] = 0;
@@ -76,11 +80,18 @@ static int SigResolve(unsigned char *base, int mod)
             unsigned at = k ? d->at2 : d->at;
             if (!s) continue;
             if (!SigParse(s, &pats[i][k])) { Log("sigs: %s: bad pattern", d->name); continue; }
+            parsed[i][k] = 1;
             if (at >= tva && at + pats[i][k].n <= tva + tsize && SigMatch(base + at, &pats[i][k])) { found[i][k] = at; count[i][k] = 1; }
             else pend[npend++] = i * 2 + k;
         }
     }
-    if (npend) {   // one pass over the code for everything the hints didn't settle
+    if (npend) {   // a hint missed: not the checked build, so EVERY pattern is searched and has to occur exactly once
+        npend = 0;     // (a short pattern still matching at its old place could otherwise be a leftover of moved code)
+        for (int i = 0; i < SIG_COUNT; i++)
+            for (int k = 0; k < 2; k++)
+                if (g_sigDefs[i].mod == mod && parsed[i][k]) { count[i][k] = 0; pend[npend++] = i * 2 + k; }
+    }
+    if (npend) {   // one pass over the code for all of them
         scanned = npend;
         static short heads[65536];
         static short next[SIG_COUNT * 2];
@@ -105,16 +116,41 @@ static int SigResolve(unsigned char *base, int mod)
         const TfcSig *d = &g_sigDefs[i];
         if (d->mod != mod) continue;
         if (count[i][0] != 1) { Log("sigs: %s: found %d times", d->name, count[i][0]); missing++; continue; }
-        unsigned v = d->kind == 0 ? found[i][0] + d->off : SigData(base, found[i][0], d->dispOff, d->end, d->addend);
+        unsigned v = d->kind == 0 ? found[i][0] + d->off : SigData(base, d->kind, found[i][0], d->dispOff, d->end, d->addend);
+        if (v >= isize) { Log("sigs: %s: %X is outside the module", d->name, v); missing++; continue; }
         if (d->pat2 && count[i][1] == 1) {   // a second reference, if it is still there, has to agree
-            unsigned v2 = SigData(base, found[i][1], d->dispOff2, d->end2, d->addend);
+            unsigned v2 = SigData(base, d->kind, found[i][1], d->dispOff2, d->end2, d->addend);
             if (v2 != v) { Log("sigs: %s: references disagree (%X / %X)", d->name, v, v2); missing++; continue; }
         }
         g_rva[i] = v;
         if (v != d->hint) Log("sigs: %s at %X (was %X in the checked build)", d->name, v, d->hint);
     }
-    Log("sigs: module %d: %d pattern(s) not at their usual place and searched for, %d address(es) not found", mod, scanned, missing);
+    Log("sigs: module %d: %s, %d address(es) not found", mod, scanned ? "a hint missed - every pattern searched for" : "all at their hints", missing);
     return missing;
+}
+
+// Addresses that the code hooked there needs at fixed distances from each other (a trampoline copies the
+// bytes between them or resumes after them; a branch in a checked patch targets the other). 1 when all hold.
+static int SigRelationsOk(void)
+{
+    static const struct { int a, b, d; } rel[] = {
+        { SIG_RVA_HOOK, SIG_RVA_HOOK_NONZERO, 13 },            // cmp + je (13 bytes) replaced, resumes after
+        { SIG_RVA_GHOST_RECV, SIG_RVA_GHOST_RECV_BODY, 8 },    // test + je skipped, 9 bytes copied from +8
+        { SIG_RVA_LOOP_SITE, SIG_RVA_LOOP_RESUME, 10 },
+        { SIG_RVA_STEER_HALF, SIG_RVA_STEER_RESUME, 15 },      // three mulss replaced
+        { SIG_RVA_PHYS_SITE, SIG_RVA_PHYS_RESUME, 16 },
+        { SIG_RVA_PHYS_SITE, SIG_RVA_PHYS_ALT, 0x3F },         // the je 36h in PHYS_BYTES
+        { SIG_RVA_AI_GHOSTVEL, SIG_RVA_AI_GHOSTVEL_TAIL, 0x30 },
+        { SIG_RVA_SESSION, SIG_RVA_LIMIT_BYTE, 0x54 },
+    };
+    int ok = 1;
+    for (int i = 0; i < (int)(sizeof rel / sizeof rel[0]); i++)
+        if (g_rva[rel[i].b] - g_rva[rel[i].a] != (unsigned)rel[i].d) {
+            Log("sigs: %s is %d bytes after %s, expected %d", g_sigDefs[rel[i].b].name, (int)(g_rva[rel[i].b] - g_rva[rel[i].a]),
+                g_sigDefs[rel[i].a].name, rel[i].d);
+            ok = 0;
+        }
+    return ok;
 }
 
 // Fills the displacement of a RIP-relative instruction at code address at (instruction length len, disp32 at

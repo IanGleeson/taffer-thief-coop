@@ -15,6 +15,7 @@ int main(int argc, char **argv)
     DWORD t0 = GetTickCount();
     int miss = SigResolve(base, mod);
     printf("missing %d, %lu ms\n", miss, GetTickCount() - t0);
+    if (mod == 0) printf("fixed distances: %s\n", SigRelationsOk() ? "ok" : "WRONG");
     int bad = 0;
     if (argc > 3) {   // compare with the old addresses
         FILE *f = fopen(argv[3], "r"); char line[512];

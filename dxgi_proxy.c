@@ -3233,7 +3233,7 @@ static int SigsExe(void)
     static int done;
     if (!done) {
         done = 1;
-        __try { g_sigsOk = SigResolve((unsigned char *)GetModuleHandleW(NULL), 0) == 0; }
+        __try { g_sigsOk = SigResolve((unsigned char *)GetModuleHandleW(NULL), 0) == 0 && SigRelationsOk(); }
         __except (EXCEPTION_EXECUTE_HANDLER) { g_sigsOk = 0; Log("sigs: the game's code isn't readable"); }
     }
     return g_sigsOk;
@@ -3289,7 +3289,8 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
                     unsigned char *at = img + RVA_MEDIA_DEFAULT, mo[8], mn[8];
                     memcpy(mo, MEDIA_OLD, 4); memcpy(mo + 4, at + 4, 4);
                     memcpy(mn, MEDIA_NEW, 4); SigRip(mn, at, 4, 8, img, RVA_LAN_STR);
-                    ok &= EarlyPatch(at, mo, mn, sizeof mo, "net_media default lan");
+                    if (memcmp(img + RVA_LAN_STR, "lan", 4) != 0) { Log("start-up: net_media default: no \"lan\" where expected - not patching"); ok = 0; }
+                    else ok &= EarlyPatch(at, mo, mn, sizeof mo, "net_media default lan");
                 }
                 ok &= EarlyPatch(img + RVA_JOIN_WAITFLAG, JOINFLAG_OLD, JOINFLAG_NEW, sizeof JOINFLAG_OLD, "join: player-table wait (v18)");
                 if (FlagFile("tfcoop_noackfix.txt")) Log("start-up: ack sequence wrap fix left out (test flag tfcoop_noackfix.txt)");
@@ -3310,8 +3311,8 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
                     unsigned char *at = img + RVA_AI_RATE_LOAD, ro[8], rn[8];   // v26: displacements as above
                     memcpy(ro, AIRATE_OLD, 4); memcpy(ro + 4, at + 4, 4);
                     memcpy(rn, AIRATE_NEW, 4); SigRip(rn, at, 4, 8, img, RVA_FLOAT_0P2);
-                    if (*(float *)(at + 8 + *(int *)(at + 4)) == 0.4f) EarlyPatch(at, ro, rn, sizeof ro, "ai: ghost rate 0.4 -> 0.2 (v22)");
-                    else Log("start-up: ai: ghost rate isn't 0.4 here - not patching");
+                    if (*(float *)(at + 8 + *(int *)(at + 4)) == 0.4f && *(float *)(img + RVA_FLOAT_0P2) == 0.2f) EarlyPatch(at, ro, rn, sizeof ro, "ai: ghost rate 0.4 -> 0.2 (v22)");
+                    else Log("start-up: ai: ghost rate constants (0.4 / 0.2) not as expected - not patching");
                 }
                 if (FlagFile("tfcoop_seqwrap.txt"))   // test only: sequence numbers near the wrap
                     EntryDetour(img + RVA_VERIFYMSG, VERIFYMSG_BYTES, (void *)SeqWrapHook, 0, 0, "seqwrap test (VerifyMessage)");

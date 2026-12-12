@@ -852,7 +852,7 @@ static void Put(char *b, size_t n, const char *fmt, ...)
 }
 static void PutStr(char *b, size_t n, const char *key, const char *val)
 {
-    char q[1100]; LuaStr(q, sizeof q, val);
+    char q[2 * TFC_MODS_MAX + 16]; LuaStr(q, sizeof q, val);   // v26: a mod list can be ~6000 characters
     Put(b, n, "%s = %s, ", key, q);
 }
 

@@ -21,7 +21,7 @@ from capstone import x86
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FILES = {'exe': 'Thief1Remastered.exe', 'm05': 'miss05-windows-x86_64.dll'}
-MIN_LEN, MAX_LEN = 10, 96
+MIN_LEN, MAX_LEN = 16, 96
 
 md = Cs(CS_ARCH_X86, CS_MODE_64)
 md.detail = True
@@ -46,7 +46,7 @@ class Img:
                     b, e, u = struct.unpack_from('<III', data, i)
                     if b: self.funcs.append((b, e))
         self.funcs.sort()
-        self._xref = None
+        self._bounds = {}
 
     def sec(self, rva):
         for name, va, vs, data in self.secs:
@@ -87,31 +87,56 @@ class Img:
             k = t.find(best, k + 1)
         return out
 
-    def xrefs(self, targets):
-        """rva of every RIP-relative instruction whose operand address is one of targets: {target: [insn rva]}"""
+    def bounds(self, f):
+        """Instruction starts of function f (linear decode from its .pdata start; cached)."""
+        if f not in self._bounds:
+            b, e = f
+            self._bounds[f] = {i.address for i in self.decode(b, e - b) if i.address < e}
+        return self._bounds[f]
+
+    def aligned(self, addr):
+        f = self.func_of(addr)
+        return f is None or addr in self.bounds(f)
+
+    def xrefs(self, targets, absolute=False):
+        """References to targets: {target: [insn rva, ...]}, one instruction per displacement (the decode that
+        lines up with its function's own decode). absolute=False: RIP-relative operands (address = next insn +
+        disp32). absolute=True: [reg(+reg*s)+disp32] operands whose disp32 IS the rva (image-base-relative tables)."""
         want = {}
         for T in targets:
-            for tail in (0, 1, 2, 4):
+            for tail in ((0,) if absolute else (0, 1, 2, 4)):
                 want.setdefault(T - tail, []).append(T)
         hits = {}
         t, tva = self.text, self.tva
         for a in range(4):
             mv = memoryview(t[a:len(t) - ((len(t) - a) % 4)]).cast('i')
-            base = tva + a + 4
+            base = 0 if absolute else tva + a + 4
+            step = 0 if absolute else 4
             for idx, d in enumerate(mv):
-                key = base + 4 * idx + d
+                key = base + step * idx + d
                 if key in want:
                     hits.setdefault(a + 4 * idx, set()).update(want[key])
         out = {T: [] for T in targets}
-        for p, Ts in hits.items():
+        for p, Ts in sorted(hits.items()):
+            decs = []
             for k in range(2, 8):
                 if p - k < 0: continue
                 for ins in md.disasm(t[p - k:p - k + 16], tva + p - k, 1):
                     if ins.disp_offset != k or ins.disp_size != 4: continue
-                    mem = [o for o in ins.operands if o.type == x86.X86_OP_MEM and o.mem.base == x86.X86_REG_RIP]
+                    mem = [o for o in ins.operands if o.type == x86.X86_OP_MEM]
                     if not mem: continue
-                    tgt = ins.address + ins.size + mem[0].mem.disp
-                    if tgt in Ts and ins.address not in out[tgt]: out[tgt].append(ins.address)
+                    m = mem[0].mem
+                    if absolute:
+                        if m.base == x86.X86_REG_RIP or (m.base == 0 and m.index == 0): continue
+                        tgt = m.disp & 0xFFFFFFFF
+                    else:
+                        if m.base != x86.X86_REG_RIP: continue
+                        tgt = ins.address + ins.size + m.disp
+                    if tgt in Ts: decs.append((tgt, ins.address))
+            good = [d for d in decs if self.aligned(d[1])]
+            if good:
+                tgt, at = good[0]
+                out[tgt].append(at)
         return out
 
 
@@ -125,12 +150,16 @@ def masked(ins):
     return b
 
 
-def pattern_at(img, anchor, must_cover=None, stop=None):
-    """Shortest pattern from anchor that is unique in img (None if none within MAX_LEN)."""
+def pattern_at(img, anchor, must_cover=None, stop=None, wild=None):
+    """Shortest pattern from anchor that is unique in img (None if none within MAX_LEN). wild = address of an
+    instruction whose disp32 is an address itself (image-base-relative table): it is a wildcard too."""
     pat = []
     for ins in img.decode(anchor, MAX_LEN):
         if stop and ins.address >= stop: break
-        pat += masked(ins)
+        mb = masked(ins)
+        if ins.address == wild:
+            for q in range(ins.disp_offset, ins.disp_offset + 4): mb[q] = None
+        pat += mb
         if len(pat) > MAX_LEN: break
         if len(pat) < MIN_LEN: continue
         if must_cover and anchor + len(pat) < must_cover: continue
@@ -140,32 +169,20 @@ def pattern_at(img, anchor, must_cover=None, stop=None):
 
 
 def boundaries(img, site):
-    """Instruction starts to try as anchors for a code site: the site, then nearby ones (nearest first)."""
+    """Instruction starts to try as anchors: the site, then the ones before it (nearest first). The pattern always
+    runs on to cover the site, so code inserted between an anchor and the site can't go unnoticed."""
     f = img.func_of(site)
-    before, after = [], []
+    before = []
     if f:
-        b, e = f
-        for ins in img.decode(b, min(e - b, 0x4000)):
-            if ins.address >= e: break
-            if ins.address < site: before.append(ins.address)
-            elif ins.address > site: after.append(ins.address)
-            if ins.address > site + 0x60: break
-    else:
-        for ins in img.decode(site, 0x60):
-            if ins.address > site: after.append(ins.address)
-    before = before[::-1][:24]
-    out = [site]
-    for i in range(max(len(before), len(after))):
-        if i < len(before): out.append(before[i])
-        if i < len(after): out.append(after[i])
-    return out, (f[1] if f else None)
+        before = sorted(a for a in img.bounds(f) if a < site)[::-1][:24]
+    return [site] + before, (f[1] if f else None)
 
 
 def code_sig(old, new, rva):
     tried = 0
     anchors, fend = boundaries(old, rva)
     for a in anchors:
-        pat = pattern_at(old, a, stop=fend)
+        pat = pattern_at(old, a, must_cover=rva + 1, stop=fend)
         if not pat: continue
         tried += 1
         hits = new.find(pat, 2)
@@ -175,19 +192,22 @@ def code_sig(old, new, rva):
     return dict(fail=f'code: {tried} unique old patterns, none unique in the new build')
 
 
-def data_sig(old, new, rva, oxr, nimg_cache):
-    """Pattern on instructions that use the address; up to two that agree in the new build."""
-    found, cand = [], []
-    for T, add in ([(rva, 0)] if oxr.get(rva) else []):
-        cand += [(x, add) for x in oxr[T]]
-    if not cand:
-        return None
-    for x, add in cand:
+def data_sig(old, new, refs, add=0, kind=1):
+    """Pattern on instructions that use the address (refs, one per instruction); up to three that agree in the new
+    build, the second from another function where possible. kind 1: RIP-relative, kind 2: disp32 is the rva."""
+    if not refs: return None
+    byfunc, order = {}, []
+    for x in refs:   # one reference per function first, then the rest
+        f = old.func_of(x)
+        (order.append(x) if f not in byfunc else None)
+        byfunc.setdefault(f, []).append(x)
+    order += [x for x in refs if x not in order]
+    found = []
+    for x in order:
         ins = old.decode(x, 16)[0]
         anchors, fend = boundaries(old, x)
         for a in anchors[:10]:
-            if a > x: continue                # the pattern has to include the instruction
-            pat = pattern_at(old, a, must_cover=x + ins.size, stop=fend)
+            pat = pattern_at(old, a, must_cover=x + ins.size, stop=fend, wild=x if kind == 2 else None)
             if not pat: continue
             hits = new.find(pat, 2)
             if len(hits) != 1: continue
@@ -195,16 +215,18 @@ def data_sig(old, new, rva, oxr, nimg_cache):
             end = (x - a) + ins.size
             m = hits[0] - new.tva
             nd = struct.unpack_from('<i', new.text, m + dpos)[0]
-            found.append(dict(pat=pat, dispOff=dpos, end=end, new=hits[0] + end + nd + add, addend=add, at=hits[0]))
+            val = (nd & 0xFFFFFFFF) + add if kind == 2 else hits[0] + end + nd + add
+            found.append(dict(pat=pat, dispOff=dpos, end=end, new=val, addend=add, at=hits[0], func=old.func_of(x)))
             break
         if len(found) >= 3: break
-    if not found: return dict(fail=f'data: {len(cand)} references, no pattern unique in both builds')
+    if not found: return dict(fail=f'data: {len(refs)} references, no pattern unique in both builds')
     news = {f['new'] for f in found}
     if len(news) != 1: return dict(fail='data: references disagree in the new build: ' + ', '.join(hex(v) for v in sorted(news)))
-    r = dict(kind=1, **found[0])
+    r = dict(kind=kind, **{k: v for k, v in found[0].items() if k != 'func'})
     if len(found) > 1:
         r.update(pat2=found[1]['pat'], dispOff2=found[1]['dispOff'], end2=found[1]['end'], at2=found[1]['at'])
     r['refs'] = len(found)
+    r['funcs'] = len({f['func'] for f in found})
     return r
 
 
@@ -224,20 +246,24 @@ def main():
     imgs = {}
     for mod in {e[2] for e in entries}:
         imgs[mod] = (Img(os.path.join(oldd, FILES[mod])), Img(os.path.join(newd, FILES[mod])))
-    oxr = {}
+    oxr = {}   # name -> (refs, addend, kind)
     for mod, (o, n) in imgs.items():
         targets = [r for (nm, r, m) in entries if m == mod and o.sec(r) != '.text']
-        # a data address nothing uses directly is reached through the nearest used address below it
-        oxr[mod] = o.xrefs(targets)
-        missing = [T for T in targets if not oxr[mod][T]]
-        if missing:
+        direct = o.xrefs(targets)
+        for T in targets:
+            if direct[T]: oxr[(mod, T)] = (direct[T], 0, 1)
+        missing = [T for T in targets if (mod, T) not in oxr]
+        if missing:   # a table read image-base-relative ([reg+reg*4+rva]), at or a little below the address
+            near = o.xrefs([T - d for T in missing for d in range(0, 0x41)], absolute=True)
+            for T in missing:
+                for d in range(0, 0x41):
+                    if near.get(T - d): oxr[(mod, T)] = (near[T - d], d, 2); break
+        missing = [T for T in targets if (mod, T) not in oxr]
+        if missing:   # last resort: the nearest RIP-relative use below it (fields of a structure)
             near = o.xrefs([T - d for T in missing for d in range(1, 0x81)])
             for T in missing:
                 for d in range(1, 0x81):
-                    if near.get(T - d):
-                        oxr[mod][T] = None   # marker: via a base
-                        oxr[mod][('base', T)] = (T - d, d, near[T - d])
-                        break
+                    if near.get(T - d): oxr[(mod, T)] = (near[T - d], d, 1); break
     res, fails = [], 0
     for name, rva, mod in entries:
         o, n = imgs[mod]
@@ -245,13 +271,9 @@ def main():
         if sec == '.text':
             r = code_sig(o, n, rva)
         else:
-            xr = oxr[mod]
-            if xr.get(rva):
-                r = data_sig(o, n, rva, xr, None)
-            elif ('base', rva) in xr:
-                B, d, refs = xr[('base', rva)]
-                r = data_sig(o, n, B, {B: refs}, None)
-                if r and 'fail' not in r: r['new'] += d; r['addend'] = d
+            if (mod, rva) in oxr:
+                refs, d, kind = oxr[(mod, rva)]
+                r = data_sig(o, n, refs, d, kind)
             else:
                 r = dict(fail='data: nothing in the code uses it (or anything within 0x80 below it)')
         r = r or dict(fail='?')
@@ -262,7 +284,7 @@ def main():
             print(f'FAIL {name:26} {mod} {sec:7} 0x{rva:07X}  {r["fail"]}')
         else:
             extra = (' +%#x' % r['addend']) if r.get('addend') else ''
-            refs = f" refs={r.get('refs', '')}" if r['kind'] else ''
+            refs = f" refs={r.get('refs', '')}/{r.get('funcs', '')}fn" + (' table' if r['kind'] == 2 else '') if r['kind'] else ''
             print(f'ok   {name:26} {mod} {sec:7} 0x{rva:07X} -> 0x{r["new"]:07X}  ({r["new"] - rva:+#x}){extra}{refs}  len {len(r["pat"])}')
     print(f'{len(res) - fails} of {len(res)} found' + (f', {fails} FAILED' if fails else ''))
     if write and not fails:
@@ -270,9 +292,9 @@ def main():
         out = [f'// tfc_sigs.h - written by sigs/make_sigs.py: do not edit. Patterns made from Thief1Remastered.exe {o.stamp:08X},',
                f'// checked against {n.stamp:08X} (hints = the addresses in that build, tried first).',
                '// kind 0: code, address = match + off. kind 1: data, address = match + end + disp32 at match + dispOff (+ addend);',
+               '// kind 2: data read image-base-relative ([reg+reg*4+disp32]), address = disp32 at match + dispOff (+ addend);',
                '// pat2 (when present) is a second reference that has to agree. at/at2 = where the pattern starts and hint =',
                '// the address, both in the checked build: tried first, the code is scanned only when they do not match.', '',
-               f'#define TFC_SIG_BUILD_STAMP 0x{n.stamp:08X}u', f'#define TFC_SIG_BUILD_SIZE  0x{n.size:08X}u', '',
                'enum {']
         for r in res: out.append(f'    SIG_{r["name"]},')
         out += ['    SIG_COUNT', '};', '',
@@ -285,7 +307,7 @@ def main():
                 out.append(f'    {{ "{r["name"]}", {mod}, 0, {r["off"]}, "{patstr(r["pat"])}", 0, 0, 0, 0, 0, 0, 0x{r["at"]:X}u, 0, 0x{r["new"]:X}u }},')
             else:
                 p2 = f'"{patstr(r["pat2"])}", {r["dispOff2"]}, {r["end2"]}, 0x{r["at"]:X}u, 0x{r["at2"]:X}u' if 'pat2' in r else f'0, 0, 0, 0x{r["at"]:X}u, 0'
-                out.append(f'    {{ "{r["name"]}", {mod}, 1, 0, "{patstr(r["pat"])}", {r["dispOff"]}, {r["end"]}, {r.get("addend", 0)}, {p2}, 0x{r["new"]:X}u }},')
+                out.append(f'    {{ "{r["name"]}", {mod}, {r["kind"]}, 0, "{patstr(r["pat"])}", {r["dispOff"]}, {r["end"]}, {r.get("addend", 0)}, {p2}, 0x{r["new"]:X}u }},')
         out += ['};', '', 'static unsigned g_rva[SIG_COUNT];', '']
         for r in res: out.append(f'#define {r["name"]} (g_rva[SIG_{r["name"]}])')
         with open(os.path.join(HERE, '..', 'tfc_sigs.h'), 'w', newline='\n') as f: f.write('\n'.join(out) + '\n')
