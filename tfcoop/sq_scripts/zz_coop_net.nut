@@ -193,6 +193,10 @@ function TfcMarkWorld()
     if (testing) TfcNetLog("net: test item before marking: " + TfcDescribe(TfcTestItem()));
     for (local i = 1; i < 12000; i++) {
         if (i == ::TfcNet.player || !Object.Exists(i)) continue;
+        try {   // 0.4.1: door and lock sync (TfcSyncPoll); listing an object again changes nothing
+            if (Object.InheritsFrom(i, "Door")) TfcSyncTrack("d", i);
+            if (Property.Possessed(i, "Locked") && !Object.InheritsFrom(i, "Creature") && !Link.AnyExist("Contains", 0, i)) TfcSyncTrack("l", i);
+        } catch (e) { TfcNetLog("sync: can't list " + i + ": " + e); }
         if (Object.InheritsFrom(i, "Door") && !Object.HasMetaProperty(i, "TFC_FrobClaim")) { Object.AddMetaProperty(i, "TFC_FrobClaim"); continue; }   // v18: frob claims
         if (Object.InheritsFrom(i, "Creature") || Object.InheritsFrom(i, "Avatar") || Object.InheritsFrom(i, "Door")) continue;
         local wa = 0;
@@ -613,6 +617,253 @@ function TfcClaimFromPartner(o)   // the partner started using o
     if (mine && TfcMe() == 1) { TfcNetLog("claim: " + o + " - both at once, the host's use stands"); return; }
     TfcClaimLock(o, door ? 1.0 : 3.0);
     TfcNetLog("claim: the partner uses " + o + " " + Object.GetName(Object.Archetype(o)) + (mine ? " - both at once, the host's use stands" : "") + ", locked here");
+}
+
+// ---- 0.4.1: door and lock sync ----------------------------------------------------------------------
+// Doors are hosted: a frob on the client goes to the host and the host's door state comes back. A door opened
+// or closed by a script on the client (Door.OpenDoor from another mod, a client-side trigger) moved only the
+// client's copy, and a lock unlocked there stayed locked on the host. Now both copies poll every door's target
+// (open or closed) and every lock's Locked value with the lid poll. The host is the authority: each change of
+// its value goes to the client with a sequence number (TfcSyncAt). When the client's value differs from the
+// host's for SYNC_SETTLE ms, whichever changed last wins: a change made here (after the host's last word) is
+// sent to the host as a request (TfcSyncReq) with the sequence number it was based on, otherwise this copy
+// follows the host (a missing mirror, or a lock the engine doesn't copy). The host applies a request only if
+// nothing changed there since (same sequence number); otherwise it answers with its value and the client follows.
+// Keys: "d<id>" door target, "l<id>" Locked. Halted doors (blocked half way) are left as they were.
+::TfcSync <- { keys = {}, SETTLE = 500, WAIT = 1500 };
+
+function TfcSyncVal(kind, o)
+{
+    if (!Object.Exists(o)) return null;
+    if (kind == "d") {
+        local s = -1;
+        try { s = Door.GetDoorState(o); } catch (e) { return null; }
+        return (s == 0 || s == 2) ? 0 : (s == 1 || s == 3) ? 1 : null;   // closed/closing, open/opening; halt: none
+    }
+    local v = null;
+    try { v = Property.Get(o, "Locked"); } catch (e) { return null; }
+    return (v == null) ? null : (v ? 1 : 0);
+}
+
+function TfcSyncTrack(kind, o)
+{
+    local k = kind + o;
+    if (k in ::TfcSync.keys) return ::TfcSync.keys[k];
+    local v = TfcSyncVal(kind, o);
+    local e = { kind = kind, o = o, last = v, host = v, seq = 0, hostAt = 0, localAt = 0, pend = null, pendAt = 0, waitUntil = 0 };
+    ::TfcSync.keys[k] <- e;
+    return e;
+}
+
+function TfcSyncEntry(k)   // a key from a message: tracked on the spot if this copy hadn't listed it
+{
+    if (k in ::TfcSync.keys) return ::TfcSync.keys[k];
+    if (k.len() < 2 || (k[0] != 'd' && k[0] != 'l')) return null;
+    local o = k.slice(1).tointeger();
+    return Object.Exists(o) ? TfcSyncTrack(k.slice(0, 1), o) : null;
+}
+
+function TfcSyncName(e) { return (e.kind == "d" ? "door " : "lock ") + e.o + " " + Object.GetName(Object.Archetype(e.o)); }
+
+// Set a value on this copy. On the client a door moves only here (Door.OpenDoor doesn't go through the host)
+// and a proxy needs SetLocal (a plain Set is forwarded to the owner).
+function TfcSyncApply(e, v)
+{
+    if (e.kind == "d") {
+        if (v) Door.OpenDoor(e.o); else Door.CloseDoor(e.o);
+    } else if (Networking.IsProxy(e.o)) {
+        try { Property.SetLocal(e.o, "Locked", "", v == 1); } catch (x) { Property.SetLocal(e.o, "Locked", v == 1); }
+    } else Property.SetSimple(e.o, "Locked", v == 1);
+}
+
+function TfcSyncSend(msg, k, v, n)
+{
+    try { Networking.Broadcast(::TfcNet.player, msg, false, k + " " + v + " " + n); } catch (x) { TfcNetLog("sync: can't send " + msg + ": " + x); }
+}
+
+function TfcSyncPoll()
+{
+    if (!::TfcNet.player || Networking.NumPlayers() < 2 || TfcPartnerAway()) return;
+    local host = TfcMe() == 1, now = Engine.SimTime();
+    // locks first: a door unlocked and opened here (a key used by script, then Door.OpenDoor) must reach the host
+    // unlocked before the request to open it
+    foreach (pass in ["l", "d"])
+    foreach (k, e in ::TfcSync.keys) {
+        if (e.kind != pass) continue;
+        local v = TfcSyncVal(e.kind, e.o);
+        if (v == null) continue;
+        if (v != e.last) {
+            e.last = v;
+            if (host) {
+                if (v != e.host) { e.host = v; e.seq++; TfcSyncSend("TfcSyncAt", k, v, e.seq + " 0"); }
+                continue;
+            }
+            e.localAt = now;
+        }
+        if (host) continue;
+        if (v == e.host) { e.pend = null; continue; }
+        if (e.pend != v) { e.pend = v; e.pendAt = now; continue; }   // differs: wait until it has held SETTLE ms
+        if (now - e.pendAt < ::TfcSync.SETTLE || now < e.waitUntil) continue;
+        e.waitUntil = now + ::TfcSync.WAIT;
+        if (e.localAt > e.hostAt) {
+            TfcNetLog("sync: " + TfcSyncName(e) + " is " + v + " here, " + e.host + " at the host (seq " + e.seq + "): asking the host");
+            TfcSyncSend("TfcSyncReq", k, v, e.seq);
+        } else {
+            try { TfcSyncApply(e, e.host); } catch (x) { TfcNetLog("sync: can't set " + TfcSyncName(e) + ": " + x); }
+            local now2 = TfcSyncVal(e.kind, e.o);
+            TfcNetLog("sync: " + TfcSyncName(e) + " follows the host: " + v + " -> " + e.host + " (now " + now2 + ")");
+        }
+    }
+}
+
+function TfcSyncFromClient(d)   // host: the client asks for a value ("key value seq")
+{
+    local p = split(d.tostring(), " ");
+    if (p.len() < 3) return;
+    local e = TfcSyncEntry(p[0]);
+    if (e == null) return;
+    local v = p[1].tointeger(), seen = p[2].tointeger(), cur = TfcSyncVal(e.kind, e.o);
+    if (seen == e.seq && cur != null && cur != v) {
+        try { TfcSyncApply(e, v); } catch (x) { TfcNetLog("sync: can't set " + TfcSyncName(e) + ": " + x); }
+        local now = TfcSyncVal(e.kind, e.o);
+        TfcNetLog("sync: the client set " + TfcSyncName(e) + " to " + v + " (was " + cur + ", now " + now + ")");
+        if (now != null && now != e.host) { e.last = now; e.host = now; e.seq++; TfcSyncSend("TfcSyncAt", p[0], now, e.seq + " 0"); return; }
+    } else if (seen != e.seq) TfcNetLog("sync: the client's " + TfcSyncName(e) + " = " + v + " came after a change here (seq " + seen + " < " + e.seq + "): the host's " + cur + " stands");
+    TfcSyncSend("TfcSyncAt", p[0], (cur == null) ? e.host : cur, e.seq + " 1");
+}
+
+function TfcSyncFromHost(d)   // client: the host's value ("key value seq reply")
+{
+    local p = split(d.tostring(), " ");
+    if (p.len() < 3) return;
+    local e = TfcSyncEntry(p[0]);
+    if (e == null) return;
+    local seq = p[2].tointeger();
+    if (seq < e.seq) return;   // older than what we have
+    e.host = p[1].tointeger(); e.seq = seq; e.hostAt = Engine.SimTime(); e.waitUntil = 0;
+}
+
+// test=doorsync (0.4.1): scripted door and lock changes on either copy end the same on both. Door D (closed,
+// unlocked) and door L (locked), nearest to the host; each copy picks them itself and logs its pick (compare).
+//   t10 client opens D by script        t14 check (both open)
+//   t16 host closes D by script          t19 check (both closed: the engine's own mirror)
+//   t21 client unlocks L on its copy     t24 client opens L by script      t27 check (unlocked + open on both)
+//   t29 host locks + closes L            t32 check (locked + closed on both)
+//   t34 race: host opens D, client closes D, same second        t38 check (the same on both, either way)
+function TfcDoorSyncTick(plr)
+{
+    local t = ::TfcNet.tick, me = TfcMe(), X = ("ds" in ::TfcNet) ? ::TfcNet.ds : null;
+    if (t == 8) {
+        local ref = (me == 1) ? Object.Position(plr) : Object.Position(TfcPartnerAvatar());
+        local D = 0, dd = 1e9, L = 0, ld = 1e9;
+        for (local i = 2; i < 12000; i++) {
+            if (!Object.Exists(i) || !Object.InheritsFrom(i, "Door")) continue;
+            if (Object.GetName(Object.Archetype(i)).tolower().find("door") == null) continue;   // a real door (not a portcullis)
+            local d = (Object.Position(i) - ref).Length(), locked = Property.Possessed(i, "Locked") && Property.Get(i, "Locked");
+            if (locked && d < ld) { ld = d; L = i; }
+            if (!locked && TfcSyncVal("d", i) == 0 && d < dd) { dd = d; D = i; }
+        }
+        ::TfcNet.ds <- { D = D, L = L };
+        TfcNetLog(format("doorsync: picked D %d (%.0f ft), L %d (%.0f ft)", D, dd, L, ld));
+        return;
+    }
+    if (X == null || !X.D || !X.L) return;
+    local D = X.D, L = X.L;
+    local say = function(what) {
+        local s = "doorsync t" + t + " " + what + ":";
+        foreach (o in [D, L]) {
+            local ed = ("d" + o in ::TfcSync.keys) ? ::TfcSync.keys["d" + o] : null;
+            s += format(" door %d state %d locked %s (host %s seq %s);", o, Door.GetDoorState(o), Property.Get(o, "Locked") + "",
+                        ed ? ed.host + "" : "?", ed ? ed.seq + "" : "?");
+        }
+        TfcNetLog(s);
+    };
+    if (t == 10 && me == 2) { Door.OpenDoor(D); say("client opened D by script"); }
+    if (t == 14) say("check: D open on both?");
+    if (t == 16 && me == 1) { Door.CloseDoor(D); say("host closed D by script"); }
+    if (t == 19) say("check: D closed on both?");
+    if (t == 21 && me == 2) {
+        try { Property.SetLocal(L, "Locked", "", false); } catch (e) { Property.SetLocal(L, "Locked", false); }
+        say("client unlocked L on its copy");
+    }
+    if (t == 24 && me == 2) { Door.OpenDoor(L); say("client opened L by script"); }
+    if (t == 27) say("check: L unlocked + open on both?");
+    if (t == 29 && me == 1) { Property.SetSimple(L, "Locked", true); Door.CloseDoor(L); say("host locked + closed L"); }
+    if (t == 32) say("check: L locked + closed on both?");
+    if (t == 34) { if (me == 1) Door.OpenDoor(D); else Door.CloseDoor(D); say("race on D"); }
+    if (t == 38 || t == 42) say("check: D the same on both?");
+}
+
+// test=autotool (0.4.1): the third-party AutoTool mod (mods/autotool.kpf) in co-op. Its object script counts any
+// Avatar as the player, so the question is what the host's copy does with the partner's frobs.
+//   t8  both: a key K that fits a locked door LK; a second locked door LP made pickable (PickCfg, both copies);
+//       the lockpicks each player carries (made if missing)
+//   t10 client takes K                    t12 both: who holds K
+//   t13 host takes out its own lockpick   t14 client frobs LK with an empty hand (tfcoop_frob, the Use button)
+//   t18 both: LK, the host's hand (put away by AutoTool?)
+//   t22 client frobs LP with an empty hand    t25 both: hands (did the host get the partner's pick?)
+// TfcFrobClaim logs every door frob on both copies in this test (who frobbed: our player or the partner's avatar).
+function TfcAtHand()
+{
+    local cur = DarkUI.InvItem(), away = ("g_AutoToolAway" in getroottable()) && cur && (cur in ::g_AutoToolAway);
+    local by = cur ? Link.GetOne("Contains", 0, cur) : 0;
+    return cur ? format("%d %s (owner %d%s)", cur, Object.GetName(Object.Archetype(cur)), by ? sLink(by).source : 0, away ? ", PUT AWAY by AutoTool" : "") : "nothing";
+}
+
+function TfcAtPicks(who)
+{
+    local s = "";
+    foreach (l in Link.GetAll("Contains", who)) { local o = sLink(l).dest; if (Property.Possessed(o, "PickSrc") || Property.Possessed(o, "KeySrc")) s += " " + o + " " + Object.GetName(Object.Archetype(o)); }
+    return s == "" ? " none" : s;
+}
+
+function TfcAutoToolTick(plr)
+{
+    local t = ::TfcNet.tick, me = TfcMe(), pav = TfcPartnerAvatar();
+    if (t == 8) {
+        local A = { K = 0, LK = 0, LP = 0, myPick = 0 };
+        local doors = [];
+        for (local i = 2; i < 12000; i++)
+            if (Object.Exists(i) && Object.InheritsFrom(i, "Door") && Property.Possessed(i, "Locked") && Property.Get(i, "Locked")) doors.append(i);
+        for (local i = 2; i < 12000 && !A.K; i++) {
+            if (!Object.Exists(i) || !Property.Possessed(i, "KeySrc") || Object.InheritsFrom(i, "Creature")) continue;
+            foreach (d in doors) if (Key.TryToUseKey(i, d, eKeyUse.kKeyUseCheck)) { A.K = i; A.LK = d; break; }
+        }
+        foreach (d in doors) if (d != A.LK) { A.LP = d; break; }
+        // lockpicks: what the save gives, else made here (local objects)
+        foreach (a in ["LockPickSM", "LockPickLG"]) {
+            local have = 0;
+            foreach (l in Link.GetAll("Contains", plr)) if (Object.InheritsFrom(sLink(l).dest, a)) have = sLink(l).dest;
+            if (!have) { have = Object.Create(Object.Named(a)); Container.Add(have, plr, 0, 1); TfcNetLog("autotool: made a " + a + " " + have); }
+            if (!A.myPick) A.myPick = have;
+        }
+        local bits = 0;
+        foreach (a in ["LockPickSM", "LockPickLG"]) try { bits = bits | Property.Get(Object.Named(a), "PickSrc", "PickBits").tointeger(); } catch (e) {}
+        if (A.LP) try {
+            if (!Property.Possessed(A.LP, "PickCfg")) Property.Add(A.LP, "PickCfg");
+            foreach (n in [1, 2, 3]) Property.Set(A.LP, "PickCfg", "LockBits " + n, bits);
+        } catch (e) { TfcNetLog("autotool: can't make " + A.LP + " pickable: " + e); }
+        ::TfcNet.at <- A;
+        TfcNetLog(format("autotool: loaded %s; key %d %s fits door %d; pick door %d (PickCfg %s, bits %d); my picks/keys:%s",
+            ("g_AutoToolAway" in getroottable()) ? "yes" : "NO", A.K, A.K ? Object.GetName(Object.Archetype(A.K)) : "-", A.LK, A.LP,
+            A.LP && Property.Possessed(A.LP, "PickCfg") ? "yes" : "no", bits, TfcAtPicks(plr)));
+        return;
+    }
+    if (!("at" in ::TfcNet)) return;
+    local A = ::TfcNet.at;
+    local doorS = function(d) { return d ? format("door %d state %d locked %s", d, Door.GetDoorState(d), Property.Get(d, "Locked") + "") : "no door"; };
+    local keyAt = function() { local l = A.K ? Link.GetOne("Contains", 0, A.K) : 0; return l ? sLink(l).source + "" : "world"; };
+    if (t == 10 && me == 2 && A.K) { Container.Add(A.K, plr, 0, 1); TfcNetLog("autotool t10: client took key " + A.K); }
+    if (t == 12) TfcNetLog(format("autotool t12: key %d held by %s (our player %d, partner avatar %d); partner's picks/keys here:%s", A.K, keyAt(), plr, pav, pav ? TfcAtPicks(pav) : " ?"));
+    if (t == 13 && me == 1) { DarkUI.InvSelect(A.myPick); TfcNetLog("autotool t13: host took out its pick; hand " + TfcAtHand()); }
+    if (t == 14 && me == 2 && A.LK) { Debug.Command("tfcoop_frob", A.LK + ""); TfcNetLog("autotool t14: client frobs " + doorS(A.LK) + ", hand " + TfcAtHand()); }
+    if (t == 18) TfcNetLog("autotool t18: " + doorS(A.LK) + "; key held by " + keyAt() + "; hand " + TfcAtHand());
+    if (t == 20 && me == 1) {   // the host's pick back in hand for the next step (inv_select: InvSelect is ignored after clear_item)
+        Debug.Command("inv_select", Object.GetName(Object.Archetype(A.myPick)));
+        TfcNetLog("autotool t20: host pick out again; hand " + TfcAtHand());
+    }
+    if (t == 22 && me == 2 && A.LP) { Debug.Command("tfcoop_frob", A.LP + ""); TfcNetLog("autotool t22: client frobs " + doorS(A.LP) + ", hand " + TfcAtHand()); }
+    if (t == 25 || t == 30) TfcNetLog("autotool t" + t + ": " + doorS(A.LP) + "; hand " + TfcAtHand());
 }
 
 // ---- player death in co-op ------------------------------------------------------------------------
@@ -3387,6 +3638,7 @@ class ZZCoopNet extends SqRootScript
             try { TfcKitPut(self); } catch (e) { TfcNetLog("kit: putting the gear back failed " + e); }
         } else if (n == "TfcLidPoll") {
             try { TfcPollLids(); } catch (e) { TfcNetLog("lid poll error " + e); }
+            try { TfcSyncPoll(); } catch (e) { TfcNetLog("sync poll error " + e); }   // 0.4.1
             try { TfcAvSend(self, false); } catch (e) {}
             try { TfcAvMotionPoll(); } catch (e) {}
             try { TfcKoSource(); } catch (e) {}   // v18: the knockout stand-in keeps closer to the partner (was once a second)
@@ -3490,6 +3742,8 @@ class ZZCoopNet extends SqRootScript
             if (("TFC_TEST" in getroottable()) && (::TFC_TEST == "carry" || ::TFC_TEST == "carryd" || ::TFC_TEST == "carrydr")) try { TfcCarryTick(self); } catch (e) { TfcNetLog("carry error " + e); }
             if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "twinpick") try { TfcTwinPickTick(self); } catch (e) { TfcNetLog("twinpick error " + e); }
             if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "carryk") try { TfcCarryKTick(self); } catch (e) { TfcNetLog("carryk error " + e); }
+            if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "doorsync") try { TfcDoorSyncTick(self); } catch (e) { TfcNetLog("doorsync error " + e); }
+            if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "autotool") try { TfcAutoToolTick(self); } catch (e) { TfcNetLog("autotool test error " + e); }
             if (("TFC_TEST" in getroottable()) && ["avanim", "skins", "swings", "carrylook", "carryfit", "carrypose", "carryshow", "probe17", "probe17b", "probe17c", "probe18", "probe18b"].find(::TFC_TEST) != null) try { TfcAvAnimTick(self); } catch (e) { TfcSlog("avanim error " + e); }
             if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "testbed" && ::TfcNet.tick == 8) try { TfcTestbed(self); } catch (e) { TfcNetLog("testbed error " + e); }
             if (("TFC_TEST" in getroottable()) && (::TFC_TEST == "kit" || ::TFC_TEST == "testbed") && ::TfcNet.tick == 5)   // hands-on sessions: tools for both
@@ -3722,6 +3976,10 @@ class TfcFrobClaim extends SqRootScript
     }
     function OnFrobWorldEnd()
     {
+        if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "autotool") try {
+            local f = message().Frobber;
+            TfcNetLog(format("autotool: frob end on %d by %d (%s)", self, f, f == ::TfcNet.player ? "our player" : f == TfcPartnerAvatar() ? "the PARTNER's avatar" : "other"));
+        } catch (e) {}
         if (self in ::TfcClaims.pressed) delete ::TfcClaims.pressed[self];
     }
 }
@@ -3854,6 +4112,8 @@ class TfcAvatar extends SqRootScript
     // a footlocker lid moved / the other player fired an arrow: copy it here
     function OnTfcLid() { try { ::TfcApplyLid(message().data); } catch (e) { print("[COOP] lid apply error " + e); } }
     function OnTfcClaim() { try { ::TfcClaimFromPartner(message().data.tointeger()); } catch (e) { print("[COOP] claim error " + e); } }   // v18
+    function OnTfcSyncReq() { if (TfcMe() == 1) try { ::TfcSyncFromClient(message().data); } catch (e) { print("[COOP] sync request error " + e); } }   // 0.4.1
+    function OnTfcSyncAt() { if (TfcMe() != 1) try { ::TfcSyncFromHost(message().data); } catch (e) { print("[COOP] sync error " + e); } }
     function OnTfcShot() { try { ::TfcSpawnShot(message().data, self); } catch (e) { print("[COOP] shot spawn error " + e); } }
     function OnTfcShotRest() { try { ::TfcShotRest(message().data); } catch (e) { print("[COOP] shot rest error " + e); } }
     // co-op death: the other player died / came back / ended the mission; watch view; the host's settings
