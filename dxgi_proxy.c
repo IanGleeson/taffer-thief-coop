@@ -938,6 +938,8 @@ static void KitLoadFailed(void)
     SesLoadFail();
 }
 
+static volatile int g_knobObj, g_knobPermille;   // v35: our own lock knob angle while we pick (LockKnobEnter)
+static volatile ULONGLONG g_knobAt;
 // game thread, a few times a second: keep the values the mission script reads up to date
 static ULONGLONG g_econLast;
 static void SesPartnerLive(int *v3);
@@ -963,6 +965,14 @@ static void EconSync(void)
             }
             // v21: our session role for the script (1 host, 2 client): once the partner has gone the engine numbers
             // the one player left 1, so the script can't tell a lone client from the host by its player number
+            // v35: our own lock knob angle while we pick (LockKnobEnter), for the partner's copy of the lock
+            {
+                int ko = (GetTickCount64() - g_knobAt < 700) ? g_knobObj : 0, kp = ko ? g_knobPermille : 0;
+                if (ko || QuestExists(q, "tp_coop_knobobj")) {
+                    if (!QuestExists(q, "tp_coop_knobobj") || QuestGet(q, "tp_coop_knobobj") != ko) QuestPut(q, "tp_coop_knobobj", ko, 1);
+                    if (!QuestExists(q, "tp_coop_knob") || QuestGet(q, "tp_coop_knob") != kp) QuestPut(q, "tp_coop_knob", kp, 1);
+                }
+            }
             int role = SesRole();
             if (role || QuestExists(q, "tp_coop_role"))
                 if (!QuestExists(q, "tp_coop_role") || QuestGet(q, "tp_coop_role") != role) QuestPut(q, "tp_coop_role", role, 1);
@@ -1238,9 +1248,11 @@ static void __cdecl CmdBodyFall(const char *arg);
 static void __cdecl CmdAvTags(const char *arg);
 static void __cdecl CmdClimbTo(const char *arg);   // v30
 static void __cdecl CmdAvStyle(const char *arg);   // v31
+static void InstallLockKnobs(unsigned char *img);   // v35
+static void __cdecl CmdKnob(const char *arg);   // v35
 static void __cdecl CmdAttachXf(const char *arg);
 static void __cdecl CmdPose(const char *arg);
-static DarkCmd g_cmds[32] = {
+static DarkCmd g_cmds[33] = {
     { "tfcoop_hold_death", 5, 0, (void *)CmdHoldDeath, "Co-op: 1 keeps the mission going while the local player is dead", 0xFFFFFFFFull },
     { "tfcoop_revive",     0, 0, (void *)CmdRevive,    "Co-op: bring the dead local player back to standing", 0xFFFFFFFFull },
     { "tfcoop_unfade",     0, 0, (void *)CmdUnfade,    "Co-op: lift the death fade-out (dead player watching the other)", 0xFFFFFFFFull },
@@ -1270,6 +1282,7 @@ static DarkCmd g_cmds[32] = {
     { "tfcoop_bodyfall",   5, 0, (void *)CmdBodyFall,  "Co-op (mission script): a body left someone's hands - it falls again", 0xFFFFFFFFull },
     { "tfcoop_pose",       5, 0, (void *)CmdPose,      "Co-op (mission script): a creature without AI plays motion tags: tfcoop_pose <obj> <tags>", 0xFFFFFFFFull },
     { "tfcoop_attachxf",   5, 0, (void *)CmdAttachXf,  "Co-op (mission script): placement of a CreatureAttachment: <link> <x> <y> <z> <heading> <pitch> <bank>", 0xFFFFFFFFull },
+    { "tfcoop_knob",       5, 0, (void *)CmdKnob,      "Co-op (mission script): the partner's lock knob angle on our copy: tfcoop_knob <lock> <permille>", 0xFFFFFFFFull },
     { "tfcoop_climbto",    5, 0, (void *)CmdClimbTo,   "Co-op (mission script): the partner's avatar faces <x> <y> while climbing (\"-\" = nothing near)", 0xFFFFFFFFull },
     { "tfcoop_avtags",     5, 0, (void *)CmdAvTags,    "Co-op (mission script): the partner's avatar plays motion tags: tfcoop_avtags once|hold|off <tags>, seq <once>|<then held>, then <held>", 0xFFFFFFFFull },
     { "tfcoop_avstyle",    5, 0, (void *)CmdAvStyle,   "Co-op (mission script): how the partner's avatar stands and walks: tfcoop_avstyle carry|bow|off", 0xFFFFFFFFull },
@@ -2657,7 +2670,7 @@ static DWORD WINAPI Worker(LPVOID unused)
     if (FlagFile("tfcoop_noloop400.txt")) Log("loop: 0x400 sender disabled by flag file (old hand-copied path)");
     else if (!(g_loop400 = InstallLoopHook(img))) strcat_s(missing, sizeof missing, " network loop,");
     if (FlagFile("tfcoop_nodeathgate.txt")) Log("death: EndMission gate disabled by flag file");
-    else { if (!InstallEndMissionGate(img)) strcat_s(missing, sizeof missing, " mission end,"); InstallGhostTagsHook(img); InstallClimbMotions(img); }
+    else { if (!InstallEndMissionGate(img)) strcat_s(missing, sizeof missing, " mission end,"); InstallGhostTagsHook(img); InstallClimbMotions(img); InstallLockKnobs(img); }
     if (missing[0]) {
         missing[strlen(missing) - 1] = 0;
         Log("start-up: required hooks missing:%s", missing);
@@ -3410,6 +3423,36 @@ static void __cdecl CmdThrow(const char *arg)      // mission script (host): "<t
     Log("body: %d put down in front of %d: %s", o, who, r ? "yes" : "no room");
 }
 
+// --- v35: lock knobs in co-op -----------------------------------------------------------------------------------
+// Picking a lock turns its knob: the pick code (0x443890) sets the knob's target angle (RVA_LOCK_KNOB: lock, a
+// fraction 0..1 of the way through its pins and stages) and the lock tweq moves it there. That runs on the picker's
+// own copy only, so the partner never saw the knob turn. Each copy's own knob angles go to the other copy through
+// the script (quest values tp_coop_knobobj / tp_coop_knob = fraction x 1000, TfcAvAct "knob", tfcoop_knob), which
+// sets the same angle on its copy of the lock. (Run pc5: a lock whose PickCfg has 0 pins gives NaN angles - only
+// angles from 0 to 1.5 are passed on.)
+static volatile int g_knobFromCmd;
+static void __cdecl LockKnobEnter(int lock, float frac)
+{
+    if (g_knobFromCmd || !NetActive() || !(frac >= 0.0f && frac <= 1.5f)) return;   // the partner's angle (tfcoop_knob) isn't sent back
+    g_knobObj = lock; g_knobPermille = (int)(frac * 1000.0f + 0.5f); g_knobAt = GetTickCount64();
+}
+// tfcoop_knob <lock> <permille> (mission script): the partner's knob angle on our copy of the lock
+static void __cdecl CmdKnob(const char *arg)
+{
+    int lock = 0, pm = 0;
+    if (!arg || sscanf_s(arg, "%d %d", &lock, &pm) != 2 || lock <= 0 || pm < 0 || pm > 1500) return;
+    g_knobFromCmd = 1;
+    __try { ((unsigned long long (*)(int, float))(g_img + RVA_LOCK_KNOB))(lock, (float)pm / 1000.0f); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { Log("lock knob: setting %d failed", lock); }
+    g_knobFromCmd = 0;
+}
+static void InstallLockKnobs(unsigned char *img)
+{
+    static const unsigned char bKnob[6] = { 0x40, 0x56, 0x48, 0x83, 0xEC, 0x40 };        // push rsi / sub rsp,40h
+    if (!EntryDetourLen(img + RVA_LOCK_KNOB, bKnob, 6, (void *)LockKnobEnter, 0, 0x10, "lock knob (angle)"))
+        Log("lock knob: no hook - the partner won't see lock knobs turn");
+}
+
 // tests: a world frob by the local player, as the Use button sends it (0x41DE90 with no tool in hand builds this
 // message and passes it to 0x460A20, which runs it here or sends FrobReq to the object's host)
 static void __cdecl CmdFrob(const char *arg)
@@ -3740,7 +3783,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
             OpenLog();
             g_verbose = viaArg || FlagFile("tfcoop_debug.txt");   // v19: before the first lines (the log limit reads it)
             unsigned char *img = (unsigned char *)GetModuleHandleW(NULL);
-            Log("tfcoop proxy v34 loaded (%s), image base %p", viaMod ? "tfcoop mod enabled" : "-multiplayer", img);
+            Log("tfcoop proxy v35 loaded (%s), image base %p", viaMod ? "tfcoop mod enabled" : "-multiplayer", img);
             Log("start-up: Saved Games folder %s", SaveDir());
             int ok = 1;
             // the engine stops at start-up with an error dialog when it mounts a <game>\local that isn't there

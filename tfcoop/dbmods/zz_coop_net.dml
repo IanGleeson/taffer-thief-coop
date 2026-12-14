@@ -86,3 +86,12 @@ CreateArch "MetaProperty" "TFC_MsgProbe"
 		"Don't Inherit" FALSE
 	}
 }
+
+// v35: lockpicks and keys a player carries (added per object by TfcMarkTools, co-op only). A tool frob is handled
+// as its TOOL's FrobHandler says; the default sent the client's frob to the host naming the client's own lockpick,
+// which the host doesn't have: the client could pick no lock and use no key (run ur1). Local Only runs it on the
+// user's own machine; the door and lock sync (TfcSyncPoll) takes the result to the other copy.
+CreateArch "MetaProperty" "TFC_LocalTool"
+{
+	+ObjProp "FrobHandler" = "Local Only"
+}

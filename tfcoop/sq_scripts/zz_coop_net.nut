@@ -282,6 +282,8 @@ function TfcMarkWorld()
     }
     ::TfcNet.marked = true;
     try { TfcMarkUse(); } catch (e) { TfcNetLog("ERROR (use watch): " + e); }   // v34
+    try { TfcMarkTools(::TfcNet.player); } catch (e) { TfcNetLog("ERROR (tools): " + e); }   // v35
+    try { TfcPickStates(); } catch (e) { TfcNetLog("ERROR (pick states): " + e); }   // v35
     TfcNetLog("net: marked " + n + " loose world items Hosted; " + held + " items carried by players left Local Only; " + watched + " other frobbable objects watched");
     if (testing) TfcNetLog("net: test item after marking: " + TfcDescribe(TfcTestItem()));
 }
@@ -3305,6 +3307,7 @@ function TfcAvAction(data)   // the partner's swing: windup / attack / end (v31:
     local w = split(data, " "), up = (w.len() > 1) ? w[1].tofloat() : 0.0;
     data = (w.len() > 0) ? w[0] : "";
     if (data == "pick" || data == "unpick" || data == "reach") { TfcAvUse(data, up); return; }   // v34
+    if (data == "knob") { if (w.len() > 2) Debug.Command("tfcoop_knob", w[1] + " " + w[2]); return; }   // v35: the partner's lock knob
     local A = ::TfcAv, tags = TfcSkinRow(A.pSkin)[4], bow = A.pWeap == "bow";
     if (data == "aim") {
         if (bow && ("holding" in A) && A.holding) {
@@ -3418,7 +3421,8 @@ function TfcClimbFaceTick()
 // frobber's avatar (a hosted object frobbed by the client runs on the host), that machine plays it itself. A reach
 // right after another one (a footlocker's contents) is not played again.
 // Picking: the lock gets no FrobTool messages (run ur2), but a stream of TweqComplete while it is worked on (bursts
-// every ~0.25 s); with a lockpick in our hand within 8 ft, that is our player picking it. No tweq for 1.5 s: stopped
+// every ~0.25 s; only on the host's copy) and its knob turns (the proxy's tp_coop_knobobj, both copies); with a
+// lockpick in our hand within 8 ft, that is our player picking it. Neither for 1.5 s: stopped
 // (some locks take several goes, Use let go and pressed again between them: the avatar stays at the lock).
 ::TFC_USE_LOW <- -2.0;   // dz below this: the low motions (a first guess, to check against run ur1's log)
 ::TfcUse <- { mine = null, reachAt = -100000, sentAt = -100000 };
@@ -3476,6 +3480,15 @@ function TfcUsePickup(plr, o)   // o just went into our inventory
 function TfcUsePoll(plr)   // every 0.25 s: while we pick a lock, tell the partner's copy again each second
 {
     local U = ::TfcUse;
+    // v35: our lock knob's angle (the proxy's tp_coop_knobobj / tp_coop_knob) turns the same knob on the partner's copy
+    local ko = TfcQ("tp_coop_knobobj"), kp = TfcQ("tp_coop_knob");
+    if (ko && (!("knob" in U) || U.knob != ko + " " + kp)) {
+        U.knob <- ko + " " + kp;
+        try { Networking.Broadcast(plr, "TfcAvAct", false, "knob " + U.knob); } catch (e) { TfcQuiet(e, __WHERE__); }
+    }
+    // the knob turning is also how the client knows it picks: its copy of a hosted lock sends its scripts no
+    // TweqComplete (run pc6), the host's own lock does
+    if (ko) try { TfcUseTweq(ko); } catch (e) { TfcQuiet(e, __WHERE__); }
     if (!U.mine) return;
     local now = Engine.SimTime();
     if (!Object.Exists(U.mine.o) || now - U.mine.at > 1500 || (Object.Position(plr) - U.mine.from).Length() > 1.5) {
@@ -3513,6 +3526,41 @@ function TfcAvUse(kind, dz)   // the partner picks a lock / stopped / reaches fo
     Debug.Command("tfcoop_avtags", "once " + t);
     A.stance <- false; A.actAt <- now;   // the ready stance comes back after it
     TfcUseSay(format("partner reaches (dz %.2f): %s", dz, t));
+}
+
+// v35: our lockpicks and keys run their frobs on this machine (TFC_LocalTool, see zz_coop_net.dml): a client's pick
+// or key on a hosted lock otherwise went to the host, which can't use the client's own tool.
+function TfcMarkTools(plr)
+{
+    if (!plr || !Networking.IsMultiplayer()) return;
+    local n = 0;
+    foreach (l in Link.GetAll("Contains", plr)) {
+        local o = sLink(l).dest;
+        if (!Object.Exists(o) || Object.HasMetaProperty(o, "TFC_LocalTool")) continue;
+        if (!Property.Possessed(o, "PickSrc") && !Property.Possessed(o, "KeySrc")) continue;
+        Object.AddMetaProperty(o, "TFC_LocalTool");
+        n++;
+    }
+    if (n) TfcNetLog("net: " + n + " lockpicks and keys use locks on this machine");
+}
+
+// v35: the host gives every pickable lock its PickState (how far it is picked) before anyone picks it. StartPicking
+// makes it when it is missing, but on the client the lock is the host's object and the new property only arrives
+// back from the host later: the client's first go at a lock did nothing (run pc2: StartPicking, then the step stopped
+// at "no PickState"; the second go picked).
+function TfcPickStates()
+{
+    if (TfcMe() != 1) return;
+    local n = 0;
+    foreach (k, v in ::TfcSync.keys) {
+        if (k[0] != 'l') continue;
+        local o = k.slice(1).tointeger();
+        if (!Object.Exists(o) || Property.Possessed(o, "PickState")) continue;
+        if (!Property.Possessed(o, "PickCfg") && !Property.Possessed(o, "AdvPickStateCfg")) continue;
+        Property.Add(o, "PickState");
+        n++;
+    }
+    if (n) TfcNetLog("net: " + n + " pickable locks given a pick state");
 }
 
 // levers, buttons and gongs (hosted devices) and locked things without a frob claim get TfcUseWatch. Not on an
@@ -3597,8 +3645,9 @@ function TfcClimbRopeTick(plr)
 
 // test=usereal (v34): the HOST picks a lock, opens a door and takes something while the client watches its avatar,
 // then the client swims while the host watches (coop_run `menu quiet usereal test=usereal`; the harness holds the keys).
-// (Run ur1: the client's lockpick on a hosted door did nothing at all - its tool frob goes to the host, which can't
-// use the client's own lockpick - so the picker is the host.)
+// (Run ur1: the client's lockpick on a hosted door did nothing at all - its tool frob went to the host, which can't
+// use the client's own lockpick; v35 TFC_LocalTool.) test=usepickc: the same with the CLIENT as the picker (the host
+// watches); the swim is the same.
 //   t8  both: the first locked door LP made pickable, its frob claim swapped for TfcMsgProbe (every message it gets is
 //       logged); the host 2.6 ft from it facing it with a lockpick, the client 7 ft out and 2.5 ft to the side
 //       ("usereal: phase 1": the harness holds the host's Use 5 s, lets go 0.6 s, holds it 5 s more)
@@ -3608,7 +3657,7 @@ function TfcClimbRopeTick(plr)
 //   t44 "usereal: done"
 function TfcUseRealTick(plr)
 {
-    local me = TfcMe(), t = ::TfcNet.tick;
+    local me = TfcMe(), t = ::TfcNet.tick, P = (::TFC_TEST == "usepickc") ? 2 : 1;   // the picker
     if (!("usereal" in ::TfcNet)) ::TfcNet.usereal <- { LP = 0 };
     local U = ::TfcNet.usereal;
     local say = function(s) { TfcSlog("usereal: " + s); };
@@ -3620,7 +3669,10 @@ function TfcUseRealTick(plr)
         local bits = 0;
         foreach (a in ["LockPickSM", "LockPickLG"]) try { bits = bits | Property.Get(Object.Named(a), "PickSrc", "PickBits").tointeger(); } catch (e) { TfcQuiet(e, __WHERE__); }
         if (!Property.Possessed(U.LP, "PickCfg")) Property.Add(U.LP, "PickCfg");
-        foreach (n in [1, 2, 3]) Property.Set(U.LP, "PickCfg", "LockBits " + n, bits);
+        // v35: one stage of 3 pins, as a mission's lock has (pc5: with 0 pins the knob's angle is NaN)
+        Property.Set(U.LP, "PickCfg", "LockBits 1", bits); Property.Set(U.LP, "PickCfg", "Pins 1", 3); Property.Set(U.LP, "PickCfg", "TimePct 1", 0);
+        foreach (n in [2, 3]) Property.Set(U.LP, "PickCfg", "LockBits " + n, 0);
+        TfcSyncTrack("l", U.LP); TfcPickStates();   // v35: as for the mission's own pickable locks
         Object.RemoveMetaProperty(U.LP, "TFC_FrobClaim");
         Object.AddMetaProperty(U.LP, "TFC_MsgProbe");
         // the door's thin axis (its two sides), from the physics box
@@ -3630,21 +3682,25 @@ function TfcUseRealTick(plr)
         local c = Object.Position(U.LP), a = Object.ObjectToWorld(U.LP, thin) - c, w = Object.ObjectToWorld(U.LP, wide) - c;
         a.z = 0; w.z = 0; a = a / a.Length(); w = w / w.Length();
         if ((Object.Position(plr) - (c + a)).Length() > (Object.Position(plr) - (c - a)).Length()) a = a * -1.0;
-        local cs = c + a * 2.6 + vector(0, 0, 0.5), hs = c + a * 7.0 + w * 2.5 + vector(0, 0, 0.5);   // a little above the door's middle: the player drops to the floor
-        if (me == 1) {
+        local cs = c + a * 3.4 + w * 0.6 + vector(0, 0, 0.5), hs = c + a * 7.0 + w * 2.5 + vector(0, 0, 0.5);   // a little above the door's middle: the player drops to the floor
+        if (me == P) {
             Object.Teleport(plr, cs, face(cs, c));
             local pk = Object.Create(Object.Named("LockPickSM"));
             Container.Add(pk, plr, 0, 1);
             U.pick <- pk;
         } else Object.Teleport(plr, hs, face(hs, cs));
-        say(format("door %d size %s, host at %s, client at %s; PickCfg bits %d", U.LP, sz + "", cs + "", hs + "", bits));
+        say(format("door %d size %s, picker (%s) at %s, watcher at %s; PickCfg bits %d", U.LP, sz + "", P == 1 ? "host" : "client", cs + "", hs + "", bits));
     }
-    if (t == 10 && me == 1 && ("pick" in U)) { DarkUI.InvSelect(U.pick); say("phase 1: lockpick in hand " + TfcAtHand()); }
-    if (t == 10 && me == 2) say("phase 1");
-    if (t == 25) say("after picking: door locked " + Property.Get(U.LP, "Locked") + " state " + Door.GetDoorState(U.LP));
-    if (t == 26) { if (me == 1) Debug.Command("clear_item"); say("phase 2"); }
+    if (t == 10 && me == P && ("pick" in U)) {
+        DarkUI.InvSelect(U.pick);
+        say("phase 1: lockpick in hand " + TfcAtHand() + ", local tool " + Object.HasMetaProperty(U.pick, "TFC_LocalTool"));
+    }
+    if (t == 10 && me != P) say("phase 1");
+    if (t == 9 || t == 10) say("door has PickState " + Property.Possessed(U.LP, "PickState"));   // v35
+    if (t == 25 || t == 29) say("after picking: door locked " + Property.Get(U.LP, "Locked") + " state " + Door.GetDoorState(U.LP));
+    if (t == 26) { if (me == P) Debug.Command("clear_item"); say("phase 2"); }
     if (t == 30) {
-        if (me == 1) {
+        if (me == P) {
             local o = Object.Create(Object.Named("flashbomb"));
             Object.Teleport(o, Object.ObjectToWorld(plr, vector(2.0, 0, -2.6)), vector(0, 0, 0));
             Container.Add(o, plr, 0, 1);
@@ -4138,7 +4194,7 @@ class ZZCoopNet extends SqRootScript
                         Object.Teleport(self, Object.ObjectToWorld(self, vector(8.0, 0, 0)), Object.Facing(self));
                         TfcSlog("hud test: client stepped 8 ft ahead");
                     } else if (::TFC_TEST == "hud") { ::TfcNet.hudPhase <- 0; ::TfcNet.hudH <- Object.Facing(self).z; }
-                } else if (::TFC_TEST != "econ" && ::TFC_TEST.find("combat") != 0 && ::TFC_TEST.find("extras") != 0 && ::TFC_TEST != "kit" && ::TFC_TEST != "testbed" && ::TFC_TEST.find("modshots") != 0 && ::TFC_TEST.find("carry") != 0 && ::TFC_TEST.find("stats") != 0 && ["avanim", "skins", "swings", "carrylook", "carryfit", "carrypose", "carryshow", "probe17", "probe17b", "probe17c", "probe18", "probe18b", "climbpose", "climbreal", "climbrope", "spread", "twinpick", "carrybow", "carryhead", "usepose", "usereal"].find(::TFC_TEST) == null) TfcPlaceTest(self, ::TFC_TEST);
+                } else if (::TFC_TEST != "econ" && ::TFC_TEST.find("combat") != 0 && ::TFC_TEST.find("extras") != 0 && ::TFC_TEST != "kit" && ::TFC_TEST != "testbed" && ::TFC_TEST.find("modshots") != 0 && ::TFC_TEST.find("carry") != 0 && ::TFC_TEST.find("stats") != 0 && ["avanim", "skins", "swings", "carrylook", "carryfit", "carrypose", "carryshow", "probe17", "probe17b", "probe17c", "probe18", "probe18b", "climbpose", "climbreal", "climbrope", "spread", "twinpick", "carrybow", "carryhead", "usepose", "usereal", "usepickc"].find(::TFC_TEST) == null) TfcPlaceTest(self, ::TFC_TEST);
             }
             if (("hudPhase" in ::TfcNet) && ::TfcNet.hudPhase < 4 && ::TfcNet.tick >= 11 + 3 * ::TfcNet.hudPhase) {
                 local ph = ++::TfcNet.hudPhase;
@@ -4157,7 +4213,7 @@ class ZZCoopNet extends SqRootScript
             if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "autotool") try { TfcAutoToolTick(self); } catch (e) { TfcNetLog("ERROR (autotool test): " + e); }
             if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "climbreal") try { TfcClimbRealTick(self); } catch (e) { TfcSlog("climbreal error " + e); }
             if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "climbrope") try { TfcClimbRopeTick(self); } catch (e) { TfcSlog("climbrope error " + e); }
-            if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "usereal") try { TfcUseRealTick(self); } catch (e) { TfcSlog("usereal error " + e); }   // v34
+            if (("TFC_TEST" in getroottable()) && (::TFC_TEST == "usereal" || ::TFC_TEST == "usepickc")) try { TfcUseRealTick(self); } catch (e) { TfcSlog("usereal error " + e); }   // v34
             if (("TFC_TEST" in getroottable()) && ["avanim", "skins", "swings", "carrylook", "carryfit", "carrypose", "carryshow", "probe17", "probe17b", "probe17c", "probe18", "probe18b", "climbpose", "carrybow", "carryhead", "usepose"].find(::TFC_TEST) != null) try { TfcAvAnimTick(self); } catch (e) { TfcSlog("avanim error " + e); }
             if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "testbed" && ::TfcNet.tick == 8) try { TfcTestbed(self); } catch (e) { TfcNetLog("ERROR (testbed): " + e); }
             if (("TFC_TEST" in getroottable()) && (::TFC_TEST == "kit" || ::TFC_TEST == "testbed") && ::TfcNet.tick == 5)   // hands-on sessions: tools for both
@@ -4352,7 +4408,10 @@ class ZZCoopNet extends SqRootScript
         TfcNetLog("pickup: event " + m.event + " " + TfcDescribe(o) + " name " + Object.GetName(o));
         if ((m.event == 2 || m.event == 3) && Object.InheritsFrom(o, "Creature"))
             try { if (TfcBodyEvent(self, m.event, o)) SetOneShotTimer("TfcBodyLetGo", 0.05); } catch (e) { TfcNetLog("ERROR (body): " + e); }
-        else if (m.event == 2 || m.event == 4) try { TfcUsePickup(self, o); } catch (e) { TfcQuiet(e, __WHERE__); }   // v34
+        else if (m.event == 2 || m.event == 4) {
+            try { TfcUsePickup(self, o); } catch (e) { TfcQuiet(e, __WHERE__); }   // v34
+            try { TfcMarkTools(self); } catch (e) { TfcNetLog("ERROR (tools): " + e); }   // v35: a key or lockpick picked up
+        }
         if (::TfcNet.player) try { TfcLootReport(self); } catch (e) { TfcQuiet(e, __WHERE__); }   // a pickup just before the mission ends counts
     }
 

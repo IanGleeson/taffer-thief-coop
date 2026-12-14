@@ -134,3 +134,4 @@ RVA_MP_CAP                 0xF74938C  exe  # v30: int: its size (the motion coun
 RVA_INTARRAY_SIZE          0x0048C50  exe  # v30: bool (dynarray<int> *, n): makes room for n (game allocator); the caller sets the count
 RVA_MOTSET_SETUP           0x0056780  exe  # v30: void (motion set, handle, motion number): per-motion setup after the handle map
 RVA_MOTSET_BUILDMAP        0x0056930  exe  # v30: void (motion set): sizes the motion player and gives every motion with data a handle (end of the set's load)
+RVA_LOCK_KNOB              0x0470BC0  exe  # v35: (lock, float frac): the knob's target angle (the pick code, 0x443890)
