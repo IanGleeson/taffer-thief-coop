@@ -3105,7 +3105,8 @@ function TfcAvApply(av, data)   // the partner's "<skin> <weapon>"
     A.pSkin = p[0]; A.pWeap = p[1];
     try { TfcAvCarry(av, (p.len() > 2) ? p[2].tointeger() : 0); } catch (e) { TfcNetLog("avatar carry: " + e); }
     if (p.len() > 4) try { TfcHeartbeat(av, p[2].tointeger(), p[3].tointeger(), p[4].tointeger()); } catch (e) { TfcNetLog("heartbeat: " + e); }
-    local key = TfcAvLook(av, TfcSkinRow(p[0]), p[1]);
+    // v31: both hands are on the body they carry: no weapon shows (the bow stayed in the left hand, run cb1)
+    local key = TfcAvLook(av, TfcSkinRow(p[0]), (p.len() > 2 && p[2] != "0") ? "none" : p[1]);
     if (key != "") TfcSlog("avatar: partner is " + data + ", " + key);
 }
 
@@ -3160,10 +3161,22 @@ function TfcAvSound(av, schema)
 
 // v17: is the partner walking? (their avatar's position, sampled by our player's 0.25 s poll). A held wind-up or
 // bow draw replays a standing motion and froze the legs; when they move it is let go and the walk goes on.
+// v31: carrying a body, or a bow at rest, the avatar stands and walks with its own motions (the proxy swaps the
+// game's stand / walk: tfcoop_avstyle). Only skins whose mesh holds a bow (not the Hammerite's attached one).
+function TfcAvStyleTick()
+{
+    local A = ::TfcAv, sk = TfcSkinRow(A.pSkin), st = "off";
+    if (::TfcDeath.partnerDead || TfcPartnerAway()) st = "off";
+    else if (A.carryObj && A.standin) st = "carry";
+    else if (A.pWeap == "bow" && sk[3] != sk[2]) st = "bow";
+    if (!("style" in A) || A.style != st) { Debug.Command("tfcoop_avstyle", st); A.style <- st; }
+}
+
 function TfcAvMotionPoll()
 {
     local A = ::TfcAv, av = TfcPartnerAvatar();
     if (!av) return;
+    try { TfcAvStyleTick(); } catch (e) { TfcSlog("avatar style: " + e); }
     local p = Object.Position(av);
     A.moving <- ("lastPos" in A) && (p - A.lastPos).Length() > 0.35;   // over ~1.4 ft/s
     A.lastPos <- p;
@@ -3181,9 +3194,14 @@ function TfcAvMotionPoll()
 }
 
 // What the partner carries: a plain creature with the body's model (TFC_BodyStandIn: no AI, so no guard can find it
-// and it makes no sound), posed by the proxy with the knockout fall (tfcoop_pose), then attached across the
-// avatar's shoulders (CreatureAttachment at the abdomen joint, placed by tfcoop_attachxf; run cp4). It waits out of
-// sight while it falls (the avatar script attaches it 0.7 s later: TfcCarryAttach).
+// and it makes no sound), posed by the proxy (tfcoop_pose; v31: tfccbody, folded at the waist - make_poses.py), then
+// attached over the avatar's right shoulder (CreatureAttachment at the abdomen joint, placed by tfcoop_attachxf),
+// legs down the front, head down the back. It waits out of sight while the pose blends in (attached ~0.75 s later:
+// TfcAvCarryAttach). The avatar holds it with tfcoop_avstyle carry (TfcAvStyleTick).
+// the folded body on the abdomen joint: x forward, y left, z up (ft); heading, pitch, bank (run cb1: at y -0.5 it
+// went through the carrier's neck)
+::TFC_CARRY_XF <- "0 -0.75 1.3 180 0 0";
+::TFC_CARRY_POSE <- "tfccbody";   // its pose (make_poses.py)
 function TfcAvCarryClear()
 {
     local A = ::TfcAv;
@@ -3208,7 +3226,7 @@ function TfcAvCarry(av, o)
     if (model) Property.SetSimple(s, "ModelName", model);
     Object.Teleport(s, Object.Position(av) + vector(0, 0, -60.0), vector(0, 0, 0));
     try { Physics.DeregisterModel(s); } catch (e) {}
-    Debug.Command("tfcoop_pose", s + " crumple, knockout, withsword");
+    Debug.Command("tfcoop_pose", s + " " + ::TFC_CARRY_POSE);   // its last frame stays when the motion ends (run cb1)
     A.carryObj = o; A.standin = s; A.carryPending = 3;   // attached by our player's 0.25 s poll after ~0.75 s (proxies get no timers)
     TfcSlog("avatar: partner carries " + o + " (" + model + "), stand-in " + s + " (local only " + Networking.LocalOnly(s) + ")");
 }
@@ -3222,13 +3240,49 @@ function TfcAvCarryAttach(av)
     TfcSlog("avatar: stand-in " + A.standin + " physics " + had + " -> " + Physics.HasPhysics(A.standin));
     local l = Link.Create("CreatureAttachment", av, A.standin);
     LinkTools.LinkSetData(l, "Joint", 3);   // abdomen
-    Debug.Command("tfcoop_attachxf", l + " -0.45 0 1.6 90 0 180");   // across the shoulders, face down
+    Debug.Command("tfcoop_attachxf", l + " " + ::TFC_CARRY_XF);   // v31: over the right shoulder
     A.carryLink = l;
 }
 
-function TfcAvAction(data)   // the partner's swing: windup / attack / end
+// v31: the drawn bow aims where the partner looks: 7 held poses (make_poses.py tfcaim0..6), 60 deg down to 60 up.
+// The partner's script sends its view's pitch with the draw ("windup <up>") and again while it holds it ("aim <up>").
+function TfcAimTag(up)
 {
+    local i = (up / 20.0 + 3.5).tointeger();
+    return "tfcaim" + ((i < 0) ? 0 : (i > 6) ? 6 : i);
+}
+function TfcAimUp()   // our view's pitch, degrees up
+{
+    local pt = Camera.GetFacing().y;
+    if (pt > 180) pt -= 360;
+    return -pt;
+}
+function TfcAimPoll(plr)   // while we hold the bow drawn: the pitch, when it changed by 6 deg or more
+{
+    local A = ::TfcAv;
+    if (!("drawing" in A) || !A.drawing) return;
+    if (TfcWeaponKind() != "bow") { A.drawing = false; return; }   // put away or switched without loosing
+    local up = TfcAimUp();
+    if (fabs(up - A.aimSent) < 6.0) return;
+    A.aimSent = up;
+    Networking.Broadcast(plr, "TfcAvAct", false, format("aim %.0f", up));
+}
+
+function TfcAvAction(data)   // the partner's swing: windup / attack / end (v31: windup and aim carry the bow's pitch)
+{
+    local w = split(data, " "), up = (w.len() > 1) ? w[1].tofloat() : 0.0;
+    data = (w.len() > 0) ? w[0] : "";
     local A = ::TfcAv, tags = TfcSkinRow(A.pSkin)[4], bow = A.pWeap == "bow";
+    if (data == "aim") {
+        if (bow && ("holding" in A) && A.holding) {
+            local t = TfcAimTag(up);
+            if (!("aimTag" in A) || t != A.aimTag) {
+                Debug.Command("tfcoop_avtags", "then " + t); A.aimTag <- t;
+                if ("TFC_TEST" in getroottable()) TfcSlog(format("avatar: partner aims %.0f deg up -> %s", up, t));
+            }
+        }
+        return;
+    }
     local moving = ("moving" in A) && A.moving;
     if (!("holding" in A)) A.holding <- false;
     local av = TfcPartnerAvatar(), sk = TfcSkinRow(A.pSkin);
@@ -3246,7 +3300,11 @@ function TfcAvAction(data)   // the partner's swing: windup / attack / end
     if (data == "attack") TfcAvSound(av, bow ? "bowtwang_player" : (A.pWeap == "blackjack") ? "bjack_swing" : ["sword_swing_S", "sword_swing_M", "sword_swing_L"][A.dir % 3]);
     if (data == "windup") {
         if (!moving) {   // walking: no stance, the walk goes on
-            Debug.Command("tfcoop_avtags", bow ? "hold rangedcombat, withbow" : "hold stand, meleecombat, " + tags);
+            if (bow) {   // v31
+                A.aimTag <- TfcAimTag(up); Debug.Command("tfcoop_avtags", "seq tfcbdraw|" + A.aimTag);
+                if ("TFC_TEST" in getroottable()) TfcSlog(format("avatar: partner draws, %.0f deg up -> %s", up, A.aimTag));
+            }
+            else Debug.Command("tfcoop_avtags", "hold stand, meleecombat, " + tags);
             A.holding = true;
         }
     } else if (data == "attack") {
@@ -3312,7 +3370,10 @@ function TfcClimbFaceTick()
         }
         if (found) s = format("%.2f %.2f", bx, by);
     }
-    if (s != C.sent) { C.sent = s; Debug.Command("tfcoop_climbto", s); }
+    if (s != C.sent) {
+        C.sent = s; Debug.Command("tfcoop_climbto", s);
+        if (("TFC_TEST" in getroottable()) && ::TFC_TEST.find("climb") == 0) TfcSlog("climb: the partner's avatar faces " + s);
+    }
 }
 
 function TfcAvAnimSay(s) { TfcSlog("avanim: " + s); }
@@ -3344,6 +3405,41 @@ function TfcClimbRealTick(plr)
         if (cl != C.cl) { TfcSlog("climbreal: climbing object " + C.cl + " -> " + cl + " at " + Object.Position(plr)); C.cl = cl; }
     }
 }
+// test=climbrope (v31): a hands-on rope climb (coop_run `menu manual shots test=climbrope`). Both copies let rope arrows
+// stick in stone as well as wood (the extras test's way), the client gets 4 rope arrows and steps 8 ft ahead, the host
+// stands 15 ft ahead turned round and turns to the partner's avatar every second. Both copies log every rope that
+// appears and whether it counts as "climbable" (what the facing lock looks for).
+function TfcClimbRopeTick(plr)
+{
+    local me = TfcMe(), t = ::TfcNet.tick;
+    if (!("climbrope" in ::TfcNet)) ::TfcNet.climbrope <- { seen = [], spot = null };
+    local C = ::TfcNet.climbrope;
+    if (t == 5) {
+        foreach (m in ::TFC_MATS) { local a = Object.Named(m); if (a) try { Property.SetSimple(a, "CanAttach", true); } catch (e) {} }
+        local arch = Object.Named("ropearrow");
+        if (me == 2 && arch) for (local i = 0; i < 4; i++) Container.Add(Object.Create(arch), plr, 0, 1);
+        TfcSlog("climbrope: rope arrows stick in stone too" + ((me == 2) ? ", client has 4 (" + arch + ")" : ""));
+    }
+    if (t == 8 && me == 2) Object.Teleport(plr, Object.ObjectToWorld(plr, vector(8.0, 0, 0)), Object.Facing(plr));
+    if (t == 9 && me == 1) {
+        C.spot = Object.ObjectToWorld(plr, vector(15.0, 0, 0));   // 18 ft dropped the host out of the map (run crr1)
+        Object.Teleport(plr, C.spot, vector(0, 0, Object.Facing(plr).z + 180.0));
+        TfcSlog("climbrope: host at " + C.spot);
+    }
+    if (me == 1 && t > 10 && C.spot) {
+        local av = TfcPartnerAvatar();
+        if (av) { local a = Object.Position(av); Object.Teleport(plr, C.spot, vector(0, 0, atan2(a.y - C.spot.y, a.x - C.spot.x) * 57.29578)); }
+    }
+    if (t > 10 && t % 2 == 0) {
+        local rope = Object.Named("RopeArrowRope"), clim = Object.Named("climbable");
+        for (local o = 1; o < 8192 && rope; o++) {
+            if (!Object.Exists(o) || !Object.InheritsFrom(o, rope) || C.seen.find(o) != null) continue;
+            C.seen.append(o);
+            TfcSlog(format("climbrope: rope %d (%s) at %s, climbable %s", o, Object.GetName(Object.Archetype(o)), Object.Position(o) + "", (clim && Object.InheritsFrom(o, clim)) + ""));
+        }
+    }
+}
+
 function TfcAvAnimTick(plr)
 {
     local me = TfcMe(), t = ::TfcNet.tick;
@@ -3406,6 +3502,15 @@ function TfcAvAnimTick(plr)
         if (::TFC_TEST == "carryshow")   // the real thing: the client picks a body up, the host looks from three sides
             ::TFC_AVANIM = [["swing", "-"], ["bodyprep", "-"], ["clientfrob", "-"], ["view", "front"], ["view", "side"], ["view", "back"],
                             ["clientdrop", "-"], ["view", "front"]];
+        if (::TFC_TEST == "carrybow")   // v31: the client carries a body (still, walking), then its bow (at rest, walking,
+            // drawn, aimed level / up / down); the harness (coop_run carrybow) walks, draws and looks with the client
+            ::TFC_AVANIM = [["swing", "-"], ["bodyprep", "-"], ["clientfrob", "-"], ["view", "front"], ["view", "side"],
+                            ["wait", "-"], ["wait", "-"], ["view", "front"], ["view", "back"],
+                            ["view", "side 9"], ["view", "front"], ["view", "side 9"], ["clientdrop", "-"],
+                            ["view", "front"], ["view", "side"], ["view", "side 9"], ["view", "side 8"], ["wait", "-"], ["wait", "-"], ["wait", "-"]];
+        if (::TFC_TEST == "carryhead")   // v31: the carried body's head jiggles (the user, runs cb1-cb4): picture bursts
+            ::TFC_AVANIM = [["swing", "-"], ["bodyprep", "-"], ["clientfrob", "-"], ["view", "back 5"], ["wait", "-"],
+                            ["view", "side 5"], ["wait", "-"], ["view", "front 5"], ["clientdrop", "-"]];
         if (::TFC_TEST == "climbpose")   // v30: the climbing motions on the partner's avatar (side and front)
             ::TFC_AVANIM = [["swing", "-"], ["view", "side 6"], ["tags", "hold crumple, die, withsword"], ["tags", "hold tfcclimb"],
                             ["view", "front 6"], ["tags", "hold tfcclimb"], ["view", "side 6"], ["tags", "hold tfchang"],
@@ -3460,7 +3565,7 @@ function TfcAvAnimTick(plr)
         TfcAvAnimSay(format("phase %d %s %s (%s) model %s", i + 1, kind, sk[0], sk[1], bow ? sk[3] : sk[2]));
         return;
     }
-    if (kind != "tags" && kind != "swing") Debug.Command("tfcoop_avtags", "off");
+    if (kind != "tags" && kind != "swing" && ["carrybow", "carryhead"].find(::TFC_TEST) == null) Debug.Command("tfcoop_avtags", "off");   // carrybow: the game drives the avatar
     if (kind == "kogod") {   // knock out the guard nearest the avatar (the real one), note his motion as he falls
         local best = 0, bd = 1e9, ap = Object.Position(av);
         for (local j = 2; j < 6000; j++) {
@@ -3552,6 +3657,16 @@ function TfcAvAnimTick(plr)
         Object.Teleport(plr, hp, vector(0, 0, atan2(c.y - hp.y, c.x - hp.x) * 57.29578));
         Debug.Command("tfcoop_attachxf", A.carryLink + " " + xf);
         res = view + " view";
+    } else if (kind == "cpose") {   // the partner's carried body posed and placed another way: "<motion>|<attachxf>"
+        local w = split(arg, "|"), T = ::TfcAv;
+        ::TFC_CARRY_POSE = w[0]; ::TFC_CARRY_XF = w[1];
+        Debug.Command("tfcoop_pose", T.standin + " " + w[0]);
+        try { Physics.DeregisterModel(T.standin); } catch (e) {}
+        Debug.Command("tfcoop_attachxf", T.carryLink + " " + w[1]);
+        res = "stand-in " + T.standin + " link " + T.carryLink;
+    } else if (kind == "cxf") {   // the partner's carried body (TfcAvCarryAttach's link) placed another way
+        Debug.Command("tfcoop_attachxf", ::TfcAv.carryLink + " " + arg);
+        res = "carry link " + ::TfcAv.carryLink;
     } else if (kind == "xf") {
         Debug.Command("tfcoop_attachxf", A.carryLink + " " + arg);
         res = "link " + A.carryLink;
@@ -3624,6 +3739,9 @@ class ZZCoopNet extends SqRootScript
     {
         if (!Networking.IsMultiplayer() || Networking.NumPlayers() < 2) return;
         TfcAvSend(self, false);   // the weapon first, so the right motion is picked
+        local A = ::TfcAv, bow = TfcWeaponKind() == "bow";
+        A.drawing <- bow && what == "windup";   // v31: the bow's pitch goes with the draw, then while it is held
+        if (A.drawing) { A.aimSent <- TfcAimUp(); what = format("windup %.0f", A.aimSent); }
         Networking.Broadcast(self, "TfcAvAct", false, what);
         if (("TFC_TEST" in getroottable()) && (::TFC_TEST == "avanim" || ::TFC_TEST == "swings" || ::TFC_TEST.find("combat") == 0)) TfcSlog("avatar: we swing (" + what + ", " + TfcWeaponKind() + ")");
     }
@@ -3704,6 +3822,7 @@ class ZZCoopNet extends SqRootScript
             try { TfcSyncPoll(); } catch (e) { TfcNetLog("sync poll error " + e); }   // 0.4.1
             try { TfcAvSend(self, false); } catch (e) {}
             try { TfcAvMotionPoll(); } catch (e) {}
+            try { TfcAimPoll(self); } catch (e) {}   // v31
             try { TfcKoSource(); } catch (e) {}   // v18: the knockout stand-in keeps closer to the partner (was once a second)
             if (::TfcAv.carryPending > 0 && --::TfcAv.carryPending == 0) try { TfcAvCarryAttach(TfcPartnerAvatar()); } catch (e) { TfcSlog("avatar carry attach: " + e); }
             SetOneShotTimer("TfcLidPoll", 0.25);
@@ -3790,7 +3909,7 @@ class ZZCoopNet extends SqRootScript
                         Object.Teleport(self, Object.ObjectToWorld(self, vector(8.0, 0, 0)), Object.Facing(self));
                         TfcSlog("hud test: client stepped 8 ft ahead");
                     } else if (::TFC_TEST == "hud") { ::TfcNet.hudPhase <- 0; ::TfcNet.hudH <- Object.Facing(self).z; }
-                } else if (::TFC_TEST != "econ" && ::TFC_TEST.find("combat") != 0 && ::TFC_TEST.find("extras") != 0 && ::TFC_TEST != "kit" && ::TFC_TEST != "testbed" && ::TFC_TEST.find("modshots") != 0 && ::TFC_TEST.find("carry") != 0 && ::TFC_TEST.find("stats") != 0 && ["avanim", "skins", "swings", "carrylook", "carryfit", "carrypose", "carryshow", "probe17", "probe17b", "probe17c", "probe18", "probe18b", "climbpose", "climbreal", "spread", "twinpick"].find(::TFC_TEST) == null) TfcPlaceTest(self, ::TFC_TEST);
+                } else if (::TFC_TEST != "econ" && ::TFC_TEST.find("combat") != 0 && ::TFC_TEST.find("extras") != 0 && ::TFC_TEST != "kit" && ::TFC_TEST != "testbed" && ::TFC_TEST.find("modshots") != 0 && ::TFC_TEST.find("carry") != 0 && ::TFC_TEST.find("stats") != 0 && ["avanim", "skins", "swings", "carrylook", "carryfit", "carrypose", "carryshow", "probe17", "probe17b", "probe17c", "probe18", "probe18b", "climbpose", "climbreal", "climbrope", "spread", "twinpick", "carrybow", "carryhead"].find(::TFC_TEST) == null) TfcPlaceTest(self, ::TFC_TEST);
             }
             if (("hudPhase" in ::TfcNet) && ::TfcNet.hudPhase < 4 && ::TfcNet.tick >= 11 + 3 * ::TfcNet.hudPhase) {
                 local ph = ++::TfcNet.hudPhase;
@@ -3808,7 +3927,8 @@ class ZZCoopNet extends SqRootScript
             if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "doorsync") try { TfcDoorSyncTick(self); } catch (e) { TfcNetLog("doorsync error " + e); }
             if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "autotool") try { TfcAutoToolTick(self); } catch (e) { TfcNetLog("autotool test error " + e); }
             if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "climbreal") try { TfcClimbRealTick(self); } catch (e) { TfcSlog("climbreal error " + e); }
-            if (("TFC_TEST" in getroottable()) && ["avanim", "skins", "swings", "carrylook", "carryfit", "carrypose", "carryshow", "probe17", "probe17b", "probe17c", "probe18", "probe18b", "climbpose"].find(::TFC_TEST) != null) try { TfcAvAnimTick(self); } catch (e) { TfcSlog("avanim error " + e); }
+            if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "climbrope") try { TfcClimbRopeTick(self); } catch (e) { TfcSlog("climbrope error " + e); }
+            if (("TFC_TEST" in getroottable()) && ["avanim", "skins", "swings", "carrylook", "carryfit", "carrypose", "carryshow", "probe17", "probe17b", "probe17c", "probe18", "probe18b", "climbpose", "carrybow", "carryhead"].find(::TFC_TEST) != null) try { TfcAvAnimTick(self); } catch (e) { TfcSlog("avanim error " + e); }
             if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "testbed" && ::TfcNet.tick == 8) try { TfcTestbed(self); } catch (e) { TfcNetLog("testbed error " + e); }
             if (("TFC_TEST" in getroottable()) && (::TFC_TEST == "kit" || ::TFC_TEST == "testbed") && ::TfcNet.tick == 5)   // hands-on sessions: tools for both
                 foreach (a in ["lockpicksm", "lockpicklg", "flashbomb", "mine", "Noise", "ropearrow"]) {

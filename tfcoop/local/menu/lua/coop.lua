@@ -247,13 +247,16 @@ function coop.refresh_open()
     kex.execute("tfcoop_scan r")
 end
 
--- v29: a greyed open game: say why it can't be joined from here
-function coop.open_why(i)
+-- v29: a greyed open game: say why it can't be joined from here (by its lobby: the list is searched again every 10 s)
+function coop.open_why(a)
     local st = tfcoop.state
-    local g = st ~= nil and st.open ~= nil and st.open[i] or nil
-    if g ~= nil then
-        tfcoop.notice = g.n .. ": " .. g.why
-        coop.refresh()
+    if st == nil or st.open == nil then return end
+    for _, g in ipairs(st.open) do
+        if g.a == a then
+            tfcoop.notice = g.n .. ": " .. g.why
+            coop.refresh()
+            return
+        end
     end
 end
 
@@ -759,7 +762,7 @@ local function open_games_html(st)
                     .. '<coop_rowval>' .. esc(what) .. ping .. '</coop_rowval></coop_row>'
             else
                 local note = g.own and "your own game" or "can't join"
-                rows = rows .. '<coop_row class="off" onclick="coop.open_why(' .. tostring(i) .. ')">' .. esc(g.n)
+                rows = rows .. '<coop_row class="off" onclick="coop.open_why(\'' .. esc(g.a) .. '\')">' .. esc(g.n)
                     .. '<coop_rowval>' .. esc(what) .. ', ' .. note .. '</coop_rowval></coop_row>'
             end
         end

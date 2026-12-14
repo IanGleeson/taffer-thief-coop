@@ -1237,9 +1237,10 @@ static void __cdecl CmdBodies(const char *arg);
 static void __cdecl CmdBodyFall(const char *arg);
 static void __cdecl CmdAvTags(const char *arg);
 static void __cdecl CmdClimbTo(const char *arg);   // v30
+static void __cdecl CmdAvStyle(const char *arg);   // v31
 static void __cdecl CmdAttachXf(const char *arg);
 static void __cdecl CmdPose(const char *arg);
-static DarkCmd g_cmds[31] = {
+static DarkCmd g_cmds[32] = {
     { "tfcoop_hold_death", 5, 0, (void *)CmdHoldDeath, "Co-op: 1 keeps the mission going while the local player is dead", 0xFFFFFFFFull },
     { "tfcoop_revive",     0, 0, (void *)CmdRevive,    "Co-op: bring the dead local player back to standing", 0xFFFFFFFFull },
     { "tfcoop_unfade",     0, 0, (void *)CmdUnfade,    "Co-op: lift the death fade-out (dead player watching the other)", 0xFFFFFFFFull },
@@ -1270,7 +1271,8 @@ static DarkCmd g_cmds[31] = {
     { "tfcoop_pose",       5, 0, (void *)CmdPose,      "Co-op (mission script): a creature without AI plays motion tags: tfcoop_pose <obj> <tags>", 0xFFFFFFFFull },
     { "tfcoop_attachxf",   5, 0, (void *)CmdAttachXf,  "Co-op (mission script): placement of a CreatureAttachment: <link> <x> <y> <z> <heading> <pitch> <bank>", 0xFFFFFFFFull },
     { "tfcoop_climbto",    5, 0, (void *)CmdClimbTo,   "Co-op (mission script): the partner's avatar faces <x> <y> while climbing (\"-\" = nothing near)", 0xFFFFFFFFull },
-    { "tfcoop_avtags",     5, 0, (void *)CmdAvTags,    "Co-op (mission script): the partner's avatar plays motion tags: tfcoop_avtags once|hold|off <tags>", 0xFFFFFFFFull },
+    { "tfcoop_avtags",     5, 0, (void *)CmdAvTags,    "Co-op (mission script): the partner's avatar plays motion tags: tfcoop_avtags once|hold|off <tags>, seq <once>|<then held>, then <held>", 0xFFFFFFFFull },
+    { "tfcoop_avstyle",    5, 0, (void *)CmdAvStyle,   "Co-op (mission script): how the partner's avatar stands and walks: tfcoop_avstyle carry|bow|off", 0xFFFFFFFFull },
 };
 
 // The Kex console (kex.execute from the menu's Lua, the ~ console) has its own command list and doesn't
@@ -1606,20 +1608,53 @@ static void __cdecl CmdBodyFall(const char *arg)   // mission script: this body 
 
 // Avatar motion tests (v17 research): the partner's avatar (a player ghost) plays the given tags, once (the
 // original picks again when the motion is done) or held (played again each time it ends).
-static char g_avTags[128];
-static volatile int g_avNew, g_avHold, g_avOnce;
+// v31: "seq <A>|<B>" plays A once, then holds B (the bow: the draw, then the aim); "then <B>" changes what is held
+// after it (or, once B is held, switches to it at once): the aim follows the partner's view while they hold the draw.
+static char g_avTags[128], g_avNext[128];
+static volatile int g_avNew, g_avHold, g_avOnce, g_avKick;
 static volatile unsigned long g_avPlayed;
 static void __cdecl CmdAvTags(const char *arg)
 {
     const char *p = arg ? arg : "";
     while (*p == ' ') p++;
-    int hold = !strncmp(p, "hold", 4), off = !strncmp(p, "off", 3);
+    int hold = !strncmp(p, "hold", 4), off = !strncmp(p, "off", 3), seq = !strncmp(p, "seq", 3), then = !strncmp(p, "then", 4);
     while (*p && *p != ' ') p++;
     while (*p == ' ') p++;
-    if (off || !*p) { g_avHold = 0; g_avNew = 0; g_avOnce = 0; g_avTags[0] = 0; Log("avatar: motion test off"); return; }
-    strncpy(g_avTags, p, sizeof g_avTags - 1); g_avTags[sizeof g_avTags - 1] = 0;
+    if (off || !*p) {
+        if (g_avTags[0]) g_avKick = 1;   // v31: the game's own pick (or the style's) at once, not when the held motion ends
+        g_avHold = 0; g_avNew = 0; g_avOnce = 0; g_avTags[0] = 0; g_avNext[0] = 0; Log("avatar: motion test off"); return;
+    }
+    if (then) {
+        if (g_avNext[0]) { strncpy_s(g_avNext, sizeof g_avNext, p, _TRUNCATE); return; }   // a seq queued or still in its first part
+        if (!g_avHold || !strcmp(g_avTags, p)) return;   // nothing held (it was let go), or no change
+        strncpy_s(g_avTags, sizeof g_avTags, p, _TRUNCATE); g_avNew = 1;
+        return;
+    }
+    g_avNext[0] = 0;
+    if (seq) {
+        const char *bar = strchr(p, '|');
+        if (!bar) { Log("avatar: seq without '|': '%s'", p); return; }
+        size_t n = (size_t)(bar - p); if (n > sizeof g_avTags - 1) n = sizeof g_avTags - 1;
+        memcpy(g_avTags, p, n); g_avTags[n] = 0;
+        strncpy_s(g_avNext, sizeof g_avNext, bar + 1, _TRUNCATE);
+        g_avHold = 0; g_avNew = 1;
+        Log("avatar: next motion '%s', then '%s' held", g_avTags, g_avNext);
+        return;
+    }
+    strncpy_s(g_avTags, sizeof g_avTags, p, _TRUNCATE);
     g_avHold = hold; g_avNew = 1;
     Log("avatar: next motion '%s' (%s)", g_avTags, hold ? "held" : "once");
+}
+
+// v31: how the partner's avatar stands and walks while it carries a body or holds a bow: the game's "stand" and
+// "locomote" picks become our motions (make_poses.py: tfccstnd / tfccwalk, tfcbstnd / tfcbwalk). Crouching, jumping
+// and leaning keep the game's own.
+static volatile int g_avStyle;   // 0 none, 1 carry, 2 bow
+static const char *g_avStyleCur;   // the style motion the partner's avatar plays now (NULL: the game's, or climbing)
+static void __cdecl CmdAvStyle(const char *arg)
+{
+    int st = !arg ? 0 : !strncmp(arg, "carry", 5) ? 1 : !strncmp(arg, "bow", 3) ? 2 : 0;
+    if (st != g_avStyle) { g_avStyle = st; g_avKick = 1; Log("avatar: style %s", st == 1 ? "carry" : st == 2 ? "bow" : "off"); }
 }
 
 // v17: where an object attached to a creature joint sits. The CreatureAttachment relation ([0x1507D80],
@@ -1655,11 +1690,13 @@ static void __cdecl CmdAttachXf(const char *arg)
 // play function 0x193650(ghost, tags), which only reads the coordinator at ghost+0x70 on the tags path.
 typedef struct { int obj; void *cr; unsigned char *rec; } PoseRec;
 static PoseRec g_pose[16];
+static int AvMotReady(void);
 static void __cdecl CmdPose(const char *arg)
 {
     int obj = 0, n = 0;
     if (!arg || sscanf_s(arg, "%d %n", &obj, &n) < 1 || obj <= 0 || !arg[n]) { Log("pose: bad arguments '%s'", arg ? arg : ""); return; }
     const char *tags = arg + n;
+    AvMotReady();   // v31: the carried body's pose (tfccbody) is ours
     __try {
         unsigned char *mgr = *(unsigned char **)(g_img + RVA_CREATURE_MGR);
         if (!mgr) { Log("pose: no creature manager"); return; }
@@ -1695,7 +1732,7 @@ static void __cdecl CmdPose(const char *arg)
     } __except (EXCEPTION_EXECUTE_HANDLER) { Log("pose: %d - exception", obj); }
 }
 
-// --- v30: the partner's avatar climbs (analysis/climbing.md) ------------------------------------------------------
+// --- v30: the partner's avatar climbs (analysis/climbing.md); v31: carries bodies and holds the bow -----------------
 // Thief's motion database has no climbing motion for humans, so a climbing partner (player mode 3) stood upright
 // in the air or walked in it. tfcoop.kpf carries two motions (make_climb.py: motions/tfcclimb = hand over hand,
 // tfcchold = hanging on). They are added to the LOADED database here, with the engine's own builder calls, so no
@@ -1733,6 +1770,20 @@ static const unsigned char MOT_CHK_ADDSCH[] = { 0x48, 0x8B, 0xC4, 0x48, 0x89, 0x
 static const unsigned char MOT_CHK_ADDINFO[] = { 0x48, 0x89, 0x5C, 0x24, 0x08, 0x57, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8D, 0x59, 0x18, 0x48, 0x8B };
 static const unsigned char MOT_CHK_REBITS[] = { 0x48, 0x89, 0x5C, 0x24, 0x10, 0x48, 0x89, 0x6C, 0x24, 0x18, 0x48, 0x89, 0x74, 0x24, 0x20, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xEC, 0x30, 0x4C, 0x63, 0x61, 0x20 };
 static const unsigned char MOT_CHK_GETADD[] = { 0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x18, 0x55, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x8D, 0xA8, 0xF8, 0xFE, 0xFF };
+
+// Our motions (make_climb.py, make_poses.py): tag the hook (or a script) asks for -> motion file, frames. A tag is
+// asked for by nothing else, so no AI can pick these. Every name fits 15 characters.
+typedef struct { const char *tag; const char *motion; int frames; } AvMot;
+static const AvMot g_avMots[] = {
+    { "TfcClimb", "tfcclimb", 30 }, { "TfcHang", "tfcchold", 60 },          // climbing (v30): hand over hand, hanging on
+    { "tfccbody", "tfccbody", 30 },                                         // v31: the carried body, folded over the shoulder
+    { "tfccstnd", "tfccstnd", 60 }, { "tfccwalk", "tfccwalk", 31 },         // the carrier standing, walking
+    { "tfcbstnd", "tfcbstnd", 60 }, { "tfcbwalk", "tfcbwalk", 31 },         // the bow at rest, upright at the side
+    { "tfcbdraw", "tfcbdraw", 76 },                                         // the draw (the archers' own)
+    { "tfcaim0", "tfcaim0", 10 }, { "tfcaim1", "tfcaim1", 10 }, { "tfcaim2", "tfcaim2", 10 }, { "tfcaim3", "tfcaim3", 10 },
+    { "tfcaim4", "tfcaim4", 10 }, { "tfcaim5", "tfcaim5", 10 }, { "tfcaim6", "tfcaim6", 10 },   // aimed 60 deg down .. 60 up
+};
+#define AV_MOTS ((int)(sizeof g_avMots / sizeof g_avMots[0]))
 
 static void *g_climbDb;          // the database our schemas went into
 static int g_climbCount;         // its schema count right after (a reload starts lower)
@@ -1784,7 +1835,7 @@ static int MotAddOne(void *db, void **vt, const char *tag, const char *motion, i
 
 // v30: our two climbing motions join the motion set at the end of its load, just before it sizes the motion player
 // and hands out handles (0x56930): then the game registers them like its own motions. (Added later, the player's
-// array is full - run cl13: 554 of 554.) The tags and schemas are added later, in ClimbReady.
+// array is full - run cl13: 554 of 554.) The tags and schemas are added later, in AvMotReady.
 static const unsigned char MOTSET_BUILDMAP_BYTES[6] = { 0x40, 0x53, 0x56, 0x57, 0x41, 0x54 };   // push rbx/rsi/rdi/r12
 static volatile int g_climbMotionsIn;
 static void __cdecl MotSetBuildHook(unsigned char *set)
@@ -1793,17 +1844,20 @@ static void __cdecl MotSetBuildHook(unsigned char *set)
         if (!set || set != *(unsigned char **)(g_img + RVA_MOTION_SET)) return;
         void **vt = *(void ***)set;
         if (memcmp(vt[19], MOT_CHK_GETADD, sizeof MOT_CHK_GETADD) != 0) { Log("climb: GetOrAddMotion isn't the expected code - no climbing motions"); return; }
-        static const struct { const char *name; int frames; } mots[2] = { { "tfcclimb", 30 }, { "tfcchold", 60 } };
-        for (int i = 0; i < 2; i++) {
+        for (int i = 0; i < AV_MOTS; i++) {
             char nm[16]; unsigned char info[0x18]; int num = -1;
-            MotName(nm, mots[i].name);
+            MotName(nm, g_avMots[i].motion);
             memset(info, 0, sizeof info);
             *(unsigned short *)(info + 4) = 500;
-            *(float *)(info + 0x14) = (float)mots[i].frames / 30.0f;
+            *(float *)(info + 0x14) = (float)g_avMots[i].frames / 30.0f;
             int ok = ((int (*)(void *, const char *, void *, int *))vt[19])(set, nm, info, &num);
             unsigned char *e = num >= 0 ? *(unsigned char **)(set + 0xB4) + (size_t)num * 0x80 : NULL;
-            Log("climb: motion %s joins the motion set as %d (%s)", mots[i].name, num, ok && e && *(void **)(e + 0x68) ? "data loaded" : "NO DATA");
+            int data = ok && e && *(void **)(e + 0x68);
+            float fr = data ? *(float *)(e + 8) : 0.0f;
+            if (!data || (int)fr != g_avMots[i].frames)
+                Log("avatar motions: %s joins the motion set as %d (%s, %.0f frames, the table says %d)", g_avMots[i].motion, num, data ? "data loaded" : "NO DATA", fr, g_avMots[i].frames);
         }
+        Log("avatar motions: %d motions joined the motion set", AV_MOTS);
         g_climbMotionsIn = 1;
     } __except (EXCEPTION_EXECUTE_HANDLER) { Log("climb: adding the motions at load faulted"); }
 }
@@ -1929,8 +1983,8 @@ static void ClimbDiag(void *db)
     } __except (EXCEPTION_EXECUTE_HANDLER) { Log("climb: diagnosis faulted"); }
 }
 
-// Called by GhostTagsHook for player ghosts (game thread): 1 when the climbing schemas are in the database.
-static int ClimbReady(void)
+// Called by GhostTagsHook for player ghosts (game thread): 1 when our schemas are in the database.
+static int AvMotReady(void)
 {
     if (g_climbState < 0) return 0;
     void *db = NULL;
@@ -1972,33 +2026,34 @@ static int ClimbReady(void)
                 }
             }
         }
-        static const char *const ours[2] = { "TfcClimb", "TfcHang" };
-        int raw[2] = { -1, -1 }, rt[2] = { -1, -1 };
+        int raw[AV_MOTS], rt[AV_MOTS], need = 0;
         unsigned char act[8]; int one = 1; float w0 = 0.0f; memcpy(act, &one, 4); memcpy(act + 4, &w0, 4);   // as Stand / Locomote
         unsigned char *map = (unsigned char *)db + 0x40;   // the database's tag names: +4 first id, +8 entries, +0x10 count
-        for (int i = 0; i < 2; i++) {
-            char nm[16]; MotName(nm, ours[i]);
+        for (int i = 0; i < AV_MOTS; i++) {
+            const char *tag = g_avMots[i].tag;
+            char nm[16]; MotName(nm, tag); raw[i] = rt[i] = -1;
             ((RegTagFn)vt[6])(db, nm, act);
             ((GetTagIdFn)vt[2])(db, nm, &raw[i]);
             unsigned char *rec = ((TagTypeFn)(g_img + RVA_TAG_TYPE))(nm, 1);
             rt[i] = rec ? *(int *)(rec + 0x18) : -1;
             int base = *(int *)(map + 4), cnt = *(int *)(map + 0x10);
             unsigned char *entry = (raw[i] >= base && raw[i] - base < cnt) ? (*(unsigned char ***)(map + 8))[raw[i] - base] : NULL;
-            if (!entry || _strnicmp((const char *)entry, ours[i], 15) != 0 || rt[i] < 0) {
-                Log("climb: tag %s: name entry %p, registry id %d - partner climbing poses stay off", ours[i], entry, rt[i]);
+            if (!entry || _strnicmp((const char *)entry, tag, 15) != 0 || rt[i] < 0) {
+                Log("climb: tag %s: name entry %p, registry id %d - partner climbing poses stay off", tag, entry, rt[i]);
                 g_climbState = -1; return 0;
             }
             *(int *)(entry + 0x10) = rt[i];   // AddSchema reads the key's id here
+            if (rt[i] + 1 > need) need = rt[i] + 1;
         }
         {   // AddSchema adds the key's weight from the tag info array BY ID: grow it past the registry ids
-            int need = (rt[0] > rt[1] ? rt[0] : rt[1]) + 1, grew = 0;
+            int grew = 0;
             unsigned char none[8] = { 0 };
             while (*(int *)(tagdb + 0x20) < need && grew < 4096) { ((AddInfoFn)tvt[2])(tagdb, none); grew++; }
             if (*(int *)(tagdb + 0x20) < need) { Log("climb: tag info array stuck at %d (need %d)", *(int *)(tagdb + 0x20), need); g_climbState = -1; return 0; }
             // the table of action tags is built once at load and sized to the largest id: rebuild it with ours in
             ((RebitsFn)tvt[7])(tagdb, (unsigned char *)db + 0x78);
-            Log("climb: %d actors, %d schemas; TfcClimb raw %d -> id %d, TfcHang raw %d -> id %d; tag info grown by %d",
-                actors, *(int *)((unsigned char *)db + 0xA0), raw[0], rt[0], raw[1], rt[1], grew);
+            Log("avatar motions: %d actors, %d schemas; %d tags (TfcClimb raw %d -> id %d, last raw %d -> id %d); tag info grown by %d",
+                actors, *(int *)((unsigned char *)db + 0xA0), AV_MOTS, raw[0], rt[0], raw[AV_MOTS - 1], rt[AV_MOTS - 1], grew);
         }
         if (actors < 1) { g_climbState = -1; return 0; }
         int first = *(int *)((unsigned char *)db + 0xA0);
@@ -2011,8 +2066,9 @@ static int ClimbReady(void)
                 free(t);
             }
         }
-        ok = MotAddOne(db, vt, "TfcClimb", mClimb, 30, actors);
-        ok = MotAddOne(db, vt, "TfcHang", mHang, 60, actors) && ok;
+        ok = 1;
+        for (int i = 0; i < AV_MOTS && ok; i++)
+            ok = MotAddOne(db, vt, g_avMots[i].tag, i == 0 ? mClimb : i == 1 ? mHang : g_avMots[i].motion, g_avMots[i].frames, actors);
         ok = ok && ClimbUseController(db, first, *(int *)((unsigned char *)db + 0xA0));
     } __except (EXCEPTION_EXECUTE_HANDLER) { Log("climb: adding the climbing motions faulted - partner climbing poses stay off"); g_climbState = -1; return 0; }
     if (!ok) { g_climbState = -1; Log("climb: the database didn't take the climbing schemas - partner climbing poses stay off"); return 0; }
@@ -2071,12 +2127,17 @@ static ULONG_PTR __cdecl GhostTagsHook(unsigned char *g, int motionDone)
         if (g_avOnce) {   // keep it until it ends (the original would cut it off with "stand" right away)
             if (!motionDone) return 1;
             g_avOnce = 0;
-            return 0;
+            if (g_avNext[0]) {   // v31: seq: now the held part
+                strncpy_s(g_avTags, sizeof g_avTags, g_avNext, _TRUNCATE); g_avNext[0] = 0; g_avHold = 1;
+                if (++g_avPlayed <= 200) Log("avatar: %d holds '%s'", *(int *)g, g_avTags);
+                return (ULONG_PTR)g_avTags;
+            }
+            motionDone = 1;   // v31: the game (or the style) picks now
         }
         if (g_avHold && g_avTags[0]) return motionDone ? (ULONG_PTR)g_avTags : 1;
         // v30: climbing (player mode 3): the original says "stand" or "locomote, climbing"; ours instead
         if (g[0x2C] == 3) ClimbFace(g);   // v30
-        if (ClimbReady() && g[0x2C] == 3 && g_ghostTagsOrig) {
+        if (AvMotReady() && g[0x2C] == 3 && g_ghostTagsOrig) {
             const char *o = g_ghostTagsOrig(g, motionDone);
             if (!o) return 1;
             // the game's moving / still flickers while climbing (run crh3: 0.2-0.6 s apart) and every change restarts the
@@ -2086,10 +2147,31 @@ static ULONG_PTR __cdecl GhostTagsHook(unsigned char *g, int motionDone)
             if (strstr(o, "locomote")) lastMove = now;
             const char *t = (now - lastMove < 500) ? "tfcclimb" : "tfchang";
             static const char *last;   // the game asks every frame; the log only when the pose changes
+            g_avStyleCur = NULL;   // v31: off the ladder the style's motion starts afresh
+            if (t == last && !motionDone) return 1;   // v31 (review): already playing it - the game's moving/still flicker restarted the loop
             if (t != last && ++g_climbPoses <= 200) Log("climb: avatar %d plays '%s' (the game asked '%s')", *(int *)g, t, o);
             last = t;
             return (ULONG_PTR)t;
         }
+        // v31: a style (carrying a body, the bow at rest): the game's stand / walk become ours. A held motion that was
+        // let go (g_avKick) or a style change asks the game for a fresh pick at once.
+        int kick = g_avKick; g_avKick = 0;
+        if (g_avStyle && g_ghostTagsOrig && AvMotReady()) {
+            static const char *const stand[3] = { NULL, "tfccstnd", "tfcbstnd" }, *const walk[3] = { NULL, "tfccwalk", "tfcbwalk" };
+            static ULONGLONG lastMove;
+            const char *o = g_ghostTagsOrig(g, motionDone || kick);
+            if (!o) return 1;
+            if (strstr(o, "crouching") || strstr(o, "jumping") || strstr(o, "leaning") || strstr(o, "climbing")) { g_avStyleCur = NULL; return (ULONG_PTR)o; }
+            ULONGLONG now = GetTickCount64();
+            if (strstr(o, "locomote")) lastMove = now;
+            // the game's moving / still can flicker at walking pace (as while climbing): still after 0.3 s without moving
+            const char *t = (now - lastMove < 300) ? walk[g_avStyle] : stand[g_avStyle];
+            if (t == g_avStyleCur && !motionDone && !kick) return 1;   // already playing it: no restart
+            if (t != g_avStyleCur && ++g_climbPoses <= 200) Log("avatar: %d plays '%s' (the game asked '%s')", *(int *)g, t, o);
+            g_avStyleCur = t;
+            return (ULONG_PTR)t;
+        }
+        if (kick && g_ghostTagsOrig) { const char *o = g_ghostTagsOrig(g, 1); return o ? (ULONG_PTR)o : 1; }
         return 0;
     }
     if (g[0x7C] == 0x77) return 1;                                    // already fallen: nothing new
@@ -3635,7 +3717,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
             OpenLog();
             g_verbose = viaArg || FlagFile("tfcoop_debug.txt");   // v19: before the first lines (the log limit reads it)
             unsigned char *img = (unsigned char *)GetModuleHandleW(NULL);
-            Log("tfcoop proxy v30 loaded (%s), image base %p", viaMod ? "tfcoop mod enabled" : "-multiplayer", img);
+            Log("tfcoop proxy v31 loaded (%s), image base %p", viaMod ? "tfcoop mod enabled" : "-multiplayer", img);
             Log("start-up: Saved Games folder %s", SaveDir());
             int ok = 1;
             // the engine stops at start-up with an error dialog when it mounts a <game>\local that isn't there

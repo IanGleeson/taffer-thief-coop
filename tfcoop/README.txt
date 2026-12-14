@@ -108,10 +108,12 @@ PLAYING
     Hammerite, and a colour for it (crimson, midnight blue, forest green or
     ash grey, or as they are). The page shows a picture of your choice.
   - The other player holds what they really hold: their sword, the
-    blackjack, or a bow while an arrow is ready, with the sword at the hip
-    when it isn't in hand. You see and hear their sword swings, blackjack
-    blows and bow shots, see them flinch when they are hurt, and a body
-    they carry hangs across their shoulders.
+    blackjack, or a bow while an arrow is ready, carried upright at their
+    side. You see and hear their sword swings, blackjack blows and bow
+    shots, and see them flinch when they are hurt. When they draw the bow
+    they aim it where they look, up or down. A body they carry lies over
+    their shoulder, and on a ladder or rope they climb hand over hand,
+    facing it.
   - Co-op messages (who you're waiting for, the host being in a menu, the
     other player dying) appear in a small panel at the top left.
   - After a mission, View Stats shows both players side by side with a

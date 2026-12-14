@@ -99,6 +99,15 @@ static struct {
     int haveList, havePing;
 } ST;
 
+// v29 (review): Steam Friends can be missing when SteamLoad first succeeds (the interface wasn't up yet): look it up
+// again whenever it is needed, instead of going without invites and the friends list until the game restarts
+static void *SteamFriendsIface(HMODULE st);
+static void *StFriends(void)
+{
+    if (!ST.fr) { HMODULE m = GetModuleHandleA("steam_api64.dll"); if (m) ST.fr = SteamFriendsIface(m); }
+    return ST.fr;
+}
+
 static int SteamLoad(void)   // tunnel thread; retried until Steam is up
 {
     if (ST.ok) return 1;
@@ -642,7 +651,7 @@ static void HostLobbyPoll(void)   // Steam: the lobby's creation result
     __try {
         ST.SetLobbyData(ST.mm, r.lobby, "tfcoop", proto);
         ST.SetLobbyData(ST.mm, r.lobby, "host", name);
-        if (ST.fr) {
+        if (StFriends()) {
             ST.SetRP(ST.fr, "connect", conn);        // friends list "Join Game" -> +connect_lobby
             ST.SetRP(ST.fr, "status", "Hosting a co-op game");
         }
@@ -923,7 +932,7 @@ static void ClientStop(void)
 // --- friends hosting (Join page) -------------------------------------------------------------------------------
 static void FriendScan(void)
 {
-    if (!SteamLoad() || !ST.fr) return;
+    if (!SteamLoad() || !StFriends()) return;
     int n = 0;
     struct { char name[64]; uint64_t lobby; char proto[8]; } found[TUN_FRIENDS_MAX];
     __try {
@@ -1252,7 +1261,7 @@ static DWORD WINAPI TunnelThread(LPVOID unused)
         if (join) JoinStart(jl);
         if (invite && T.role == 1 && T.kind == TK_STEAM && T.lobby) {
             int on = 0;
-            __try { on = ST.fr && ST.OverlayOn(ST.ut); if (on) ST.InviteDialog(ST.fr, T.lobby); } __except (EXCEPTION_EXECUTE_HANDLER) { on = 0; }
+            __try { on = StFriends() && ST.OverlayOn(ST.ut); if (on) ST.InviteDialog(ST.fr, T.lobby); } __except (EXCEPTION_EXECUTE_HANDLER) { on = 0; }
             Log("tunnel: invite dialog %s", on ? "opened" : "not available (Steam overlay off)");
             if (!on) { SesLock(); SesSet(NULL, "The Steam overlay is off, so Steam can't show the invite list. Give your friend the code instead."); SesUnlock(); }
         }

@@ -404,6 +404,38 @@ try {
     WaitLog $B $markB 'swings: client hurt' 30 'client hurt'
     Start-Sleep -Milliseconds 250; Shot $A 'sw_hit'
     Start-Sleep -Seconds 2
+  } elseif ($args -contains 'carryhead') {
+    # v31, with test=carryhead: bursts of 10 pictures of the carried body (phases 4-8), the carrier standing still
+    $markA = tgLogSize "tfcoop_$A.log"
+    WaitLog $A $markA 'avanim: host at' 40 'players placed'
+    for ($ph = 2; $ph -le 9; $ph++) {
+      WaitLog $A $markA "avanim: phase $ph " 20 "phase $ph"
+      if ($ph -ge 4 -and $ph -le 8) { Start-Sleep -Milliseconds 600; for ($k = 0; $k -lt 10; $k++) { Shot $A ('ch_p{0:D2}_{1}' -f $ph, $k) } }
+    }
+    WaitLog $A $markA 'avanim: done' 20 'done'
+  } elseif ($args -contains 'carrybow') {
+    # v31, with test=carrybow: the client carries a body (phases 4-12: still from three sides, the body placed three
+    # other ways, walking, walking back), puts it down, then takes its bow (14-16: at rest, walking), draws (17), looks
+    # up (18) and down (19), looses (20)
+    $markA = tgLogSize "tfcoop_$A.log"
+    WaitLog $A $markA 'avanim: host at' 40 'players placed'
+    for ($ph = 2; $ph -le 20; $ph++) {
+      WaitLog $A $markA "avanim: phase $ph " 20 "phase $ph"
+      $nm = 'cb_p{0:D2}' -f $ph
+      switch ($ph) {
+        { $_ -in 10, 12, 16 } {   # walking: forward (S back in phase 12)
+          $k = if ($ph -eq 12) { '1F' } else { '11' }
+          $r = TgP $B down $k; Start-Sleep -Milliseconds 450; Shot $A "${nm}w1"; Start-Sleep -Milliseconds 350; Shot $A "${nm}w2"
+          Start-Sleep -Milliseconds 300; $r = TgP $B up $k; break }
+        14 { KeyP $B '04'; Start-Sleep -Milliseconds 1900; Shot $A "${nm}a"; break }
+        17 { $r = TgP $B ldown; Start-Sleep -Milliseconds 900; Shot $A "${nm}draw"; Start-Sleep -Milliseconds 1900; Shot $A "${nm}level"; break }
+        18 { $r = TgP $B move 0 -2600; Start-Sleep -Milliseconds 1300; Shot $A "${nm}up"; break }   # ~65 units a degree (run cb1)
+        19 { $r = TgP $B move 0 5200; Start-Sleep -Milliseconds 1300; Shot $A "${nm}down"; break }
+        20 { $r = TgP $B move 0 -2600; Start-Sleep -Milliseconds 900; Shot $A "${nm}level"; $r = TgP $B lup; Start-Sleep -Milliseconds 700; Shot $A "${nm}loosed"; break }
+        default { Start-Sleep -Milliseconds 700; Shot $A "${nm}a"; Start-Sleep -Milliseconds 800; Shot $A "${nm}b" }
+      }
+    }
+    WaitLog $A $markA 'avanim: done' 20 'done'
   } elseif ($args -contains 'avanim') {
     # with test=avanim (v17 research): the host faces the client's avatar and tries one thing every 3 s on it
     # (see TfcAvAnimTick); phase 1 = the client's own sword swings. Two pictures of the host's view per phase.
