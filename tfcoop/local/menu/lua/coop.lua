@@ -114,6 +114,31 @@ local function toast(text)
     coop.toast_until = coop.ticks + 16   -- about four seconds
 end
 
+-- v32: the status line, red for a problem and amber for a warning. Most problems come with their own phase;
+-- a few arrive while the session goes on ("ready", "listening") and only their wording tells them apart.
+local function status_tone(st)
+    if st.phase == "failed" or st.phase == "mismatch" then
+        return "err"
+    elseif st.phase == "left" then
+        return "warn"
+    end
+    -- the proxy's own sentences (tfc_session.c, tfc_tunnel.c, dxgi_proxy.c); something still works after a warning
+    local m = st.msg or ""
+    local function has(t) return string.find(m, t, 1, true) ~= nil end
+    if has("Steam didn't set up the game") or has("Steam couldn't set up the game") or has("Steam overlay is off")
+        or has("is already in use on this PC") or has("started to connect but didn't finish") then
+        return "warn"
+    elseif has("couldn't") or has("Couldn't") or has("hasn't confirmed") or has("didn't load") then
+        return "err"
+    end
+    return ""
+end
+
+local function set_status(doc, text, tone)
+    set_html(doc, "coop_status", text)
+    set_attr(doc, "coop_status", "class", tone or "")
+end
+
 -- The save the host picked, as the game's save list names it (bound in coop.rml).
 function coop.slot_info(slot)
     if coop.doc == nil then
@@ -136,8 +161,21 @@ end
 
 -- Buttons ----------------------------------------------------------------------------------------------
 
+-- v32: the first view is drawn before the proxy's first state file; until that file is there, Host and Join wait
+-- (a Host then ran the game's net_host on a PC without a working proxy, and nothing ever left that session)
+local function proxy_ready()
+    if tfcoop.read_state() ~= nil then
+        return true
+    end
+    toast("Co-op is still starting. Try again in a moment.")
+    coop.refresh()
+    return false
+end
+
 function coop.host()
+    if not proxy_ready() then return end
     coop.mode = "host"
+    coop.host_since = nil
     tfcoop.notice = nil
     local st = tfcoop.read_state()
     if st == nil or st.role ~= 1 then
@@ -148,6 +186,7 @@ function coop.host()
 end
 
 function coop.join_form()
+    if not proxy_ready() then return end
     coop.mode = "join"
     tfcoop.notice = nil
     local input = coop.doc:GetElementById("coop_addr")
@@ -177,7 +216,7 @@ function coop.connect()
     end
     local host = split_addr(addr)
     if host == nil then
-        tfcoop.notice = "Enter the host's code or address first, or pick a host below."
+        tfcoop.notice = "Enter the host's code or address first."
         coop.refresh()
         return
     end
@@ -201,7 +240,7 @@ function coop.copy()
     local st = tfcoop.state
     if st ~= nil then
         local first = string.match(st.addrs or "", "^[^,]+") or ""
-        toast("Copied " .. first .. ":" .. tostring(st.port) .. " to the clipboard.")
+        toast("Copied " .. first .. ":" .. tostring(st.port) .. ".")
     end
 end
 
@@ -210,12 +249,18 @@ function coop.copy_code()
     kex.execute("tfcoop_copy code")
     local st = tfcoop.state
     if st ~= nil and st.code ~= nil and st.code ~= "" then
-        toast("Copied the code " .. st.code .. " to the clipboard.")
+        toast("Copied the code.")
     end
 end
 
 -- v18: the Steam overlay's friends list, to invite one of them
 function coop.invite()
+    local st = tfcoop.state
+    if st == nil or st.code == nil or st.code == "" then   -- v32: the button shows before Steam has made the game
+        toast("Steam is still setting up the game. Try again in a moment.")
+        coop.refresh()
+        return
+    end
     kex.execute("tfcoop_invite")
 end
 
@@ -223,6 +268,7 @@ end
 function coop.take_invite(st, target)
     if st.peer then
         tfcoop.notice = "You were invited to another co-op game. Leave this one to join it."
+        coop.warn_notice = tfcoop.notice   -- v32: amber, not red
         coop.refresh()
         return
     end
@@ -231,6 +277,7 @@ function coop.take_invite(st, target)
         kex.execute("net_leave")
     end
     coop.mode = "join"
+    coop.host_since = nil
     tfcoop.notice = nil
     coop.joined_net = false
     coop.join_addr = target
@@ -287,7 +334,7 @@ end
 
 -- Settings rows cycle through their values.
 local CHOICES = {
-    onDeath = { { "respawn", "come back after a while" }, { "watch", "watch the other player" }, { "endMission", "the mission ends" } },
+    onDeath = { { "endMission", "the mission fails (restart or load)" }, { "respawn", "come back after a while" }, { "watch", "watch the other player" } },
     respawnDelay = { { "5", "5 seconds" }, { "10", "10 seconds" }, { "20", "20 seconds" }, { "30", "30 seconds" }, { "60", "60 seconds" } },
     respawnAt = { { "partner", "near the other player" }, { "start", "where the mission started" }, { "deathSpot", "where they fell" } },
     watchView = { { "thirdPerson", "from behind them" }, { "firstPerson", "through their eyes" } },
@@ -370,6 +417,7 @@ function coop.leave()
     end
     coop.mode = "choose"
     coop.joined_net = false
+    coop.host_since = nil
     tfcoop.notice = nil
     tfcoop.starting = nil
     tfcoop.chosen_slot = nil
@@ -403,6 +451,8 @@ function coop.on_load(doc)
     coop.doc = doc
     coop.last_buttons = nil
     coop.shown = {}
+    coop.was_hidden = false   -- v32: in case the engine keeps this table between loads of the page
+    coop.host_since = nil
     if tfcoop.key == nil then
         -- one key per menu session (two copies on one PC each get their own state file)
         tfcoop.key = string.gsub(tostring({}), "[^%w]", "")
@@ -441,11 +491,24 @@ end
 
 function coop.on_show(doc)
     kex.execute("tfcoop_page 1")
-    coop.last_buttons = nil
+    -- back from Load Game / New Game: rebuild the buttons so the first one has the focus again. Not on the
+    -- first show: on_load has just built them, and building them twice made them blink (v32).
+    if coop.was_hidden then
+        coop.was_hidden = false
+        coop.last_buttons = nil
+    else
+        -- the focus set while on_load built them doesn't take (the page isn't shown yet): give it now
+        local items = doc:GetElementById("coop_items")
+        local first = items ~= nil and items.first_child or nil
+        if first ~= nil and not coop.form_open then
+            first:Focus()
+        end
+    end
     coop.refresh()
 end
 
 function coop.on_hide()
+    coop.was_hidden = true
     kex.execute("tfcoop_page 0")
     if coop.scanning then
         coop.scanning = false
@@ -591,7 +654,7 @@ local function players_html(st)
     local rows = ""
     local my_icon = peer_icon
     local my_role = "joined"
-    if st.role == 1 then
+    if st.role == 1 or coop.mode == "host" then   -- v32: also in the moment before the proxy has started hosting
         my_icon, my_role = host_icon, "host"
     end
     rows = rows .. '<coop_player>' .. my_icon .. '<coop_pname>' .. esc(me) .. ' (you)</coop_pname><coop_prole>'
@@ -604,9 +667,7 @@ local function players_html(st)
         rows = rows .. '<coop_player>' .. icon .. '<coop_pname>' .. esc(st.peername) .. '</coop_pname><coop_prole>' .. role
             .. '</coop_prole><coop_pstate>' .. partner_state_text(st) .. '</coop_pstate><coop_pping>' .. ping_html(st)
             .. '</coop_pping></coop_player>'
-    elseif st.role == 1 then
-        rows = rows .. '<coop_player><img src="/gfx/disconnect.png" /><coop_pname>waiting for a player</coop_pname></coop_player>'
-    end
+    end   -- v32: no "waiting for a player" row: the status line says it
     return rows
 end
 
@@ -644,38 +705,57 @@ local function mod_table_html(st)
             table.insert(order, m[1])
         end
     end
-    local html = '<coop_modtable><coop_modrow><coop_mcell>Mod</coop_mcell><coop_mcell>This PC</coop_mcell><coop_mcell>'
+    local html = '<coop_modtable><coop_modrow class="head"><coop_mcell>Mod</coop_mcell><coop_mcell>This PC</coop_mcell><coop_mcell>'
         .. esc(st.peername ~= "" and st.peername or "Other PC") .. '</coop_mcell></coop_modrow>'
+    -- v32: only the mods that differ (a different size, a missing entry, or a different place in the list);
+    -- the ones that match are counted in one line under the table
+    local same = 0
     for i, name in ipairs(order) do
         local a, b = tmine[name], ttheirs[name]
-        local cls = ""
-        -- a different size, a missing entry, or a different place in the list
         if a ~= b or (mine[i] or {})[1] ~= (theirs[i] or {})[1] then
-            cls = ' class="diff"'
+            html = html .. '<coop_modrow class="diff"><coop_mcell>' .. esc(string.upper(name)) .. '</coop_mcell><coop_mcell>'
+                .. mb(a) .. '</coop_mcell><coop_mcell>' .. mb(b) .. '</coop_mcell></coop_modrow>'
+        else
+            same = same + 1
         end
-        html = html .. '<coop_modrow' .. cls .. '><coop_mcell>' .. esc(string.upper(name)) .. '</coop_mcell><coop_mcell>'
-            .. mb(a) .. '</coop_mcell><coop_mcell>' .. mb(b) .. '</coop_mcell></coop_modrow>'
     end
-    return html .. '</coop_modtable>'
+    html = html .. '</coop_modtable>'
+    if same > 0 then
+        html = html .. '<coop_help>' .. tostring(same) .. (same == 1 and ' other mod is' or ' other mods are') .. ' the same on both PCs.</coop_help>'
+    end
+    return html
 end
 
--- "When a player dies, ..." (the host's rule)
-local function settings_summary(onDeath, delay, at)
+-- v32: the game's rules as a list under a "Rules" heading (host: with a Change link to Settings).
+-- delay/at/gold/shop may be nil or "" (an older host's settings line).
+local function rules_html(onDeath, delay, at, gold, shop, host)
+    local death
     if onDeath == "respawn" then
-        return "When a player dies, they come back after " .. tostring(delay) .. " seconds, " .. choice_label("respawnAt", at) .. "."
+        death = "they come back after " .. tostring(delay) .. " seconds, " .. choice_label("respawnAt", at)
     elseif onDeath == "watch" then
-        return "When a player dies, they watch the other one until the mission ends."
+        death = "they watch the other player until the mission ends"
+    else
+        death = "the mission fails for both (the host restarts or loads)"
     end
-    return "When a player dies, the mission ends for both."
-end
-
--- "Each player shops with ..." (the host's rule)
-local function gold_summary(gold, shop)
-    local t = "Each player shops with " .. choice_label("gold", gold or "own") .. " in the last mission, plus any gold they saved."
-    if shop == "shared" then
-        t = t .. " The shop's stock is shared: what one player buys is gone for the other."
+    local rows = { { "When a player dies", death } }
+    if gold ~= nil and gold ~= "" then
+        rows[#rows + 1] = { "Shop money", choice_label("gold", gold) }
     end
-    return t
+    if shop ~= nil and shop ~= "" then
+        rows[#rows + 1] = { "Shop stock", choice_label("shop", shop) }
+    end
+    local head = '<coop_heading>Rules'
+    if host then
+        head = head .. '<coop_link onclick="coop.settings()">Change</coop_link>'
+    else
+        head = head .. " (the host's choice)"
+    end
+    local html = head .. '</coop_heading><coop_summary>'
+    for _, r in ipairs(rows) do
+        html = html .. '<coop_sumrow><coop_sumkey>' .. esc(r[1]) .. '</coop_sumkey><coop_sumval>' .. esc(r[2])
+            .. '</coop_sumval></coop_sumrow>'
+    end
+    return html .. '</coop_summary>'
 end
 
 -- What is being played: picture of the save, its name, the transfer.
@@ -718,15 +798,26 @@ local function now_playing(doc, st)
     end
 end
 
+-- v32: the line under the status (coop_note): a notice in red (amber when it is only a heads-up), then a
+-- short green "Copied" kind of note
 local function notice_html()
     local html = ""
     if tfcoop.notice ~= nil then
-        html = html .. '<br/><coop_notice>' .. esc(tfcoop.notice) .. '</coop_notice>'
+        local tag = tfcoop.notice == coop.warn_notice and "coop_warn" or "coop_err"
+        html = '<' .. tag .. '>' .. esc(tfcoop.notice) .. '</' .. tag .. '>'
     end
     if coop.toast ~= nil and coop.ticks < coop.toast_until then
-        html = html .. '<br/><coop_ok>' .. esc(coop.toast) .. '</coop_ok>'
+        if html ~= "" then
+            html = html .. "<br/>"
+        end
+        html = html .. '<coop_ok>' .. esc(coop.toast) .. '</coop_ok>'
     end
     return html
+end
+
+-- v32: game version, mods and link, as one small line once both copies match
+local function match_html(st)
+    return '<coop_help><coop_ok>Same game version and mods (' .. tostring(st.modcount) .. ').</coop_ok> ' .. link_text(st) .. '</coop_help>'
 end
 
 -- v29: games anyone can join (the host listed them), found by a Steam search every 10 s while the Join page
@@ -774,13 +865,31 @@ local function open_games_html(st)
     -- nothing to show: say where the search is (a page without Steam stops saying "Looking" after a while)
     coop.scan_since = coop.scan_since or coop.ticks
     if state == 1 or (state == 0 and coop.ticks - coop.scan_since < 40) then
-        return head .. "<coop_help>Looking for open games...</coop_help>"
+        return head .. "<coop_help>Looking...</coop_help>"
     elseif state == 2 then
-        return head .. "<coop_help>No open games right now. A game shows here when its host lets anyone join.</coop_help>"
+        return head .. "<coop_help>None right now. A game shows here when its host lets anyone join.</coop_help>"
     elseif state == 3 then
-        return head .. "<coop_help>Steam didn't answer the search. It tries again every 10 seconds.</coop_help>"
+        return head .. "<coop_help><coop_warn>Steam didn't answer the search.</coop_warn> Trying again every 10 seconds.</coop_help>"
     end
     return ""
+end
+
+-- The first view: Host or Join. It needs nothing from the proxy, so it is also drawn before the proxy's
+-- first state file exists (v32: the page used to open on "Starting..." and fill in a moment later, a jump).
+local function choose_view(doc)
+    set_status(doc, "Play the campaign with a second player.")
+    set_html(doc, "coop_players", "")
+    set_html(doc, "coop_info", "One player hosts and loads a save or starts a new game, and you go on together from mission to mission. The other player joins with an invite, the host's code or the open games list."
+        .. "<coop_help>Both need the same game version and mods. The host's saves keep each player's own gear and loot.</coop_help>")
+    set_html(doc, "coop_lists", "")
+    set_html(doc, "coop_extra", "")
+    show(doc, "coop_join", false)
+    show(doc, "coop_now", false)
+    set_buttons(doc, {
+        { "Host", "coop.host()" },
+        { "Join", "coop.join_form()" },
+        { "Back", "coop.close_page()" },
+    })
 end
 
 -- Main refresh ------------------------------------------------------------------------------------------
@@ -791,19 +900,26 @@ function coop.refresh()
         return
     end
     local st = tfcoop.read_state()
+    local note = notice_html()
+    set_html(doc, "coop_note", note)   -- v32: its own line under the status, on every view
+    -- ...but Settings is a long page: there the line only takes room while it has something to say
+    show(doc, "coop_note", note ~= "" or coop.mode ~= "settings")
 
     if st == nil then
         -- no answer from the proxy: dxgi.dll missing, or not switched on
         local px = coop.ticks > 8 and tfcoop.read_proxy() or nil
         if px ~= nil and px.ok == false then
             -- v19: the proxy says why (a newer game update, a hook that didn't go in)
-            set_html(doc, "coop_status", "Co-op is off.")
+            set_status(doc, "Co-op is off.", "err")
             set_html(doc, "coop_info", esc(px.why))
         elseif coop.ticks > 8 then
-            set_html(doc, "coop_status", "Co-op isn't running.")
+            set_status(doc, "Co-op isn't running.", "err")
             set_html(doc, "coop_info", "Co-op files are missing. Put dxgi.dll next to Thief1Remastered.exe, enable Taffer's Co-op in Extras &gt; Mods, then restart the game.")
+        elseif coop.mode == "choose" then
+            choose_view(doc)
+            return
         else
-            set_html(doc, "coop_status", "Starting...")
+            set_status(doc, "Starting...")
             set_html(doc, "coop_info", "")
         end
         set_html(doc, "coop_players", "")
@@ -850,22 +966,15 @@ function coop.refresh()
     end
 
     if coop.mode == "choose" then
-        set_html(doc, "coop_status", "Play a mission with a second player.")
-        set_html(doc, "coop_players", "")
-        set_html(doc, "coop_info", "One player hosts and picks a save or mission. The other joins by Steam invite, the host's code or their address, or finds the game in the open games list if the host allows it. Both need the same game version and mods." .. notice_html())
-        set_html(doc, "coop_lists", "")
-        set_html(doc, "coop_extra", "")
-        show(doc, "coop_join", false)
-        show(doc, "coop_now", false)
-        set_buttons(doc, {
-            { "Host", "coop.host()" },
-            { "Join", "coop.join_form()" },
-            { "Back", "coop.close_page()" },
-        })
+        choose_view(doc)
 
     elseif coop.mode == "host" then
         show(doc, "coop_join", false)
-        set_html(doc, "coop_status", esc(st.msg))
+        if st.role == 1 then
+            set_status(doc, esc(st.msg), status_tone(st))
+        else   -- v32: the first moment after Host, before the proxy has started (its line was still empty)
+            set_status(doc, "Setting up the game...")
+        end
         set_html(doc, "coop_players", players_html(st))
         local addrs = st.addrs
         if addrs == nil or addrs == "" then
@@ -873,73 +982,69 @@ function coop.refresh()
         end
         local info = ""
         local have_code = st.steam and st.code ~= nil and st.code ~= ""
+        -- the proxy says steam = false until Steam has started, so "no Steam" only after 2 s of that, or when
+        -- Steam couldn't make the game (lobby 3)
+        coop.host_since = coop.host_since or coop.ticks
+        local no_steam = st.lobby == 3 or (not st.steam and coop.ticks - coop.host_since > 8)
         if not st.peer then
-            -- v18: the router forward (UPnP) for address joins from outside
-            local fwd = ""
-            if st.upnpstate == 2 and st.extip ~= nil and st.extip ~= "" then
-                fwd = "Port " .. tostring(st.port) .. " is forwarded to this PC, so from outside they can use " .. esc(st.extip) .. "."
-            elseif st.upnpstate == 1 then
-                fwd = "Asking your router to forward port " .. tostring(st.port) .. "..."
-            elseif st.upnpstate == 3 then   -- v21: say why, and what still works
-                local port = tostring(st.port)
-                if st.upnpfail == 2 then
-                    fwd = "Your router refused to forward port " .. port .. "."
-                else
-                    fwd = "Your router didn't answer the request for port " .. port .. " (UPnP may be off)."
-                end
-                if have_code then
-                    fwd = fwd .. " From outside your network, use the code."
-                else
-                    fwd = fwd .. " From outside your network, forward port " .. port .. " (TCP and UDP) to this PC in your router."
-                end
-            end
-            if have_code then
-                info = "Use Invite Friend, or give the other player this code: <coop_addr_text>"
-                    .. esc(st.code) .. '</coop_addr_text><coop_link onclick="coop.copy_code()">Copy</coop_link><br/>'
-                    .. "On your network they can also use " .. esc(addrs) .. ". " .. fwd .. "<br/>"
-            elseif st.steam and st.lobby == 1 then
-                info = "Setting up the game on Steam...<br/>"
+            -- v32: the code line keeps its place and size from the first frame ("..." until Steam has made the
+            -- code), and the help under it keeps one length, so nothing jumps while Steam and the router answer.
+            local port = tostring(st.port)
+            if not no_steam then
+                local code = have_code and esc(st.code) or '<coop_addr_text>...</coop_addr_text>'
+                local copy = have_code and '<coop_link onclick="coop.copy_code()">Copy</coop_link>' or ''
+                local lan = st.addrs ~= nil and st.addrs ~= "" and (" On your network they can also use " .. esc(st.addrs) .. ".") or ""
+                info = '<coop_code>' .. code .. copy .. '</coop_code>'
+                    .. "<coop_help>Give the other player this code, or use Invite Friend." .. lan .. "</coop_help>"
             else
-                info = "Your address: <coop_addr_text>" .. esc(addrs) .. "</coop_addr_text> (port " .. tostring(st.port) .. ")"
-                    .. '<coop_link onclick="coop.copy()">Copy</coop_link><br/>'
-                if fwd ~= "" then
-                    info = info .. "Steam isn't available here, so the other player needs an address. " .. fwd .. "<br/>"
+                -- v18: the router forward (UPnP) matters here: without Steam an address is the only way in
+                local fwd
+                if st.upnpstate == 2 and st.extip ~= nil and st.extip ~= "" then
+                    fwd = "From outside your network: " .. esc(st.extip) .. " (port " .. port .. " is forwarded)."
+                elseif st.upnpstate == 3 then   -- v21: say why, and what still works
+                    local why = st.upnpfail == 2 and "Your router refused to forward port " .. port .. "."
+                        or "Your router didn't answer the request for port " .. port .. " (UPnP may be off)."
+                    fwd = "<coop_warn>" .. why .. "</coop_warn> Over the internet, forward port " .. port .. " (TCP and UDP) to this PC in your router."
+                elseif st.upnpstate == 1 then
+                    fwd = "Asking your router to forward port " .. port .. "..."
                 else
-                    info = info .. "Steam isn't available here, so the other player needs this address. Over the internet, port "
-                        .. tostring(st.port) .. " must be forwarded in your router (see the README).<br/>"
+                    fwd = "Over the internet, port " .. port .. " must be forwarded in your router (see the README)."
                 end
+                -- Steam can be running and still have made no game (lobby 3): the status line says why
+                local why = st.steam and "Without a Steam code, the other player needs this address. "
+                    or "Steam isn't running, so the other player needs this address. "
+                info = '<coop_code>' .. esc(addrs) .. ' <coop_addr_text>port ' .. port .. '</coop_addr_text>'
+                    .. '<coop_link onclick="coop.copy()">Copy</coop_link></coop_code>'
+                    .. "<coop_help>" .. why .. fwd .. "</coop_help>"
             end
         end
         if st.peer then
-            info = info .. '<coop_ok>Same game version and the same ' .. tostring(st.modcount) .. ' mods.</coop_ok> ' .. link_text(st) .. '<br/>'
+            -- v32: the status line already says who joined; the players panel shows them
             if st.phase == "ready" and st.players >= 2 then
-                info = info .. "Pick a save with Load Game or a mission with New Game; it loads for " .. esc(st.peername) .. " too."
-            elseif st.players < 2 then
-                info = info .. esc(st.peername) .. " is joining..."
-                if netwait_long then
-                    info = info .. "<br/>" .. NETWAIT_HELP
-                end
+                info = "Load a save with Load Game, or start a new game with New Game. It loads for " .. esc(st.peername) .. " too."
+            elseif netwait_long then
+                info = "<coop_warn>" .. NETWAIT_HELP .. "</coop_warn>"
             end
+            info = info .. match_html(st)
         end
-        set_html(doc, "coop_info", info .. notice_html())
+        set_html(doc, "coop_info", info)
         now_playing(doc, st)
         -- a player who couldn't join: both mod lists
         local extra = ""
         if not st.peer and st.peermods ~= nil and st.peermods ~= "" and st.peermods ~= st.mods then
             extra = '<coop_heading>Mods of the player who tried to join</coop_heading>' .. mod_table_html(st)
         end
-        extra = extra .. '<coop_help>' .. esc(settings_summary(st.onDeath, st.respawnDelay, st.respawnAt)) .. ' '
-            .. esc(gold_summary(st.gold, st.shop)) .. ' Change it in Settings.</coop_help>'
+        extra = extra .. rules_html(st.onDeath, st.respawnDelay, st.respawnAt, st.gold, st.shop, true)
         -- v29: who can find the game. The code and invites always work; listed, it is also in other players'
         -- open games list until someone joins.
         local lists = ""
-        if not st.peer and have_code then
+        if not st.peer and not no_steam then   -- v32: from the start, not only once the code is there
             lists = '<coop_row id="coop_row_listing" onclick="coop.cycle(\'listing\')">Who can join<coop_rowval>'
                 .. esc(choice_label("listing", st.listing or "unlisted")) .. '</coop_rowval></coop_row>'
             if st.listing == "listed" then
-                lists = lists .. "<coop_help>Players with the same game version and mods see this game on their Join page until someone joins.</coop_help>"
+                lists = lists .. "<coop_help>Players with the same game version and mods find it under Open games until someone joins.</coop_help>"
             else
-                lists = lists .. "<coop_help>Your Steam friends see this game on their Join page either way.</coop_help>"
+                lists = lists .. "<coop_help>Your Steam friends see it on their Join page either way.</coop_help>"
             end
         end
         if set_html(doc, "coop_lists", lists) and coop.cycled == "listing" then   -- the redraw lost the focus
@@ -954,7 +1059,7 @@ function coop.refresh()
                 { "Settings", "coop.settings()" },
                 { "Leave", "coop.ask_leave()" },
             })
-        elseif not st.peer and have_code then
+        elseif not st.peer and not no_steam then   -- v32: from the start (coop.invite waits for the code)
             set_buttons(doc, {
                 { "Invite Friend", "coop.invite()" },
                 { "Settings", "coop.settings()" },
@@ -993,23 +1098,29 @@ function coop.refresh()
         end
 
         if st.role ~= 2 then
-            set_html(doc, "coop_status", "Join a game")
+            set_status(doc, "Join a game")
         else
-            set_html(doc, "coop_status", esc(st.msg))
+            set_status(doc, esc(st.msg), status_tone(st))
         end
         set_html(doc, "coop_players", (connected or busy) and players_html(st) or "")
 
         local info = ""
         if connected then
-            info = '<coop_ok>Same game version and the same ' .. tostring(st.modcount) .. ' mods.</coop_ok> ' .. link_text(st) .. '<br/>'
-                .. "Stay on this page: the host's choice loads by itself."
+            info = "Stay on this page: the host's choice loads by itself."
             if netwait_long then
-                info = info .. "<br/>" .. NETWAIT_HELP
+                info = "<coop_warn>" .. NETWAIT_HELP .. "</coop_warn>"
             end
-        elseif st.role ~= 2 then
-            info = "Enter the host's code or address, then Connect, or pick a game below. A Steam invite joins by itself."
+            info = info .. match_html(st)
+        elseif st.role == 2 and st.phase == "failed" and not string.find(st.msg or "", "already playing", 1, true) then
+            -- v32: what to check, right under the red status (it was at the foot of the page, under the lists)
+            if is_code(coop.join_addr) then
+                info = "<coop_help>Check that the host is still hosting. The code changes each time they click Host.</coop_help>"
+            else
+                info = "<coop_help>Check that the host is still hosting. Over the internet, use their code: an address needs port "
+                    .. tostring(st.port) .. " (TCP and UDP) forwarded to the host's PC.</coop_help>"
+            end
         end
-        set_html(doc, "coop_info", info .. notice_html())
+        set_html(doc, "coop_info", info)
         now_playing(doc, st)
 
         -- recent hosts and hosts on this network (only while not connected)
@@ -1048,20 +1159,14 @@ function coop.refresh()
         end
         set_html(doc, "coop_lists", lists)
 
-        -- mismatch: both mod lists; a failed connect: how to reach a host elsewhere; connected: host's settings
+        -- mismatch: the mods that differ; connected: the host's rules
         local extra = ""
-        if st.role == 2 and st.phase == "mismatch" and st.peermods ~= "" then
+        if st.role == 2 and st.phase == "mismatch" and st.peermods ~= "" and st.peermods ~= st.mods then
             extra = mod_table_html(st)
-        elseif st.role == 2 and st.phase == "failed" and is_code(coop.join_addr) then
-            extra = "<coop_help>Is the host on the Co-op page with Host clicked? The code changes each time they click it, so check it with them.</coop_help>"
-        elseif st.role == 2 and st.phase == "failed" then
-            extra = "<coop_help>Is the host on the Co-op page with Host clicked? Over the internet, use the host's code: an address only works "
-                .. "there with port " .. tostring(st.port) .. " (TCP and UDP) forwarded to the host's PC. See the README.</coop_help>"
         elseif connected and st.hostsettings ~= nil and st.hostsettings ~= "" then
             local d, delay, at, gold, shop = string.match(st.hostsettings, "^([^|]*)|([^|]*)|([^|]*)|?([^|]*)|?([^|]*)$")
             if d ~= nil then
-                local g = (gold ~= nil and gold ~= "") and (' ' .. esc(gold_summary(gold, shop))) or ''
-                extra = '<coop_help>' .. esc(settings_summary(d, delay, at)) .. g .. ' The host decides this.</coop_help>'
+                extra = rules_html(d, delay, at, gold, shop, false)
             end
         end
         set_html(doc, "coop_extra", extra)
@@ -1081,7 +1186,7 @@ end
 function coop.refresh_settings(doc, st)
     show(doc, "coop_join", false)
     show(doc, "coop_now", false)
-    set_html(doc, "coop_status", "Settings")
+    set_status(doc, "Settings")
     set_html(doc, "coop_players", "")
     local rows = ""
     local function row(key, label, value)
@@ -1102,7 +1207,7 @@ function coop.refresh_settings(doc, st)
         row("gold", "Each player's shop money", st.gold)
         row("shop", "The shop's stock", st.shop)
         row("upnp", "Ask the router to forward port " .. tostring(st.port), st.upnp or "on")
-        rows = rows .. '<coop_heading>Just for you (each player picks their own)</coop_heading>'
+        rows = rows .. '<coop_heading>Just for you</coop_heading>'
     else
         rows = rows .. '<coop_heading>For both players (the host decides)</coop_heading>'
         local d, delay, at, gold, shop
@@ -1120,7 +1225,7 @@ function coop.refresh_settings(doc, st)
         else
             rows = rows .. "<coop_help>The host's choices show here once you are connected.</coop_help>"
         end
-        rows = rows .. '<coop_heading>Just for you (each player picks their own)</coop_heading>'
+        rows = rows .. '<coop_heading>Just for you</coop_heading>'
     end
     row("watchView", "While dead, watch the other player", st.watchView)
     row("partnerMarker", "Show where the other player is", st.partnerMarker or "both")
@@ -1133,7 +1238,7 @@ function coop.refresh_settings(doc, st)
     row("colour", "Colour", colour)
     local help = "Click a line to change it. Changes apply from the next mission."
     if st.role == 2 then
-        help = "Click one of your lines to change it; the greyed lines are the host's. Changes apply from the next mission."
+        help = "Click one of your lines to change it. Changes apply from the next mission."
     end
     set_html(doc, "coop_info", "")
     if set_html(doc, "coop_lists", rows) and coop.cycled ~= nil then   -- the redraw lost the focus: back to that row

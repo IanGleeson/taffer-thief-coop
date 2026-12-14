@@ -511,7 +511,7 @@ static int SkinOk(const char *s)   // a skin key: lower-case letters and '_' (th
 
 static void SettingsLoad(void)   // session thread, at start
 {
-    strcpy_s(S.onDeath, sizeof S.onDeath, "respawn"); S.respawnDelay = 10;
+    strcpy_s(S.onDeath, sizeof S.onDeath, "endMission"); S.respawnDelay = 10;   // v32: the original game's rule by default
     strcpy_s(S.respawnAt, sizeof S.respawnAt, "partner"); strcpy_s(S.watchView, sizeof S.watchView, "thirdPerson");
     strcpy_s(S.gold, sizeof S.gold, "own");
     strcpy_s(S.shop, sizeof S.shop, "separate");
@@ -830,6 +830,24 @@ static void CloseConn(void)
     if (g_conn != INVALID_SOCKET) { closesocket(g_conn); g_conn = INVALID_SOCKET; }
     g_rxLen = 0; g_sesBusy = 0; g_waitReadyAt = 0; g_sendFailed = 0;
     SesLock(); S.pingMs = -1; memset(S.pingLow, 0, sizeof S.pingLow); S.xferDir = 0; S.partnerState = 0; S.partnerPage = 0; S.dirty = 1; SesUnlock();
+}
+
+// v32: a failed handshake (mismatch) closes gently. A plain close with something unread (the host's first ping)
+// sends a reset, and on a reset Windows throws away what the other side hasn't read yet: the host lost our hello,
+// never ran its own check and only said "lost connection" (runs ui2, ui5). So: tell the other side we're done
+// sending, read what it still sends until it closes too (at most a second; the socket is non-blocking), then close.
+static void CloseConnGently(void)
+{
+    if (g_conn != INVALID_SOCKET) {
+        shutdown(g_conn, SD_SEND);
+        ULONGLONG t0 = GetTickCount64(); char b[4096];
+        while (GetTickCount64() - t0 < 1000) {
+            int k = recv(g_conn, b, sizeof b, 0);
+            if (k == 0) break;
+            if (k < 0) { if (WSAGetLastError() != WSAEWOULDBLOCK) break; Sleep(20); }
+        }
+    }
+    CloseConn();
 }
 
 static void LanHostClose(void)
@@ -1254,7 +1272,7 @@ static void HandleMsg(int type, const char *p, unsigned len)
         else SesSet("mismatch", "%s", why);
         if (ok && S.role == R_CLIENT && strcmp(S.via, "direct") == 0) RecentAdd(S.joinAddr, S.peerName);   // codes change every session
         SesUnlock();
-        if (!ok) { CloseConn(); return; }
+        if (!ok) { CloseConnGently(); return; }   // v32: gently, so the other side reads our hello and says why too
         g_hostEnd = 0; g_partnerOutPre = 0; g_outPreSince = 0;   // v20
         SesLock(); S.partnerState = 0; S.myState = -1; S.myPageSent = -1; SesUnlock();   // -1: send ours on the next loop
         if (SesRole() == R_HOST) { SendSettings(); SendInfo(); CfgSend(); }

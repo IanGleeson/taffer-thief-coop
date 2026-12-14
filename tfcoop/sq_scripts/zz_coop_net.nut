@@ -898,7 +898,7 @@ function TfcHudSetDistance(v, from)
 ::TfcAv <- { skin = "garrett", colour = "original", sent = "", pSkin = "garrett", pWeap = "sword", applied = "", appliedAv = 0, dir = 0, act = "",
              carryObj = 0, standin = 0, carryLink = 0, carryPending = 0, dropHold = 0, dropAt = 0 };
 
-::TfcDeath <- { mode = "respawn", delay = 10.0, at = "partner", dead = false, partnerDead = false, ending = false,
+::TfcDeath <- { mode = "endMission", delay = 10.0, at = "partner", dead = false, partnerDead = false, ending = false,
                 start = null, startH = 0.0, deathSpot = null, trail = [], cam = 0, camLink = 0, fromHost = false,
                 view = "thirdPerson", dist = 4.0, height = 2.5, lookReq = false, hidAv = 0,
                 // v18: life = our deaths + respawns (odd = dead); pLife = the partner's, from their messages and their

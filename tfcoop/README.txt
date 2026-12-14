@@ -1,9 +1,10 @@
-TAFFER'S CO-OP  0.5.1  (experimental)
+TAFFER'S CO-OP  0.7.0  (experimental)
 =====================================
 
 WHAT IT DOES
-  Two players in the same mission, each on their own PC. One player hosts
-  and chooses what to play; the other joins through a Steam invite, a short
+  Two players play the campaign together, each on their own PC, from one
+  mission to the next. One player hosts and loads a save or starts a new
+  game; the other joins through a Steam invite, a short
   code from the host's page, the open games list, or the host's address. Both
   see each other, the guards chase whoever they notice, and doors, levers,
   pickups, crystals, footlockers and arrows fired by the other player show
@@ -46,10 +47,11 @@ PLAYING
     the briefing and the shop before every new mission (New Game too).
     The other player's Play Mission starts once the host's mission has
     begun; a small window waits until then.
-  - When the host saves, what the other player carries is kept with that
-    save, and they get it back when the host loads it. A save made before
-    co-op, or with someone else, gives them a copy of the host's
-    equipment instead.
+  - When the host saves, what the other player carries, their loot and
+    their shop money are kept with that save (on the host's PC), and they
+    get them back when the host loads it, as long as they join under the
+    same name (their Steam name). A save made before co-op, or with
+    someone else, gives them a copy of the host's equipment instead.
   - The host decides in Settings what each player has to spend in the
     next shop: the loot they stole themselves, everything both players
     stole, or half of that. Gold saved with Persistent Purse stays with
@@ -68,6 +70,13 @@ PLAYING
     counts from the next time the partner joins or a mission starts.
   - Both players can knock out and fight the guards. The guards turn on
     whoever hit them, and the mission stats count it for that player.
+  - Either player can pick up a knocked-out or dead guard, carry him and
+    put him down; the body moves in both games. Pickpocketing works for
+    both, and a door one player opens, or unlocks with a key, is open for
+    both.
+  - Both play at the host's difficulty. Each player earns their own
+    achievements and stats: being seen by a guard costs only that player
+    Ghost and "Detected?".
   - Arrows, flash bombs and mines thrown by one player work in the other
     player's game too, following the thrower's flight and landing where
     the thrower saw them land.
@@ -84,18 +93,24 @@ PLAYING
     Dust and Blessed Oil work for both players: the undead live in the
     host's game, so it does what the tool asks, whoever used it. Grave Dust
     covers only the player who used it: the undead still go for the other.
-  - After a failed mission the other player clicks Continue and waits on
-    the Co-op page for the host's choice.
-  - Only the host can save. Saves are the host's normal saves; to carry on
-    another day, the host loads the last one from the Co-op page.
+  - After a failed mission the other player clicks Restart, which takes
+    them to the Co-op page, and waits there while the host restarts the
+    mission or loads a save; either one starts again for both.
+  - Only the host can save. Saves are the host's normal saves, and they
+    hold the campaign for both of you: the other player needs no save of
+    their own. To carry on another day, both open the Co-op page, the other
+    player joins, and the host loads the last save.
   - Opening the game menu (Esc, objectives, map) pauses only your own game.
     The guards run on the host's game, so they stand still while the host
     is in a menu.
   - If the other player leaves or their game is lost, the host can carry on
-    alone. If the host leaves, the other player's mission ends.
-  - When one player dies, they watch the other and come back after 10
-    seconds. The host can change this on the Co-op page (Settings): come
-    back after a while, watch until the mission ends, or end the mission.
+    alone. If the host leaves, the other player's mission ends. While
+    someone is connected, Leave or Esc on the Co-op page asks first.
+  - When one player dies, the mission fails for both, as in the original
+    game, and the host restarts it or loads a save. The host can change this
+    on the Co-op page (Settings): the dead player comes back after a while,
+    or watches the other one until the mission ends. A choice saved there
+    with an earlier version is kept.
     Each player chooses there how they watch the other one. Guards and
     creatures leave a dead player alone until they're back.
   - You see where the other player is: their name over them while they're
@@ -122,7 +137,8 @@ PLAYING
     the shop money each of you gets from it under the host's gold setting.
 
   Both players need the same game version and the same mods, in the same
-  order. If anything differs, the Co-op page says which mod.
+  order. If anything differs, both players' Co-op pages say so and list
+  the mods that differ.
 
 CONNECTING OVER THE INTERNET
   With Steam, nothing needs setting up: an invite or the join code goes
@@ -150,10 +166,10 @@ KNOWN LIMITATIONS
     Co-op page.
   - The game pauses until both players are in the mission; the panel at
     the top left says who you are waiting for.
-  - Not tested yet: rope arrows fired by the other player, and gongs.
+  - Not tested yet: gongs, picking a lock as the other player, and a few
+    mission-specific achievements for the other player.
   - Connecting over the internet hasn't been tested yet either; everything
     else was tested with two copies of the game on one PC.
-  - The other player looks like a generic thief.
 
 INSTALLING
   Unpack the download into the game folder, e.g.

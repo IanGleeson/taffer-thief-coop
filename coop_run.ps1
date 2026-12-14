@@ -72,9 +72,12 @@ function DebriefLeft([int]$id) {
 }
 
 # main menu -> Co-op page (Continue, New Game, Load Game, Co-op); waits for the page's own log line
+$burst = ($args -contains 'openburst')   # v32: pictures every ~0.1 s while the Co-op page opens and after Host
+function Burst([int]$id, [string]$name) { for ($k = 0; $k -lt 12; $k++) { Shot $id "$name$('{0:D2}' -f $k)" | Out-Null; Start-Sleep -Milliseconds 40 } }
 function OpenCoop([int]$id) {
   $mark = tgLogSize "tfcoop_$id.log"
   KeyP $id up 3; KeyP $id down 3; KeyP $id enter
+  if ($burst) { Burst $id "open$id`_" }
   WaitLog $id $mark 'session: page key' 5 'co-op page'; Start-Sleep -Milliseconds 300
 }
 
@@ -143,8 +146,12 @@ try {
     "--- host: Co-op > Host"
     OpenCoop $A; Start-Sleep -Milliseconds 400; Shot $A 'coop_first'   # the page before Host / Join
     $mark = tgLogSize "tfcoop_$A.log"; KeyP $A enter
+    if ($burst) { Burst $A 'hostburst_' }
     WaitLog $A $mark 'session: listening' 5 'host listening'; Start-Sleep -Milliseconds 300
     Shot $A 'host_page'
+    if ($args -contains 'codeshot') {   # v32: the host page once Steam has made the join code
+      WaitLog $A 0 'Steam lobby .* ready' 15 'Steam lobby'; Start-Sleep -Milliseconds 800; Shot $A 'host_code'
+    }
     if ($args -contains 'invite') {   # v18: Invite Friend (first button) opens the Steam overlay's invite list
       WaitLog $A 0 'Steam lobby .* ready' 15 'Steam lobby'; Start-Sleep -Milliseconds 600
       $mk = tgLogSize "tfcoop_$A.log"; KeyP $A enter; WaitLog $A $mk 'invite dialog' 5 'invite dialog'
@@ -192,6 +199,9 @@ try {
     "--- client: Co-op > Join > $addr > Connect"
     OpenCoop $B; KeyP $B down 1; KeyP $B enter; Start-Sleep -Milliseconds 500
     Shot $B 'client_form'
+    if ($args -contains 'emptyjoin') {   # v32: Enter with nothing typed: the red notice line
+      KeyP $B enter; Start-Sleep -Milliseconds 700; Shot $B 'client_empty'
+    }
     if ($args -contains 'openlist') {
       WaitLog $A 0 'game shown in the open games list' 15 'host listed'
       WaitLog $B 0 'open games search: [1-9]\d* found' 30 'client found a game'

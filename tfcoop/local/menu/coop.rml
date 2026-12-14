@@ -16,6 +16,7 @@
         <coop_panel>
             <coop_title>Co-op</coop_title>
             <coop_status id="coop_status">Starting...</coop_status>
+            <coop_note id="coop_note"></coop_note>
             <coop_players id="coop_players"></coop_players>
             <coop_info id="coop_info"></coop_info>
             <coop_now id="coop_now" class="hidden">
@@ -29,6 +30,7 @@
             <coop_join id="coop_join" class="hidden">
                 <coop_label>Host's code or address</coop_label>
                 <input type="text" id="coop_addr" maxlength="100" value="" onkeydown="coop.addr_keydown(event)" />
+                <coop_help>Or pick a game below. A Steam invite joins by itself.</coop_help>
             </coop_join>
             <coop_lists id="coop_lists"></coop_lists>
             <coop_extra id="coop_extra"></coop_extra>

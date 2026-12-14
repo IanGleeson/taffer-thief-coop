@@ -1,5 +1,9 @@
 /* Taffer's Co-op page. Positions in dp on the menu's 1920 x 1080 layout (main.rcss puts the
-   buttons at left 1251dp). */
+   buttons at left 1251dp).
+
+   Text roles (v32): four sizes - 44 title, 30 status and big values, 25 body and rows, 20 small print.
+   Colours: cream #e8dcc0 / tan #b8ab8c body, grey #857f74 help, amber #f0b040 warning, red #e05a4a error,
+   green #8fd66a all right. */
 
 coop_panel {
     position: absolute;
@@ -28,7 +32,19 @@ coop_status {
     min-height: 38dp;
     font-size: 30dp;
     color: #e8dcc0;
-    margin-bottom: 16dp;
+    margin-bottom: 2dp;
+}
+
+coop_status.err { color: #e05a4a; }
+coop_status.warn { color: #f0b040; }
+
+/* v32: notices and "Copied" have their own line under the status, so nothing below moves when they come and go */
+coop_note {
+    display: block;
+    min-height: 30dp;
+    font-size: 20dp;
+    line-height: 30dp;
+    margin-bottom: 10dp;
 }
 
 /* players */
@@ -42,7 +58,7 @@ coop_player {
     display: block;
     height: 46dp;
     line-height: 46dp;
-    font-size: 27dp;
+    font-size: 25dp;
     color: #e8dcc0;
     border-bottom: 1dp #3a3020;
 }
@@ -63,21 +79,21 @@ coop_pname {
 coop_prole {
     display: inline-block;
     width: 110dp;
-    font-size: 22dp;
+    font-size: 20dp;
     color: #b8ab8c;
 }
 
 coop_pstate {
     display: inline-block;
     width: 290dp;
-    font-size: 22dp;
+    font-size: 20dp;
     color: #b8ab8c;
 }
 
 coop_pping {
     display: inline-block;
     width: 160dp;
-    font-size: 22dp;
+    font-size: 20dp;
     text-align: right;
 }
 
@@ -96,7 +112,7 @@ coop_pping img {
 
 coop_info {
     display: block;
-    font-size: 24dp;
+    font-size: 25dp;
     line-height: 36dp;
     color: #b8ab8c;
 }
@@ -105,8 +121,26 @@ coop_addr_text {
     color: #ffffff;
 }
 
-coop_notice {
+/* v32: the host's join code (or address) on a line of its own, big: the one thing read out to the other player */
+coop_code {
+    display: block;
+    font-size: 30dp;
+    line-height: 48dp;
+    color: #ffffff;
+}
+
+coop_code coop_link {
+    font-size: 20dp;
+    line-height: 30dp;
+    vertical-align: middle;
+}
+
+coop_warn {
     color: #f0b040;
+}
+
+coop_err {
+    color: #e05a4a;
 }
 
 coop_ok {
@@ -157,12 +191,16 @@ coop_rowval {
     color: #ffffff;
 }
 
+/* v32: a section's name over a thin rule (Steam friends, Open games, Recent, the Settings groups, Rules) */
 coop_heading {
     display: block;
     margin-top: 18dp;
-    margin-bottom: 6dp;
-    font-size: 24dp;
+    margin-bottom: 8dp;
+    padding-bottom: 4dp;
+    font-size: 20dp;
+    line-height: 30dp;
     color: #e8dcc0;
+    border-bottom: 1dp #3a3020;
 }
 
 coop_lists, coop_extra {
@@ -187,17 +225,39 @@ coop_rowfixed coop_rowval {
 
 /* v19: the Settings groups (host's lines, your own lines) */
 coop_lists coop_heading {
-    margin-top: 10dp;
-    margin-bottom: 4dp;
-    font-size: 22dp;
-    color: #b8ab8c;
+    margin-top: 8dp;
+    margin-bottom: 6dp;
+    padding-bottom: 2dp;
 }
 
+/* v32: small grey print: hints, what a list means, where a search is */
 coop_help {
     display: block;
-    margin-top: 14dp;
-    font-size: 22dp;
-    line-height: 32dp;
+    margin-top: 8dp;
+    font-size: 20dp;
+    line-height: 30dp;
+    color: #857f74;
+}
+
+/* v32: the game's rules as a list (host and client pages): name on the left, choice beside it */
+coop_summary {
+    display: block;
+    font-size: 20dp;
+    line-height: 30dp;
+}
+
+coop_sumrow {
+    display: block;
+}
+
+coop_sumkey {
+    display: inline-block;
+    width: 290dp;
+    color: #857f74;
+}
+
+coop_sumval {
+    display: inline-block;
     color: #b8ab8c;
 }
 
@@ -255,7 +315,7 @@ coop_now_title {
 coop_now_sub {
     display: block;
     height: 30dp;   /* fixed: text that blinks while it is replaced mustn't move the bar */
-    font-size: 23dp;
+    font-size: 20dp;
     color: #b8ab8c;
     margin-top: 6dp;
 }
@@ -281,7 +341,7 @@ coop_fill {
 coop_modtable {
     display: block;
     margin-top: 10dp;
-    font-size: 21dp;
+    font-size: 20dp;
     line-height: 30dp;
 }
 
@@ -291,7 +351,12 @@ coop_modrow {
 }
 
 coop_modrow.diff {
-    color: #f0b040;
+    color: #e05a4a;
+}
+
+coop_modrow.head {
+    color: #e8dcc0;
+    border-bottom: 1dp #3a3020;
 }
 
 coop_mcell {
@@ -306,7 +371,7 @@ coop_join {
 
 coop_label {
     display: block;
-    font-size: 24dp;
+    font-size: 20dp;
     color: #e8dcc0;
     margin-bottom: 8dp;
 }
@@ -393,10 +458,10 @@ coop_row.off:hover, coop_row.off:focus {
     color: #9a8f74;
 }
 
-/* six rows show; more scroll */
+/* v32: eight rows show (was six); more scroll */
 coop_openlist {
     display: block;
-    max-height: 252dp;
+    max-height: 336dp;
     overflow-y: auto;
 }
 
