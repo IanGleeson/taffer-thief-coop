@@ -72,6 +72,18 @@ function TfcQuiet(e, where)
     } catch (x) { return; }   // logging must never be what breaks co-op
 }
 
+// For the work in the controller's constructor: the engine builds every script on the player ~94 times in a row
+// as a saved game loads, about 1 ms apart, and keeps only the last one. True for the first call of such a run;
+// a call in a later second starts a new run (a new mission runs the constructor before the shop and again when
+// play starts). A run that crosses into the next second does the work twice, which is harmless.
+::TfcBurstAt <- {};
+function TfcFirstOfBurst(key)
+{
+    local now = time(), again = (key in ::TfcBurstAt) && ::TfcBurstAt[key] == now;
+    ::TfcBurstAt[key] <- now;
+    return !again;
+}
+
 // Lines start "ERROR" for failures; those are written even outside a co-op game.
 function TfcNetLog(s)
 {
@@ -3747,6 +3759,7 @@ class ZZCoopNet extends SqRootScript
     // Runs when the mission loads (before the shop) and again when gameplay starts.
     constructor()
     {
+        if (!TfcFirstOfBurst("ctor")) return;   // the engine builds this ~94 times per load: work once
         try { TfcShopMoney(); } catch (e) { TfcNetLog("ERROR (shop money): " + e); }
     }
 
