@@ -65,6 +65,21 @@ The rest of this file is the development log.
 
 Generic Dark network messages for doors, frob/pick-up, object create/destroy, sounds, physics, quest variables, torches and damage exist in Thief's exe and only act on Hosted objects, so doors and loot may sync once ownership is set up and Thief's scripts are kept from firing twice. The analysis estimates 1-2 weeks for doors and loot, 2-6+ weeks for guards driven by the host, and 1-2 months part-time for a rough single-mission demo. The biggest risks are the guards (AI proxies after an independent load), Thief's single-player scripts (loot totals, objectives), stealth rules that only know the local player, and save/load, which multiplayer doesn't support.
 
+## Known issues
+
+- **A voice-over can play twice (rare, not fixed; 14 December 2026, runs st1-st4).** Garrett's triggered lines are shared:
+  the line plays on the machine whose player tripped the trigger, and the other machine plays it too (networked sound,
+  below the schema player: the sound-schema hook 0x5A0D90 in the old build never saw the partner's copy). Two checks stop a
+  second copy: the voice-over system (cVoiceOverSys, old build vtable 0xCEE560; Play 0x5A9940, live 0x5AAD70) refuses a line
+  while its own handle is playing, and refuses one already played, kept as quest value `SCHPLAY_<schema>` (0x5A9890), which
+  reaches the other machine like any quest value. Both checks lose a race: when both players trip the same line within the
+  network delay (a few ms on one PC, 30-150 ms over the internet), each plays its own copy before the other's
+  `SCHPLAY_` arrives, and then also plays the partner's networked copy. Seen when test=usereal / usepickc teleports both
+  players into Bafford's OneGuardVO / UnoGuardVO rooms (VOTrap 538, schema -3495): doubled in st2 (both played within 1 ms),
+  single in st1, st3 and st4 (the client 18-33 ms later; its play refused). Most likely in real play for lines at mission
+  start (not checked). A fix would drop the partner's copy where networked sounds are received when the same line is
+  already playing here; that receive path isn't found yet.
+
 ## Files
 
 - `tfcoop/`: the mod package (`modinfo.json`, `README.txt` for players, `dbmods/`, `sq_scripts/zz_coop_net.nut`, `config/tp_coop.json`; `local/menu/` = the Co-op page, installed next to the exe, not in the kpf). `python -I mods-src/build.py stage _coop/tfcoop <folder>` copies its game files with `//@include` expanded; `package.py` builds `dist/tfcoop-<version>.zip`.
