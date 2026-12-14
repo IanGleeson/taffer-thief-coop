@@ -17,6 +17,7 @@
 //
 // v7 patches the frob pickup gate (41FEB3) and waits 1.5 s after load before the synch.
 // v8 (co-op death): EndMission gate + console commands tfcoop_hold_death / tfcoop_revive for the script.
+// v37: the host can load a save, quick load or restart during a co-op mission; the partner reloads with it (g_reload).
 // v6 sends loop message 0x400 from the main loop like System Shock 2 (see LoopExtra).
 // v3 adds a detour (see TfcHook below and tfc_stub.asm) that calls the game's own netman StartSynch
 // once per mission load on the game thread, because Thief never calls it, and logs the synch state.
@@ -227,6 +228,21 @@ static ULONGLONG g_nudgedAt;   // v9: when this mission's synch nudge ran (Partn
 // next mission's synch. The player object id stays set after End Game (run c11), so it can't tell.
 static volatile int g_missionEnded;
 static volatile int g_rearm;   // v9: set by EndMission, TfcHook re-arms the per-mission synch
+// v37: the host loads a save (1) or restarts the mission (2) during a co-op mission, for both players. Set on both
+// copies (the client by M_RELOAD) and cleared when the next mission's synch is done. While the old mission still
+// runs it sends no ghost updates (the other copy may already be in the new one), a partner leaving it isn't
+// "left the mission", and EndMission tells the partner nothing. g_reloadGo: the game thread loads now
+// (host: g_reloadSlot; client: the host's save in slot 20). g_reloadMenu: the host asked from the menu (Load Game),
+// whose wait dialog loads by itself when the partner is ready (reloadready in the state file); if it hasn't started
+// the load by g_reloadGoAt (the dialog was closed), the proxy does.
+static volatile int g_reload, g_reloadGo, g_reloadSlot, g_reloadMenu;
+static volatile ULONGLONG g_reloadGoAt;
+// review: g_reloadNow = this copy's load or restart has actually started (the old mission is being replaced now).
+// Only then does EndMission go through unheld and untold; during the transfer before it a death hold still applies.
+static volatile int g_reloadNow; static volatile ULONGLONG g_reloadNowAt;
+// v37: avatars a co-op save brought (AvatarsLoadSkip); removed once the loaded mission runs, before the synch
+static volatile int g_staleAvPending;
+static void StaleAvatarsRemove(void);
 // v9 relay (tfc_session.c): a fresh co-op mission start on the host is saved and sent to the client, because
 // two copies that each start a mission themselves give the players different object ids (run c16: the
 // client's Garrett was 1342, the host's 1) and the client crashed in the ghost code 2 s after the synch.
@@ -257,9 +273,16 @@ static int RelaySave(void)   // game thread
 // game's own save loader (kexThiefSaveLoader, loading.rml), -0x400 = couldn't open (it then shows the
 // "load failed" message). 0x4A2A10 and 0x2C2AC0 build the same kind of path (both feed 0x951AD0), so a slot
 // goes in the same way. Only slots 20-29: the player's own saves are never loaded from here.
+// v37: thief.load_game (Lua, 0x2C5BA0 in the old build) is only this path + 0x43FC00 call, and 0x43FC00 itself
+// switches the screen to loading.rml, so a load from here is the menu's own load, a menu open or not.
+static int LoadSlotAny(int slot);
 static int LoadSlot(int slot)   // game thread; returns the HRESULT (or -1 refused/faulted)
 {
     if (slot < 20 || slot > 29) { Log("load: slot %d refused (only the co-op slots 20-29)", slot); return -1; }
+    return LoadSlotAny(slot);
+}
+static int LoadSlotAny(int slot)   // game thread: any save slot (15 = quick.sav); the host's co-op reload uses it
+{
     __try {
         void *path = ((void *(*)(int))(g_img + RVA_FN_SLOTPATH))(slot);
         int hr = ((int (*)(void *))(g_img + RVA_FN_LOADSAVE))(path);
@@ -387,7 +410,9 @@ void TfcHook(void *netFromRdi)
         }
         if (g_kit == 1 || g_kit == 2) return;
         if (g_kit == 3) {
-            if (!gm) g_kitLeft = 1;
+            // v37: in a reload the old mission is only left at the load's EndMission (the gate sets g_kitLeft): a
+            // client in its own menu is out of game mode too, and its gear must not go back into the old mission
+            if (!gm && !(g_reload && !g_missionEnded)) g_kitLeft = 1;
             else if (g_kitLeft && playerObj) { g_kit = 4; KitRestore(); }   // then the usual synch below
             if (g_kit == 3) return;
         }
@@ -433,6 +458,8 @@ void TfcHook(void *netFromRdi)
         int remote = *(volatile int *)(img + RVA_REMOTE_INGAME);
         g_nudged = 1; g_nudgedAt = GetTickCount64(); g_missionEnded = 0;
         g_hostEnd = 0;   // v11: the last mission's end no longer counts (was only reset at the handshake)
+        if (g_reload) { Log("reload: both players are in the new mission"); g_reload = 0; }   // v37
+        g_reloadNow = 0;
         if (g_kit == 4) g_kit = 0;   // the script reads tfcoop_kit.txt once the game runs (after this synch)
         if (players > 1 && remote < players - 1) {
             *(volatile int *)(img + RVA_REMOTE_INGAME) = players - 1;
@@ -456,7 +483,7 @@ void TfcHook(void *netFromRdi)
         // v5: the ghost system's loop handler (0x18FDD0) sends heartbeats for local ghosts (players, AIs,
         // physics objects) only on that same loop message 0x400; remote ghosts are processed on 0x80,
         // which Thief does send. Run its 0x400 branch first (it only reads globals), then flush below.
-        if (!g_noGhostSend) {
+        if (!g_noGhostSend && !(g_reload && g_nudged)) {   // v37: none from a mission that a reload replaces
             typedef int (*LoopFn)(void *self, int msg, void *data);
             ((LoopFn)(img + RVA_FN_GHOSTLOOP))(NULL, 0x400, NULL);
             if (++g_ghostSends == 1) Log("hook: first ghost send pass (loop message 0x400 branch of 0x18FDD0)");
@@ -586,6 +613,36 @@ static void __cdecl LoopExtra(unsigned char *loop, unsigned char *frameInfo)
             KitLoadFailed();
         }
     }
+    if (g_staleAvPending && *(volatile int *)(g_img + RVA_PLAYER_OBJ) && *(volatile int *)(g_img + RVA_LOCAL_INGAME))
+        StaleAvatarsRemove();   // v37: the loaded mission runs; the synch starts 1.5 s later
+    if (g_reloadGoAt && GetTickCount64() >= g_reloadGoAt) {   // v37: the menu's wait dialog didn't load it
+        g_reloadGoAt = 0;
+        // not tied to g_reload: the partner may have gone meanwhile (the host then loads alone)
+        if (g_nudged && !g_reloadNow) { Log("reload: the menu didn't start the load - loading here"); g_reloadGo = 1; }
+    }
+    // review: a load that started but never replaced the old mission (the loader failed later): the partner's game is
+    // in the new one or on its way, so the two can't go on together - the session is dropped, this copy plays on
+    if (g_reloadNow && g_nudged && GetTickCount64() - g_reloadNowAt > 15000) {
+        Log("reload: still in the old mission 15 s after the load started - dropping the partner");
+        g_reload = 0; g_reloadNow = 0;
+        LinkWrite("loadfailhere");
+        SesRequestDrop();
+    }
+    if (g_reloadGo) {   // v37: a co-op reload: load now (host: the save it chose; client: the host's, in slot 20)
+        g_reloadGo = 0;
+        int host = SesRole() == 1, slot = host ? g_reloadSlot : 20;
+        Log("reload: loading %s slot %d", host ? "our" : "the host's save from", slot);
+        g_reloadNow = 1; g_reloadNowAt = GetTickCount64();
+        int hr = LoadSlotAny(slot);
+        if (hr < 0) {
+            // review: the partner already has the save and is loading it (READY came first): the two copies can't
+            // follow each other now, so the session is dropped (host: plays on alone; client: its mission ends)
+            g_reload = 0; g_reloadNow = 0;
+            if (g_kit == 3) g_kit = 0;
+            LinkWrite("loadfailhere");
+            SesRequestDrop();
+        }
+    }
     EconSync();
     CombatTick();
     if (!*(volatile int *)(g_img + RVA_NET_ACTIVE)) return;   // only in a network session
@@ -613,7 +670,10 @@ static void __cdecl LoopExtra(unsigned char *loop, unsigned char *frameInfo)
     volatile int *ghostFrame = (volatile int *)(g_img + RVA_GHOST_FRAME_MS);
     int frameMs = *ghostFrame, passMs = elapsed > 100 ? 100 : (int)elapsed;
     if (passMs > frameMs) *ghostFrame = passMs;
-    (*(SendFn **)disp)[0x18 / 8](disp, 0x400, &d, 1);
+    // v37: a reload under way and this copy still in the mission it replaces: no ghost updates (the partner's copy may
+    // already be in the new mission, and a heartbeat for an unknown object makes a remote ghost there). The netman
+    // queues are still flushed below, so the old mission's own messages go out before it ends.
+    if (!(g_reload && g_nudged)) (*(SendFn **)disp)[0x18 / 8](disp, 0x400, &d, 1);
     *ghostFrame = frameMs;
     // v22: the ghost and netman loop clients get 0x400 in no fixed order; if netman flushed first, this pass's ghost
     // updates would wait for the next pass. Flush what is queued now (the same flush TfcHook did before v6).
@@ -1164,6 +1224,15 @@ static int __cdecl EndMissionAllowed(void *ret)
     // menu; "synched" = this mission's co-op synch is done, so only real mission ends count.)
     int synched = *(volatile int *)(g_img + RVA_SYNCH_DONE) && *(volatile int *)(g_img + RVA_PLAYER_OBJ);
     int role = SesRole(), peer = SesPeer();
+    // v37: the host's load or restart for both: the mission is being replaced, not ended. Always let it through (a
+    // dead player's death hold too), and send no mission end or loot: the partner reloads with us.
+    if (g_reloadNow) {
+        Log("reload: EndMission for the co-op %s (player mode %d, synched %d), caller %p - the partner isn't told",
+            g_reload == 2 ? "restart" : "load", mode, synched, ret);
+        g_missionEnded = 1; g_rearm = 1;
+        if (g_kit == 3) g_kitLeft = 1;   // the partner's gear for this save goes in once the new mission runs
+        return 1;
+    }
     if (synched && peer && role == 2 && !g_hostEnd && MissionComplete()) {
         if (++g_endBlocked <= 5 || g_endBlocked % 50 == 0)
             Log("end: client's mission complete - held until the host's mission ends (caller %p)", ret);
@@ -1326,6 +1395,8 @@ static void KexCopy(void)  { char a[16]; KexArgs(a, sizeof a); CmdCopy(a); }
 static void KexInvite(void) { CmdInvite(); }
 static void KexScan(void)  { char a[8]; KexArgs(a, sizeof a); CmdScan(a); }
 static void KexLoadSlot(void) { char a[8]; KexArgs(a, sizeof a); CmdLoadSlot(a); }
+// v37: tfcoop_reload <slot>|restart (menu, host in a co-op mission): Load Game / Restart for both players
+static void KexReload(void) { char a[16]; KexArgs(a, sizeof a); CmdReload(a); }
 // tfcoop_kitarm (menu, client's Play on its own shop screen): this mission start is a shop run
 static void SesWhere(int w);
 // tfcoop_where 3|4|0 (menu): in our own briefing/shop, watching the campaign ending, or neither (the partner's page says so)
@@ -1393,7 +1464,7 @@ static void KexKitArm(void)
     QuestRelease(q);
     Log("kit: shop run armed (the client pressed Play)");
 }
-#define KEX_CMDS 22
+#define KEX_CMDS 23
 static KexCmd g_kexCmds[KEX_CMDS] = {
     { "tfcoop_ui", NULL, KexUi, NULL }, { "tfcoop_host", NULL, KexHost, NULL }, { "tfcoop_join", NULL, KexJoin, NULL },
     { "tfcoop_start", NULL, KexStart, NULL }, { "tfcoop_leave", NULL, KexLeave, NULL }, { "tfcoop_note", NULL, KexNote, NULL },
@@ -1405,6 +1476,7 @@ static KexCmd g_kexCmds[KEX_CMDS] = {
     { "tfcoop_where", NULL, KexWhere, NULL }, { "tfcoop_stats", NULL, KexStats, NULL },
     { "tfcoop_invite", NULL, KexInvite, NULL },
     { "tfcoop_quit", NULL, KexQuit, NULL },   // v19
+    { "tfcoop_reload", NULL, KexReload, NULL },   // v37
 };
 static void RegisterKexCommands(void)   // game thread only, once
 {
@@ -1434,9 +1506,26 @@ static void __cdecl WrapQuickSave(void *arg)
     ((void (*)(void *))g_origQuickSave)(arg);
     if (CoopInSession() && SesRole() == 1) GearSaveFor(15);   // v12: the partner's gear for this save
 }
+// v37: the host's quick load during a co-op mission loads the quick save for both players (SesReload); with
+// confirmLoad on (tp_coop.json) a second press within 3 s does it. The client still can't load.
+static int SesReload(int slot);
+static int SesConfirmLoad(void);
+static ULONGLONG g_quickAskAt;
 static void __cdecl WrapQuickLoad(void *arg)
 {
-    if (CoopInSession() && *(volatile int *)(g_img + RVA_PLAYER_OBJ) && !g_missionEnded) { Log("quick load refused (co-op mission)"); LinkWrite("noload"); return; }
+    if (CoopInSession() && *(volatile int *)(g_img + RVA_PLAYER_OBJ) && !g_missionEnded) {
+        if (SesRole() == 2) { Log("quick load refused (co-op client)"); LinkWrite("noload"); return; }
+        if (!g_nudged) { Log("quick load refused (the partner is still loading this mission)"); LinkWrite("loadwait"); return; }
+        if (g_reload) { Log("quick load: a co-op load is already under way"); return; }
+        if (SesConfirmLoad()) {
+            ULONGLONG now = GetTickCount64();
+            if (!g_quickAskAt || now - g_quickAskAt > 3000) { g_quickAskAt = now; LinkWrite("loadagain"); return; }
+        }
+        g_quickAskAt = 0;
+        g_reloadMenu = 0;
+        if (SesReload(15)) return;
+        // no quick save: the game's own quick load says so
+    }
     ((void (*)(void *))g_origQuickLoad)(arg);
 }
 static void WrapSaveCommands(void)   // game thread, once
@@ -1538,6 +1627,89 @@ static void InstallAchLogs(unsigned char *img)
           + InstallAchLog(img, RVA_ACH_INCSTAT, 2, inc, "increment") + InstallAchLog(img, RVA_ACH_SETSTAT, 3, sst, "stat")
           + InstallAchLog(img, RVA_ACH_REQUEST, 4, req, "request");
     Log("ach: %d of 5 achievement calls logged", k);
+}
+
+// v37: saves made during a co-op session. The netman writes an "AVATARS" chunk into every save made in a network
+// game: (player number, avatar object, net handle) for each remote player's avatar. Its loader (RVA_FN_AVATARSLOAD,
+// 0x4AB0E0 in 1.1.7314) then rebuilds that list and sets netman+0x248, so the next synch REUSES the saved avatars
+// (Net_CreatePlayerAvatar 0x4A8F50) instead of making new ones; and on the copy whose player number has a record it
+// makes that avatar the player and turns the old player object into the other player's avatar (runs rl2, cs1: the
+// client became object 2568, an avatar body without Garrett's scripts, and saw the host as object 1, a dark block,
+// with no ghost updates either way). The mod is built on both players starting as a copy of the host's Garrett
+// (object 1) with fresh avatars from the synch, as from a save made in single player. So the chunk is read and left
+// out: the loader does only what it does for a save without the chunk (it clears one netman global first), and the
+// saved avatar objects, now nobody's, are destroyed once the mission runs (StaleAvatarsRemove), on both copies alike.
+// The tag, its version, that global and the id remap are taken from the loader's own code (same layout in 1.1.7314
+// and 6B1C7F6F; checked before the hook goes in).
+static void *g_avTag, *g_avVer; static volatile int *g_avReset; static int (*g_objRemap)(int);
+static int g_staleAv[8], g_nStaleAv;
+static int __cdecl AvatarsLoadSkip(void *net, void **stream, int p3)
+{
+    (void)net; (void)p3;
+    g_nStaleAv = 0; g_staleAvPending = 0;
+    int opened = 0; void **vt = NULL;
+    __try {
+        *g_avReset = 0;
+        typedef int (*OpenFn)(void *, void *, void *); typedef int (*MoreFn)(void *);
+        typedef int (*ReadFn)(void *, void *, int); typedef int (*CloseFn)(void *);
+        vt = *(void ***)stream;
+        unsigned long long ver = *(unsigned long long *)g_avVer;
+        if (((OpenFn)vt[0x28 / 8])(stream, g_avTag, &ver) < 0) return 1;   // no chunk: a save made outside co-op
+        opened = 1;
+        for (int n = 0; n < 64 && ((MoreFn)vt[0x60 / 8])(stream); n++) {
+            int rec[3] = { 0, 0, 0 };
+            for (int k = 0; k < 3; k++) ((ReadFn)vt[0x68 / 8])(stream, &rec[k], 4);
+            int obj = g_objRemap(rec[1]);
+            Log("avatars: the save holds player %d's avatar %d (saved as %d) - left out", rec[0], obj, rec[1]);
+            if (obj > 1 && g_nStaleAv < 8) g_staleAv[g_nStaleAv++] = obj;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) { Log("avatars: reading the save's AVATARS chunk faulted"); }
+    if (opened) {   // closed whatever happened: the chunks after it are read from the same file
+        typedef int (*CloseFn2)(void *);
+        __try { ((CloseFn2)vt[0x30 / 8])(stream); } __except (EXCEPTION_EXECUTE_HANDLER) { Log("avatars: closing the chunk faulted"); }
+    }
+    if (g_nStaleAv) g_staleAvPending = 1;
+    return 1;   // the original never runs
+}
+static void StaleAvatarsRemove(void)   // game thread, once the loaded mission runs
+{
+    g_staleAvPending = 0;
+    int plr = *(volatile int *)(g_img + RVA_PLAYER_OBJ), k = 0;
+    void **os = NULL;
+    __try {
+        os = ServiceIface(RVA_IID_OBJSYS);
+        for (int i = 0; os && i < g_nStaleAv; i++) {
+            if (g_staleAv[i] == plr) { Log("avatars: %d is our player now - kept", g_staleAv[i]); continue; }
+            (*(int (***)(void *, int))os)[0x30 / 8](os, g_staleAv[i]); k++;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) { Log("avatars: removing the save's avatars faulted"); }
+    QuestRelease(os);
+    Log("avatars: %d avatar(s) the save brought removed (player %d)", k, plr);
+    g_nStaleAv = 0;
+}
+static int RipTarget(unsigned char *at, const char *op, int oplen, unsigned char **out)   // op + rel32 within 0x200 bytes
+{
+    for (int i = 0; i < 0x200 - oplen - 4; i++)
+        if (memcmp(at + i, op, oplen) == 0) { *out = at + i + oplen + 4 + *(int *)(at + i + oplen); return i; }
+    return -1;
+}
+static void InstallAvatarsSkip(unsigned char *img)
+{
+    static const unsigned char START[7] = { 0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x08 };   // mov rax,rsp / mov [rax+8],rbx
+    unsigned char *fn = img + RVA_FN_AVATARSLOAD, *reset = NULL, *ver = NULL, *tag = NULL, *remap = NULL;
+    int ok = 0;
+    __try {
+        int r = RipTarget(fn, "\x44\x89\x35", 3, &reset);               // mov [rip+x],r14d (cleared first)
+        int v = RipTarget(fn, "\x48\x8B\x05", 3, &ver);                 // mov rax,[rip+x] (the chunk version)
+        int t = RipTarget(fn, "\x48\x8D\x15", 3, &tag);                 // lea rdx,[rip+x] (the tag), then call [rax+28h]
+        int c = RipTarget(fn, "\xFF\x50\x68\x8B\x4E\x10\xE8", 7, &remap); // read, mov ecx,[rsi+10h], call remap
+        ok = r >= 0 && v > r && t > v && c > t && memcmp(fn + t + 7, "\x49\x8B\xCC\xFF\x50\x28", 6) == 0
+             && memcmp(tag, "AVATARS", 8) == 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { ok = 0; }
+    if (!ok) { Log("avatars: the AVATARS loader isn't as expected - co-op saves keep their avatars (not installed)"); return; }
+    g_avReset = (volatile int *)reset; g_avVer = ver; g_avTag = tag; g_objRemap = (int (*)(int))remap;
+    if (EntryDetourLen(fn, START, 7, (void *)AvatarsLoadSkip, 0, 3, "avatars"))
+        Log("avatars: the AVATARS loader replaced (saves made in co-op load like single-player ones)");
 }
 
 static int InstallEndMissionGate(unsigned char *img)
@@ -2677,7 +2849,7 @@ static DWORD WINAPI Worker(LPVOID unused)
     if (FlagFile("tfcoop_noloop400.txt")) Log("loop: 0x400 sender disabled by flag file (old hand-copied path)");
     else if (!(g_loop400 = InstallLoopHook(img))) strcat_s(missing, sizeof missing, " network loop,");
     if (FlagFile("tfcoop_nodeathgate.txt")) Log("death: EndMission gate disabled by flag file");
-    else { if (!InstallEndMissionGate(img)) strcat_s(missing, sizeof missing, " mission end,"); InstallGhostTagsHook(img); InstallClimbMotions(img); InstallLockKnobs(img); }
+    else { if (!InstallEndMissionGate(img)) strcat_s(missing, sizeof missing, " mission end,"); InstallGhostTagsHook(img); InstallClimbMotions(img); InstallLockKnobs(img); InstallAvatarsSkip(img); }
     if (missing[0]) {
         missing[strlen(missing) - 1] = 0;
         Log("start-up: required hooks missing:%s", missing);
@@ -3796,7 +3968,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
             OpenLog();
             g_verbose = viaArg || FlagFile("tfcoop_debug.txt");   // v19: before the first lines (the log limit reads it)
             unsigned char *img = (unsigned char *)GetModuleHandleW(NULL);
-            Log("tfcoop proxy v36 loaded (%s), image base %p", viaMod ? "tfcoop mod enabled" : "-multiplayer", img);
+            Log("tfcoop proxy v37 loaded (%s), image base %p", viaMod ? "tfcoop mod enabled" : "-multiplayer", img);
             Log("start-up: Saved Games folder %s", SaveDir());
             int ok = 1;
             // the engine stops at start-up with an error dialog when it mounts a <game>\local that isn't there

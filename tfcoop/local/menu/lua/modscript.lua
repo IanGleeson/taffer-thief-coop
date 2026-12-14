@@ -98,6 +98,131 @@ function tfcoop.fill_notice(doc)
     end
 end
 
+-- v37: the host's Load Game during a co-op mission loads the save for both players (dialog_coop_reload.rml).
+-- With confirmLoad "on" in tp_coop.json the dialog asks first. Then the proxy sends the save; once the partner has
+-- it (reloadready in the state file) the dialog closes and the game's own load runs here. If the dialog is gone
+-- by then, the proxy loads after 3 s. The proxy reports the slot it sent (reloadslot): that one is loaded, even if
+-- the host picked another save meanwhile (the second pick is refused while one is under way).
+local function rml_text(t)
+    return (string.gsub(string.gsub(string.gsub(tostring(t), "&", "&amp;"), "<", "&lt;"), ">", "&gt;"))
+end
+
+local function partner_name(st)
+    if st ~= nil and st.peername ~= nil and st.peername ~= "" then
+        return rml_text(st.peername)
+    end
+    return "the other player"
+end
+
+function tfcoop.reload_ask(slot, st)
+    if st.reloading == true then
+        tfcoop.refuse("A load for both players is already under way.")
+        return
+    end
+    tfcoop.reload_slot = slot
+    if st.confirmLoad == "on" then
+        tfcoop.reload_mode = "ask"
+    else
+        tfcoop.reload_go()
+    end
+    kex.open_dialog("dialog_coop_reload.rml")
+end
+
+function tfcoop.reload_go()
+    local st = tfcoop.read_state()
+    tfcoop.reload_mode = "wait"
+    tfcoop.reload_failbase = (st ~= nil and st.reloadfail) or 0
+    tfcoop.reload_readybase = (st ~= nil and st.reloadready) or 0
+    kex.execute("tfcoop_reload " .. tostring(tfcoop.reload_slot))
+end
+
+function tfcoop.fill_reload(doc, fromClick)
+    tfcoop.reload_doc = doc
+    local st = tfcoop.read_state()
+    local name = partner_name(st)
+    local text
+    if tfcoop.reload_mode == "ask" then
+        text = "Load this save? " .. name .. "'s game loads it too."
+    elseif tfcoop.reload_mode == "failed" then
+        local why = (st ~= nil and st.reloadwhy ~= nil and st.reloadwhy ~= "") and rml_text(st.reloadwhy) or "no answer"
+        text = "Nothing was loaded (" .. why .. ")."
+    else
+        text = "Sending the save to " .. name .. ". Both games load it once it arrives."
+    end
+    local el = doc:GetElementById("coop_reload_text")
+    if el ~= nil then
+        el.inner_rml = text
+    end
+    -- Load is offered only when asking, and preselected then (as the game's own Restart dialog does; the autofocus
+    -- attribute is read when the dialog is shown, after this onload). Otherwise it is taken out, so it can't keep
+    -- the focus while hidden, and Back has it.
+    local yes = doc:GetElementById("coop_reload_yes")
+    if yes ~= nil and tfcoop.reload_mode == "ask" then
+        local back = doc:GetElementById("coop_reload_back")
+        pcall(function() yes:SetAttribute("autofocus", "") end)
+        if back ~= nil then pcall(function() back:RemoveAttribute("autofocus") end) end
+    end
+    if yes ~= nil and tfcoop.reload_mode ~= "ask" then
+        -- not removed from inside its own click (Load pressed): hidden then
+        if fromClick or not pcall(function() yes.parent_node:RemoveChild(yes) end) then
+            yes.style.display = "none"
+        end
+        local back = doc:GetElementById("coop_reload_back")
+        if back ~= nil then
+            pcall(function() back:Focus() end)
+        end
+    end
+end
+
+function tfcoop.reload_yes()
+    if tfcoop.reload_mode ~= "ask" then
+        return
+    end
+    local on = tfcoop.in_session()
+    if not on then   -- the partner went while the dialog asked: an ordinary load
+        kex.close_dialog()
+        return tfcoop.orig_load(tfcoop.reload_slot)
+    end
+    tfcoop.reload_go()
+    if tfcoop.reload_doc ~= nil then
+        tfcoop.fill_reload(tfcoop.reload_doc, true)
+    end
+end
+
+function tfcoop.reload_tick(ele)
+    if ele:IsClassSet("a") then
+        ele:SetClass("a", false)
+        ele:SetClass("b", true)
+    else
+        ele:SetClass("b", false)
+        ele:SetClass("a", true)
+    end
+    if tfcoop.reload_mode ~= "wait" then
+        return
+    end
+    local st = tfcoop.read_state()
+    if st == nil then
+        return
+    end
+    if (st.reloadready or 0) ~= tfcoop.reload_readybase then
+        tfcoop.reload_mode = nil
+        kex.close_dialog()
+        thief.refresh_save_slots()
+        local slot = (st.reloadslot ~= nil and st.reloadslot >= 0) and st.reloadslot or tfcoop.reload_slot
+        local ok, err = pcall(tfcoop.orig_load, slot)
+        if ok then
+            kex.execute("tfcoop_reload started")
+        else   -- the proxy loads it in 3 s
+            kex.execute("tfcoop_log reload: the game's load failed: " .. tostring(err))
+        end
+    elseif (st.reloadfail or 0) ~= tfcoop.reload_failbase then
+        tfcoop.reload_mode = "failed"
+        if tfcoop.reload_doc ~= nil then
+            tfcoop.fill_reload(tfcoop.reload_doc)
+        end
+    end
+end
+
 -- The waiting dialog (dialog_coop_wait.rml) on the client's own shop screen. v21: says what the host is doing
 -- (their reported state) and how long this has taken; Leave ends the co-op session and keeps the shop.
 local function wait_text(st)
@@ -363,16 +488,20 @@ if not tfcoop.wrapped and thief ~= nil then
     tfcoop.orig_start = thief.start_game
     tfcoop.orig_save = thief.save_game
 
-    -- Host at the menu: loading goes to the partner first (host_start). During a co-op mission nobody
-    -- loads: the partner's copy wouldn't follow. The client plays what the host chooses (the Co-op page
-    -- loads it with tfcoop.orig_load, bypassing this).
+    -- Host at the menu: loading goes to the partner first (host_start). v37: the host during a co-op mission
+    -- loads for both (tfcoop.reload): the proxy sends the save, the partner loads it, and so do we. The client
+    -- plays what the host chooses (the Co-op page loads it with tfcoop.orig_load, bypassing this).
     thief.load_game = function(slot)
         local on, st = tfcoop.in_session()
         if on then
-            if st.role == 1 and st.ingame ~= true then
+            if st.role == 1 and st.synching == true then   -- v37: our mission waits for the partner to load it
+                tfcoop.refuse("Wait until " .. partner_name(st) .. " is in the mission, then load.")
+            elseif st.role == 1 and st.ingame ~= true then
                 tfcoop.host_start("save:" .. tostring(slot), "save", slot)
+            elseif st.role == 1 then
+                tfcoop.reload_ask(slot, st)
             elseif st.ingame == true then
-                tfcoop.refuse("You can't load during a co-op mission.")
+                tfcoop.refuse("In co-op only the host can load a save.")
             else
                 tfcoop.refuse("The host chooses what to play. To load your own saves, leave co-op on the Co-op page.")
             end
@@ -446,13 +575,25 @@ if not tfcoop.wrapped and thief ~= nil then
         return tfcoop.orig_continue(...)
     end
 
-    -- v13: during a co-op mission nobody restarts it: only that player's copy would start again
+    -- v37: the host restarts a co-op mission for both: the partner waits in it until the host's new start
+    -- arrives (as on the fail screen). The client can't restart: only its own copy would start again.
     tfcoop.orig_restart = thief.restart
     thief.restart = function(...)
         local on, st = tfcoop.in_session()
-        if on and st.ingame == true then
+        if on and st.role == 1 and (st.reloading == true or st.synching == true) then
             kex.close_dialog()
-            tfcoop.refuse("You can't restart a co-op mission. The host can end the game and start it again from the Co-op page.")
+            tfcoop.refuse(st.reloading == true and "A load for both players is already under way."
+                          or "Wait until " .. partner_name(st) .. " is in the mission, then restart.")
+            return
+        end
+        if on and st.ingame == true then
+            if st.role == 1 then
+                kex.execute("tfcoop_reload restart")
+                kex.execute("tfcoop_where 3")   -- the partner's HUD: in the briefing or shop
+                return tfcoop.orig_restart(...)
+            end
+            kex.close_dialog()
+            tfcoop.refuse("In co-op only the host can restart the mission.")
             return
         end
         return tfcoop.orig_restart(...)

@@ -1,0 +1,17 @@
+<rml>
+    <!-- Taffer's Co-op (v37): the host's Load Game during a co-op mission. Asks first when confirmLoad is "on"
+         (tp_coop.json), then waits until the partner has the save and loads it for both (modscript.lua). -->
+    <head>
+        <link type="text/template" href="tpl_dialog.rml" />
+        <link type="text/rcss" href="rcss/coop.rcss" />
+    </head>
+    <body template="dialog" class="message orange" onload="tfcoop.fill_reload(document)">
+        <dialog_title>Co-op</dialog_title>
+        <dialog_message><span id="coop_reload_text"></span></dialog_message>
+        <dialog_links>
+            <dialog_link id="coop_reload_yes" onclick="tfcoop.reload_yes()">Load</dialog_link>
+            <dialog_link id="coop_reload_back" onclick="kex.close_dialog()" autofocus>$back</dialog_link>
+        </dialog_links>
+        <coop_poll class="a" onanimationend="tfcoop.reload_tick(element)" />
+    </body>
+</rml>

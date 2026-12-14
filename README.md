@@ -41,7 +41,7 @@ Both players open main menu > Co-op.
 - **The host** clicks Host. With Steam running, Invite Friend opens Steam's friends list, and the page shows a join code to pass on. Once the other player has joined, the host chooses a save with Load Game or starts with New Game, as usual.
 - **The other player** accepts the Steam invite, or clicks Join and enters the code or the host's address, or picks the host from the lists on the page. Their game then loads whatever the host loads.
 
-Only the host can save. To carry on another day, both open the Co-op page, the other player joins, and the host loads the last save. The player README in the download ([tfcoop/README.txt](tfcoop/README.txt)) has the details: the settings, connecting without Steam, and what happens when someone leaves.
+During a mission the host can also load a save, quick load or restart, and the other player's game follows. Only the host can save. To carry on another day, both open the Co-op page, the other player joins, and the host loads the last save. The player README in the download ([tfcoop/README.txt](tfcoop/README.txt)) has the details: the settings, connecting without Steam, and what happens when someone leaves.
 
 ## About dxgi.dll
 
@@ -56,7 +56,6 @@ The download puts a file called `dxgi.dll` in the game folder, which Windows loa
 ## Known limitations
 
 - Two players. Nobody can join a mission that is already running.
-- Loading a save or restarting the mission isn't possible during a co-op mission. The host ends the game and starts again from the Co-op page.
 - The game pauses until both players are in the mission.
 - Not tested yet: playing over the internet, gongs, and a few mission-specific achievements for the other player.
 - If both players trip one of Garrett's spoken lines at the same moment, each may hear it twice.

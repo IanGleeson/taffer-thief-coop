@@ -41,7 +41,7 @@
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "user32.lib")
 
-#define TFC_PROTO        4   // v27: M_CFG (an older proxy would drop it without a word); v28: its 0xFFFF "not shared" count
+#define TFC_PROTO        5   // v27: M_CFG (an older proxy would drop it without a word); v28: its 0xFFFF "not shared" count; v37: M_RELOAD
 #define TFC_PORT         5069
 #define TFC_LAN_PORT     5070
 #define TFC_COOP_SLOT    20
@@ -56,7 +56,8 @@ enum { M_HELLO = 1, M_START_SAVE = 2, M_START_MISSION = 3, M_READY = 4, M_BYE = 
        M_STIM = 20, M_CREDIT = 21,
        M_BUSY = 22,       // v19 host -> a second joiner: already playing with someone (text)
        M_LOADFAIL = 23,   // v19 client -> host: the save couldn't be stored or loaded (text)
-       M_CFG = 24 };      // v27 host -> client: the host's tp_*.json settings files (see CfgSend)
+       M_CFG = 24,        // v27 host -> client: the host's tp_*.json settings files (see CfgSend)
+       M_RELOAD = 25 };   // v37 host -> client: int 1 = the host loads a save, 2 = restarts the mission, during a co-op mission
 enum { R_NONE = 0, R_HOST = 1, R_CLIENT = 2 };
 #define TFC_PRE_HELLO_MAX  16384   // v19: before the handshake passes, nothing bigger than a hello is taken
 #define TFC_MODPATH_MAX    8192    // v26: the mod_path line (the game takes up to 63 paths since the 12 Dec 2026 update)
@@ -105,6 +106,11 @@ static struct {
     char upnp[4];            // v18: on / off - the host asks the router to forward port 5069 (UPnP)
     char share[4];           // v28: on / off - the client uses the host's settings files (host's choice)
     char listing[12];        // v29: listed / unlisted - the host's game shows in everyone's open games list
+    char confirm[4];         // v37: confirmLoad on / off - the host is asked before a load during a co-op mission (file only)
+    int reloadFail;          // v37 host: co-op reloads that didn't happen (the menu's wait dialog shows why)
+    int reloadReady;         // v37 host: the partner has the save (the menu's wait dialog loads it)
+    char reloadWhy[120];     // v37 host: why the last one didn't happen
+    int synching;            // v37: in a mission that waits for the partner's load (no load or restart then)
     char gold[12];           // v11: own / shared / split - whose loot pays for each player's next shop (host's applies)
     int partnerLoot;         // v11: the partner's loot in the last mission (M_LOOT at their mission end)
     int relayReady;          // v11 client: the host's new mission (relay) is stored in slot 20, not loaded yet
@@ -524,6 +530,7 @@ static void SettingsLoad(void)   // session thread, at start
     strcpy_s(S.upnp, sizeof S.upnp, "on");
     strcpy_s(S.share, sizeof S.share, "on");
     strcpy_s(S.listing, sizeof S.listing, "unlisted");   // v29: code and invites only, unless the host lists it
+    strcpy_s(S.confirm, sizeof S.confirm, "off");        // v37: a host's load during a mission goes ahead without asking
     char path[MAX_PATH], *t = NULL; DWORD n = 0; double v;
     SettingsPath(path, sizeof path);
     if (!ReadWholeFile(path, &t, &n)) return;
@@ -541,14 +548,16 @@ static void SettingsLoad(void)   // session thread, at start
     if (JsonStr(t, "upnp", s, sizeof s) && (!strcmp(s, "on") || !strcmp(s, "off"))) strcpy_s(S.upnp, sizeof S.upnp, s);
     if (JsonStr(t, "shareSettings", s, sizeof s) && (!strcmp(s, "on") || !strcmp(s, "off"))) strcpy_s(S.share, sizeof S.share, s);
     if (JsonStr(t, "listing", s, sizeof s) && (!strcmp(s, "listed") || !strcmp(s, "unlisted"))) strcpy_s(S.listing, sizeof S.listing, s);
+    if (JsonStr(t, "confirmLoad", s, sizeof s) && (!strcmp(s, "on") || !strcmp(s, "off"))) strcpy_s(S.confirm, sizeof S.confirm, s);
     if (JsonNum(t, "respawnDelay", &v) && v >= 3 && v <= 300) S.respawnDelay = (int)v;   // the range the Settings page offers
     if (JsonNum(t, "watchDistance", &v) && v >= 1 && v <= 50) { S.watchDistance = v; S.haveDistance = 1; }
     if (JsonNum(t, "watchHeight", &v) && v >= -10 && v <= 20) { S.watchHeight = v; S.haveHeight = 1; }
     free(t);
 }
 
-// shareSettings isn't on the Co-op page: it is set in the file by hand, so it is read again where it's
-// used (a change counts from the next start or join) and before the page writes the file (kept, not lost).
+// shareSettings and confirmLoad (v37) aren't on the Co-op page: they are set in the file by hand, so they are read
+// again where they're used (a change counts from the next start or join, or the next mission) and before the page
+// writes the file (kept, not lost).
 static void ShareReread(void)   // lock held
 {
     char path[MAX_PATH], *t = NULL, s[24] = "on"; DWORD n = 0;
@@ -556,19 +565,21 @@ static void ShareReread(void)   // lock held
     if (!ReadWholeFile(path, &t, &n)) return;
     if (!JsonStr(t, "shareSettings", s, sizeof s) || (strcmp(s, "on") && strcmp(s, "off"))) strcpy_s(s, sizeof s, "on");
     strcpy_s(S.share, sizeof S.share, s);
+    if (!JsonStr(t, "confirmLoad", s, sizeof s) || (strcmp(s, "on") && strcmp(s, "off"))) strcpy_s(s, sizeof s, "off");
+    strcpy_s(S.confirm, sizeof S.confirm, s);
     free(t);
 }
 
 static void SettingsSave(void)   // lock held
 {
     ShareReread();
-    char body[960], path[MAX_PATH], extra[120] = "";
+    char body[1100], path[MAX_PATH], extra[120] = "";
     if (S.haveDistance) _snprintf_s(extra, sizeof extra, _TRUNCATE, ",\n    \"watchDistance\": %g", S.watchDistance);
     if (S.haveHeight) { size_t at = strlen(extra); _snprintf_s(extra + at, sizeof extra - at, _TRUNCATE, ",\n    \"watchHeight\": %g", S.watchHeight); }
     _snprintf_s(body, sizeof body, _TRUNCATE,
         "{\n  \"_about\": \"Written by the Co-op page (Settings). Values here are laid over the mod's own config/tp_coop.json.\",\n"
-        "  \"settings\": {\n    \"onDeath\": \"%s\",\n    \"respawnDelay\": %d,\n    \"respawnAt\": \"%s\",\n    \"watchView\": \"%s\",\n    \"gold\": \"%s\",\n    \"shop\": \"%s\",\n    \"partnerMarker\": \"%s\",\n    \"partnerDistance\": \"%s\",\n    \"skin\": \"%s\",\n    \"colour\": \"%s\",\n    \"upnp\": \"%s\",\n    \"listing\": \"%s\",\n    \"shareSettings\": \"%s\"%s\n  }\n}\n",
-        S.onDeath, S.respawnDelay, S.respawnAt, S.watchView, S.gold, S.shop, S.marker, S.dist, S.skin, S.colour, S.upnp, S.listing, S.share, extra);
+        "  \"settings\": {\n    \"onDeath\": \"%s\",\n    \"respawnDelay\": %d,\n    \"respawnAt\": \"%s\",\n    \"watchView\": \"%s\",\n    \"gold\": \"%s\",\n    \"shop\": \"%s\",\n    \"partnerMarker\": \"%s\",\n    \"partnerDistance\": \"%s\",\n    \"skin\": \"%s\",\n    \"colour\": \"%s\",\n    \"upnp\": \"%s\",\n    \"listing\": \"%s\",\n    \"shareSettings\": \"%s\",\n    \"confirmLoad\": \"%s\"%s\n  }\n}\n",
+        S.onDeath, S.respawnDelay, S.respawnAt, S.watchView, S.gold, S.shop, S.marker, S.dist, S.skin, S.colour, S.upnp, S.listing, S.share, S.confirm, extra);
     SettingsPath(path, sizeof path);
     if (!WriteWholeFile(path, body, (DWORD)strlen(body))) Log("settings: could not write %s", path);
     else Log("settings: %s %d %s %s, gold %s, shop %s", S.onDeath, S.respawnDelay, S.respawnAt, S.watchView, S.gold, S.shop);
@@ -1222,6 +1233,10 @@ static void WriteState(void)   // session thread; takes the lock itself
     PutStr(body, sizeof body, "skin", S.skin);
     PutStr(body, sizeof body, "colour", S.colour);
     PutStr(body, sizeof body, "upnp", S.upnp);
+    PutStr(body, sizeof body, "confirmLoad", S.confirm);   // v37
+    Put(body, sizeof body, "reloading = %s, reloadfail = %d, reloadready = %d, reloadslot = %d, synching = %s, ", g_reload ? "true" : "false",
+        S.reloadFail, S.reloadReady, g_reload == 1 ? g_reloadSlot : -1, S.synching ? "true" : "false");   // v37
+    PutStr(body, sizeof body, "reloadwhy", S.reloadWhy);
     Put(body, sizeof body, "upnpstate = %ld, upnpfail = %ld, ", (long)g_upnpState, (long)g_upnpFail);
     PutStr(body, sizeof body, "extip", g_upnpExt);
     PutStr(body, sizeof body, "mystats", S.myStats); PutStr(body, sizeof body, "pstats", S.pStats);
@@ -1294,6 +1309,7 @@ static void SendInfo(void)
     if (t[0]) SendMsg(M_INFO, t, (unsigned)strlen(t));
 }
 
+static void ReloadGo(const char *why);   // v37
 // v19: `fmt` may hold one %s for the partner's name; short lines, as games say it ("Player Two has left the game.")
 static void PartnerGone(const char *fmt)
 {
@@ -1312,6 +1328,38 @@ static void PartnerGone(const char *fmt)
     // v20: also while this mission loads (our synch started, not finished): the script reads it once it runs
     if (wasPeer && (ingame || (g_playerSince && !g_nudged))) LinkWrite("gone");
     if (wasPeer) g_kitAbort = 1;   // v19: a shop run / host's-save load under way is off (game thread clears it)
+    // v37: a load for both under way: the host loads alone if it was waiting for the partner; a client's old mission
+    // ends ("gone"). Nobody else is told anything now, so the flag goes (it would hide the next mission's end).
+    if (g_reload) {
+        if (!client && g_sentKind == 4) { g_sentKind = 0; g_waitReadyAt = 0; ReloadGo("the partner went - loading alone"); }
+        if (client && !g_reloadNow) g_reloadGo = 0;   // the host's save isn't loaded after the session ended
+        g_reload = 0;
+    }
+}
+
+// v37: the host's load for both didn't happen (the save couldn't be read or sent, or the partner couldn't take it):
+// both stay in the mission. The menu's wait dialog (reloadfail) or the HUD says so.
+static void ReloadCancel(const char *why)
+{
+    g_reload = 0; g_reloadGo = 0; g_reloadGoAt = 0; g_reloadNow = 0;
+    SesLock(); S.reloadFail++; strncpy_s(S.reloadWhy, sizeof S.reloadWhy, why, _TRUNCATE); S.dirty = 1; SesUnlock();
+    Log("reload: cancelled - %s", why);
+    LinkWrite("reloadfail");   // the HUD too: the menu's wait dialog may have been closed
+}
+// review: a load request the proxy didn't take (not hosting a co-op mission, no partner, a bad slot): the wait
+// dialog says why instead of waiting. A load already under way is left as it is.
+static void ReloadRefused(const char *why)
+{
+    SesLock(); S.reloadFail++; strncpy_s(S.reloadWhy, sizeof S.reloadWhy, why, _TRUNCATE); S.dirty = 1; SesUnlock();
+    Log("reload: request refused - %s", why);
+}
+// v37 host: load now. From the menu, the wait dialog does it (the game's own load, its dialog closed first); the proxy
+// only if the dialog hasn't within 3 s. From quick load, the game thread does it at once.
+static void ReloadGo(const char *why)
+{
+    Log("reload: %s", why);
+    if (g_reloadMenu) { SesLock(); S.reloadReady++; S.dirty = 1; SesUnlock(); g_reloadGoAt = GetTickCount64() + 3000; }
+    else g_reloadGo = 1;
 }
 
 // v19: who may send what. Before the handshake passes only hello/ping/busy count (a stranger reaching an open
@@ -1324,7 +1372,7 @@ static int MsgAllowed(int type, int peer, int role)
     if (!peer) return 0;
     switch (type) {
     case M_START_SAVE: case M_START_MISSION: case M_NOTE: case M_INFO: case M_SETTINGS: case M_FRESH:
-    case M_GEARLOAD: case M_END: case M_CFG:
+    case M_GEARLOAD: case M_END: case M_CFG: case M_RELOAD:
         return role == R_CLIENT;   // from the host
     case M_READY: case M_GEAR: case M_LOADFAIL:
         return role == R_HOST;     // from the client
@@ -1354,6 +1402,7 @@ static void HandleMsg(int type, const char *p, unsigned len)
         char t[200]; unsigned m = len < sizeof t - 1 ? len : (unsigned)sizeof t - 1;
         memcpy(t, p, m); t[m] = 0; CleanText(t);
         g_waitReadyAt = 0;
+        if (g_sentKind == 4) { g_sentKind = 0; ReloadCancel(t); return; }   // v37: we stay in the mission, and so do they
         if (!g_nudged) { g_partnerOutPre = 1; if (g_playerSince) LinkWrite("out"); }   // v20: a mission of ours waits for nothing
         Log("session: the partner couldn't load: %s", t);
         SesLock(); SesSet("ready", "%s's game couldn't load the save (%s). Try again, or ask them to leave and join again.", S.peerName, t); SesUnlock();
@@ -1409,7 +1458,14 @@ static void HandleMsg(int type, const char *p, unsigned len)
         DWORD err = ok ? 0 : GetLastError();
         Log("session: received the host's save (slot %d, %u bytes) -> %s: %s (%lu)", hostSlot, len - 4, path, ok ? "written" : "WRITE FAILED", err);
         SesLock();
-        if (ok) {
+        // v37: the host's load or restart during the mission we are still in: this copy loads it at once (the game
+        // thread, LoopExtra). No command for the Co-op page, which would load it a second time when next opened.
+        int reload = g_reload && S.ingame;
+        if (g_reload && !reload) { Log("reload: we left the mission meanwhile - the save comes the usual way"); g_reload = 0; }
+        if (ok && reload) {
+            S.relayReady = 0; S.saveWaiting = 0;
+            SesSet("loading", "Loading the host's save...");
+        } else if (ok) {
             strcpy_s(S.cmd, sizeof S.cmd, "load"); S.slot = TFC_COOP_SLOT; S.cmdSeq++;
             S.relayReady = hostSlot == TFC_RELAY_SLOT; S.saveWaiting = !S.relayReady;   // v11: see the shop screen's Play
             SesSet("loading", "Loading the host's save...");
@@ -1417,6 +1473,8 @@ static void HandleMsg(int type, const char *p, unsigned len)
         SesUnlock();
         if (ok) SendMsg(M_READY, NULL, 0);
         else { const char *t = "it couldn't be stored on their PC"; SendMsg(M_LOADFAIL, t, (unsigned)strlen(t)); }   // v19: the host isn't left waiting
+        if (ok && reload) { Log("reload: the host's %s - loading it now", g_reload == 2 ? "restarted mission" : "save"); g_reloadGo = 1; }
+        else if (reload) { g_reload = 0; if (g_kit == 3) g_kit = 0; }   // our old mission goes on (the host doesn't load either)
         return;
     }
     if (type == M_START_MISSION && len >= 12) {
@@ -1429,8 +1487,23 @@ static void HandleMsg(int type, const char *p, unsigned len)
         SendMsg(M_READY, NULL, 0);
         return;
     }
+    if (type == M_RELOAD && len >= 4) {   // v37 client: the host loads a save (1) or restarts the mission (2)
+        int kind; memcpy(&kind, p, 4);
+        int ingame; SesLock(); ingame = S.ingame; SesUnlock();
+        if (!ingame) { Log("reload: the host's %s, but we aren't in the mission - it comes the usual way", kind == 2 ? "restart" : "load"); return; }
+        g_reload = (kind == 2) ? 2 : 1;
+        SesLock(); S.dirty = 1; SesUnlock();
+        Log("reload: the host %s for both players", kind == 2 ? "restarts the mission" : "loads a save");
+        if (kind == 2) LinkWrite("hostrestart");   // a load follows at once; a restart waits for the host's briefing and shop
+        return;
+    }
     if (type == M_READY) {
         g_waitReadyAt = 0;
+        if (g_sentKind == 4) {   // v37: the partner has our save and is loading it: we load too
+            g_sentKind = 0;
+            ReloadGo("the partner has the save - loading it");
+            return;
+        }
         SesLock();
         if (g_sentKind == 3) {   // relay: the host is already in the mission; the client is loading it
             SesSet("loading", "%s is loading the mission.", S.peerName);
@@ -1458,6 +1531,13 @@ static void HandleMsg(int type, const char *p, unsigned len)
         if (st == 5 && prev != 5 && !g_nudged) g_outPreSince = GetTickCount64();
         else if (st >= 1 && st <= 4) { g_partnerOutPre = 0; g_outPreSince = 0; }
         if (!ingame || prev == st) return;
+        if (g_reload == 2 && role == R_CLIENT && st == 5) {   // review: the host gave up its restart (End Game): it left
+            g_reload = 0;
+            Log("reload: the host ended the game instead of restarting");
+            LinkWrite("out");
+            return;
+        }
+        if (g_reload) return;   // v37: both are on their way to the reloaded mission: nobody "left"
         if ((prev == 1 || prev == 2) && st != 1 && st != 2) {   // the partner left the mission (End Game, debrief, ...)
             if (!(role == R_CLIENT && g_hostEnd)) LinkWrite("out");
         } else if (role == R_CLIENT && prev == 1 && st == 2) LinkWrite("hostmenu");
@@ -1605,9 +1685,31 @@ static void PumpRx(void)
 static void DoStart(const char *spec)
 {
     g_partnerOutPre = 0; g_outPreSince = 0;   // v20: the partner is asked along again
-    if (g_conn == INVALID_SOCKET || !S.peer) { SesLock(); SesSet(NULL, "Nobody has joined yet."); SesUnlock(); return; }
-    CfgSend();   // v27: the host's settings, as they are now, ahead of the start message
     int slot;
+    if (g_conn == INVALID_SOCKET || !S.peer) {
+        // v37: the partner went while a load for both was being asked for: we load alone
+        if (sscanf_s(spec, "reload:%d", &slot) == 1) { ReloadGo("nobody to send it to - loading alone"); return; }
+        SesLock(); SesSet(NULL, "Nobody has joined yet."); SesUnlock(); return;
+    }
+    CfgSend();   // v27: the host's settings, as they are now, ahead of the start message
+    if (sscanf_s(spec, "reload:%d", &slot) == 1) {   // v37: the host's Load Game / quick load during a co-op mission
+        char path[MAX_PATH]; char *data = NULL; DWORD size = 0;
+        SaveSlotPath(slot, path, sizeof path);
+        if (!ReadWholeFile(path, &data, &size)) { ReloadCancel("the save couldn't be read"); return; }
+        char *msg = (char *)malloc(size + 4);
+        if (!msg) { free(data); ReloadCancel("out of memory"); return; }
+        memcpy(msg, &slot, 4); memcpy(msg + 4, data, size); free(data);
+        int kind = 1;
+        SendMsg(M_RELOAD, &kind, sizeof kind);   // first: the client then loads what follows at once
+        g_sentKind = 4; g_expectSaveLoad = 1;
+        GearLoadFor(slot);   // the client's gear as it was when this save was made (or none)
+        int ok = SendBig(M_START_SAVE, msg, size + 4);
+        free(msg);
+        Log("reload: sent save slot %d (%lu bytes): %s", slot, size, ok ? "ok" : "FAILED");
+        if (ok) g_waitReadyAt = GetTickCount64();
+        else PartnerGone("%s has lost connection.");   // we load alone (PartnerGone)
+        return;
+    }
     if (sscanf_s(spec, "save:%d", &slot) == 1) {
         char path[MAX_PATH]; char *data = NULL; DWORD size = 0;
         SaveSlotPath(slot, path, sizeof path);
@@ -1628,6 +1730,7 @@ static void DoStart(const char *spec)
         if (!ok) PartnerGone("%s has lost connection.");
     } else if (strcmp(spec, "restart") == 0) {   // batch D: Restart on a failed mission's debrief; relayed when it begins
         g_expectSaveLoad = 0;
+        if (g_reload == 2) { int kind = 2; SendMsg(M_RELOAD, &kind, sizeof kind); }   // v37: from inside the mission: the client waits in it
         const char *note = "The host is restarting the mission. Stay on this page; it loads by itself.";
         SendMsg(M_NOTE, note, (unsigned)strlen(note));
         SesLock(); SesSet("ready", "Restarting the mission. %s joins when it begins.", S.peerName); SesUnlock();
@@ -1796,6 +1899,7 @@ static DWORD WINAPI SessionThread(LPVOID unused)
                 }
             }
             int oldRole = SesRole();
+            if (g_reload) { Log("reload: the session ended - none for both now"); g_reload = 0; g_sentKind = 0; }   // v37
             if (oldRole != R_NONE) LinkClear(oldRole);
             if (oldRole != R_NONE && g_savedGames[0]) {   // v19: the partner file too (it kept the last partner's name)
                 char pp[MAX_PATH]; _snprintf_s(pp, sizeof pp, _TRUNCATE, "%s\\tfcoop_partner_p%d.txt", g_savedGames, oldRole == R_HOST ? 1 : 2);
@@ -1942,6 +2046,9 @@ static DWORD WINAPI SessionThread(LPVOID unused)
                     CloseConn();
                     SesLock(); SesSet("listening", "A player started to connect but didn't finish. Waiting for a player to join."); SesUnlock();
                 }
+            } else if (g_waitReadyAt && now - g_waitReadyAt > TFC_READY_MS && g_sentKind == 4) {   // v37: the host's load goes ahead
+                g_waitReadyAt = 0; g_sentKind = 0;
+                ReloadGo("no READY after the save went out - loading anyway");
             } else if (g_waitReadyAt && now - g_waitReadyAt > TFC_READY_MS) {   // v19: the host isn't left waiting forever
                 g_waitReadyAt = 0;
                 Log("session: no READY %d s after the save went out", TFC_READY_MS / 1000);
@@ -1986,11 +2093,18 @@ static DWORD WINAPI SessionThread(LPVOID unused)
         }
         SesLock();
         if (players != S.players) { S.players = players; S.dirty = 1; }
+        {   // v37: the menu refuses a load or restart while our mission waits for the partner; it reads g_reload too
+            static int lastReload = -1;
+            int syn = !ingame && g_img && *(volatile int *)(g_img + RVA_PLAYER_OBJ) != 0 && !g_missionEnded && !g_nudged && g_playerSince != 0;
+            if (syn != S.synching) { S.synching = syn; S.dirty = 1; }
+            if (g_reload != lastReload) { lastReload = g_reload; S.dirty = 1; }
+        }
         if (ingame != S.ingame) {
             S.ingame = ingame; S.dirty = 1;
             if (ingame) { S.relayReady = 0; S.saveWaiting = 0; S.lastEnd = 0; S.nShop = 0; S.pLive[0] = S.pLive[1] = S.pLive[2] = 0; S.myWhere = 0;
                           S.myStats[0] = 0; S.pStats[0] = 0;
-                          S.partnerLoot = 0; }   // v18: the last mission's loot is spent; a late M_LOOT mustn't count twice
+                          S.partnerLoot = 0;     // v18: the last mission's loot is spent; a late M_LOOT mustn't count twice
+                          ShareReread(); }       // v37: confirmLoad as the file says now (set by hand)
             if (S.peer && ingame) SesSet("playing", "In a co-op mission.");
             else if (S.peer && !ingame && strcmp(S.phase, "playing") == 0)
                 SesSet("ready", S.finalMission && S.lastEnd == 2
@@ -2049,6 +2163,44 @@ static void __cdecl CmdStart(const char *arg)
     SesLock(); strncpy_s(S.startSpec, sizeof S.startSpec, arg ? arg : "", _TRUNCATE); S.reqStart = 1; SesUnlock(); SesWake();
 }
 static void __cdecl CmdLeave(void) { SesLock(); S.reqLeave = 1; SesUnlock(); SesWake(); }
+
+// v37: the host loads a save during a co-op mission (Load Game, quick load): the partner gets it first (DoStart
+// "reload:<slot>"), then both load (LoopExtra, on READY). Game thread. 0 = no such save (nothing asked).
+static int SesReload(int slot)
+{
+    char path[MAX_PATH];
+    SaveSlotPath(slot, path, sizeof path);
+    if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) { Log("reload: slot %d has no save (%s)", slot, path); return 0; }
+    g_reloadSlot = slot; g_reload = 1;
+    Log("reload: the host loads slot %d for both players", slot);
+    SesLock(); _snprintf_s(S.startSpec, sizeof S.startSpec, _TRUNCATE, "reload:%d", slot); S.reqStart = 1; S.dirty = 1; SesUnlock();
+    SesWake();
+    return 1;
+}
+static int SesConfirmLoad(void) { int c; SesLock(); c = strcmp(S.confirm, "on") == 0; SesUnlock(); return c; }
+// tfcoop_reload <slot>|restart (menu, the host in a co-op mission). A restart goes on as on the fail screen ("restart"):
+// the client waits in its mission (M_RELOAD 2) until the host's new start is relayed, then loads it.
+static void __cdecl CmdReload(const char *arg)
+{
+    if (arg && strcmp(arg, "started") == 0) {   // the wait dialog ran the game's load
+        g_reloadGoAt = 0; g_reloadNow = 1; g_reloadNowAt = GetTickCount64();
+        Log("reload: the menu started the load"); return;
+    }
+    int role, peer, ingame; SesLock(); role = S.role; peer = S.peer; ingame = S.ingame; SesUnlock();
+    if (!arg || role != R_HOST || !ingame) { ReloadRefused("this game isn't hosting a co-op mission now"); return; }
+    if (!peer) { ReloadRefused("the other player has left"); return; }
+    if (g_reload) { Log("reload: \"%s\" ignored - one is already under way", arg); return; }
+    if (strcmp(arg, "restart") == 0) {
+        g_reload = 2; g_reloadNow = 1; g_reloadNowAt = GetTickCount64();
+        Log("reload: the host restarts the mission for both players");
+        CmdStart("restart");
+        return;
+    }
+    int slot = atoi(arg);
+    if (arg[0] < '0' || arg[0] > '9' || slot < 0 || slot >= TFC_COOP_SLOT) { ReloadRefused("that save slot can't be sent"); return; }
+    g_reloadMenu = 1;
+    if (!SesReload(slot)) ReloadCancel("there is no save in that slot");
+}
 // v19: tfcoop_quit (menu, just before the game's own "quit"): leave properly, so the partner reads "X left."
 // at once instead of waiting for a timeout, and the router forward comes off. Waits up to about a second on
 // the game thread; nothing to wait for outside a session.
@@ -2307,7 +2459,12 @@ static void KitFromText(const char *t)   // client, session thread: gear for the
 }
 
 // v13: tfcoop_where 3|4|0 (menu): we are in our own briefing/shop (3), watching the campaign ending (4), or neither (0)
-static void SesWhere(int w) { SesLock(); S.myWhere = w; S.dirty = 1; SesUnlock(); }   // 3 briefing/shop, 4 ending, 0 none, -1 End Game (v20)
+static void SesWhere(int w)
+{
+    SesLock(); S.myWhere = w; S.dirty = 1; SesUnlock();
+    // review: End Game in the briefing of a restart for both: the restart is off (the client is told by our state 5)
+    if (w < 0 && g_reload == 2 && SesRole() == R_HOST) { Log("reload: the restart was left by End Game"); g_reload = 0; g_reloadNow = 0; }
+}   // 3 briefing/shop, 4 ending, 0 none, -1 End Game (v20)
 static int SesPartnerState(void) { int s; SesLock(); s = S.peer ? S.partnerState : 0; SesUnlock(); return s; }   // v20
 static int SesPingMs(void)   // v22: the lowest of the last three round trips (ms), -1 unknown
 {

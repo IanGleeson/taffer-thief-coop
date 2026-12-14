@@ -1,5 +1,5 @@
 {
-  "_about": "Co-op settings. To change them, put a file with this name in Saved Games/Nightdive Studios/Thief Remastered containing only what you want to change, e.g. { \"settings\": { \"onDeath\": \"watch\" } }. The host's onDeath, respawnDelay, respawnAt and shareSettings are used by both players; watchView, watchDistance, watchHeight, partnerMarker, partnerDistance, skin and colour are each player's own. Mistakes are reported in darkscript.log and skipped.",
+  "_about": "Co-op settings. To change them, put a file with this name in Saved Games/Nightdive Studios/Thief Remastered containing only what you want to change, e.g. { \"settings\": { \"onDeath\": \"watch\" } }. The host's onDeath, respawnDelay, respawnAt and shareSettings are used by both players; confirmLoad is read on the host only; watchView, watchDistance, watchHeight, partnerMarker, partnerDistance, skin and colour are each player's own. Mistakes are reported in darkscript.log and skipped.",
   "_help": {
     "onDeath": "What happens when one player dies. \"endMission\": the mission fails for both of you, as in the original game. \"watch\": the dead player follows the other player's view until the mission ends; if both die, the mission fails. \"respawn\": the dead player follows the other player's view for respawnDelay seconds, then comes back at respawnAt; if both are dead at once, the mission fails.",
     "respawnDelay": "Seconds before a dead player comes back (respawn only), 3 to 300.",
@@ -11,7 +11,8 @@
     "partnerDistance": "\"on\": how far away the other player is, in metres, under their name (or beside the arrow while their name isn't on your screen). \"off\": no distance. This is your own choice.",
     "skin": "How you look to the other player. This is your own choice. \"garrett\", \"thief\", \"guard\", \"bafford\", \"mage\" or \"hammer\".",
     "colour": "The colour of your outfit: \"original\", \"red\", \"blue\", \"green\" or \"grey\". Bafford's guard has no other colours, the Hammerite no red.",
-    "shareSettings": "Host's choice. \"on\": the other player uses your settings files for the other mods (tp_shop.json, tp_tools.json and the rest), so both games' shops and items match. \"off\": each player uses their own."
+    "shareSettings": "Host's choice. \"on\": the other player uses your settings files for the other mods (tp_shop.json, tp_tools.json and the rest), so both games' shops and items match. \"off\": each player uses their own.",
+    "confirmLoad": "Host's choice. When the host loads a save or quick loads during a mission, the other player's game loads it too. \"on\": the game asks first (for quick load, press it again within 3 seconds). \"off\": it loads straight away, as in the original game."
   },
   "settings": {
     "onDeath": "endMission",
@@ -24,6 +25,7 @@
     "partnerDistance": "on",
     "skin": "garrett",
     "colour": "original",
-    "shareSettings": "on"
+    "shareSettings": "on",
+    "confirmLoad": "off"
   }
 }

@@ -100,6 +100,12 @@ PLAYING
     hold the campaign for both of you: the other player needs no save of
     their own. To carry on another day, both open the Co-op page, the other
     player joins, and the host loads the last save.
+  - During a mission the host can load a save, quick load or restart the
+    mission, and the other player's game follows. For a restart the other
+    player waits in the mission while the host is in the briefing and
+    shop. To be asked before a load, the host sets "confirmLoad" to "on"
+    in its tp_coop.json; quick load then needs a second press within 3
+    seconds. The other player can't load or restart.
   - Opening the game menu (Esc, objectives, map) pauses only your own game.
     The guards run on the host's game, so they stand still while the host
     is in a menu.
@@ -164,9 +170,6 @@ CONNECTING OVER THE INTERNET
 
 KNOWN LIMITATIONS
   - Two players. Nobody can join a mission that is already running.
-  - Loading a save or restarting the mission isn't possible during a
-    co-op mission. The host ends the game and starts again from the
-    Co-op page.
   - The game pauses until both players are in the mission; the panel at
     the top left says who you are waiting for.
   - Not tested yet: gongs, and a few mission-specific achievements for the

@@ -104,7 +104,7 @@ Remove-Item $GEAR -ErrorAction SilentlyContinue
 if ($args -contains 'gearseed') {   # 9 sleep darts, 50 gold and tp_qt_c=777 for the client when the test save (File 6) loads
   [System.IO.File]::WriteAllText($GEAR, "name=Player Two`ngear=-6095:9,`nloot=50,0,0`nq 1 777 tp_qt_c`n"); "gearseed: written"
 }
-$sets = @(); foreach ($opt in $args) { if ("$opt" -match '^(gold|shop)=(\w+)$') { $sets += "`"$($Matches[1])`": `"$($Matches[2])`""; "$($Matches[1]): $($Matches[2])" } }
+$sets = @(); foreach ($opt in $args) { if ("$opt" -match '^(gold|shop|confirmLoad)=(\w+)$') { $sets += "`"$($Matches[1])`": `"$($Matches[2])`""; "$($Matches[1]): $($Matches[2])" } }
 if ($sets.Count) { [System.IO.File]::WriteAllText($CFG, "{ `"settings`": { " + ($sets -join ", ") + " } }`r`n") }   # gold=own|shared|split shop=separate|shared
 if ($probe) {
   Copy-Item "$SRC\mods-src\_coop\probe\dbmods\*" "$G\res\dbmods\" -Force
@@ -815,6 +815,105 @@ try {
     WaitLog $A $markA 'twinpick: host picks up' 30 'host picks up the twin'; Start-Sleep -Milliseconds 1500
     Shot $B 'tp_client_after_b'
     WaitLog $A $markA 'twinpick: done' 20 'done'
+  } elseif ($args -contains 'coopsave') {
+    # v37 check: a save the host made DURING the co-op session (F5), loaded later from the Co-op page (the existing
+    # route, no in-mission reload). Which player object does the client get?
+    Start-Sleep -Seconds 6
+    $markA = tgLogSize "tfcoop_$A.log"
+    TgP $A front | Out-Null; KeyP $A '3F'
+    WaitLog $A $markA 'gear: .* save 15' 10 'quick save made'
+    Start-Sleep -Seconds 2
+    "--- both: End Game (to the main menu)"
+    $r = TgP $B menu; "  client: $r"; $r = TgP $A menu; "  host: $r"
+    "--- client: Co-op page"; OpenCoop $B; Start-Sleep -Milliseconds 600; Shot $B 'cs_client_page'
+    "--- host: Co-op page > Load Game > Quick Save (top row)"
+    OpenCoop $A; Start-Sleep -Milliseconds 600
+    $markA = tgLogSize "tfcoop_$A.log"; $markB = tgLogSize "tfcoop_$B.log"
+    KeyP $A enter; Start-Sleep -Milliseconds 1200
+    KeyP $A up 20; Start-Sleep -Milliseconds 400; Shot $A 'cs_list'
+    KeyP $A enter; Start-Sleep -Milliseconds 900; Shot $A 'cs_details'; KeyP $A enter
+    WaitLog $A $markA 'hook: synch done' 60 'host synched'
+    WaitLog $B $markB 'hook: synch done' 60 'client synched'
+    $r = TgP $A waitplay 20; "  host: $r"; $r = TgP $B waitplay 20; "  client: $r"
+    Start-Sleep -Seconds 4; Shot $A 'cs_host_after'; Shot $B 'cs_client_after'
+    $po = ((CoopLog $B) -split "`n" | Select-String 'playerObj=(\d+)' | Select-Object -Last 1).Matches[0].Groups[1].Value; "  client player object now: $po"
+    "--- host walks 2 s: the client should see it move"
+    Shot $B 'cs_client_w0'; TgP $A hold 11 2000 | Out-Null; Start-Sleep -Milliseconds 800; Shot $B 'cs_client_w1'; Shot $A 'cs_host_w1'
+  } elseif ($args -contains 'reload') {
+    # v37: the host loads / quick loads / restarts during the co-op mission; the client's game follows.
+    # confirmLoad=on: the menu load asks first, quick load needs a second press.
+    $confirm = ($args -contains 'confirmLoad=on')
+    function PlayOrContinue([int]$id) {   # a load may stop at Continue Mission: Enter only when not playing
+      $r = TgP $id waitplay 8
+      if ($TGRC) { "  ($id not playing after 8 s: Enter)"; KeyP $id enter; $r = TgP $id waitplay 30 }
+      "  ${id}: $r"
+    }
+    function BothIn([long]$ma, [long]$mb, [string]$what) {
+      WaitLog $A $ma 'reload: both players are in the new mission' 60 "host: both in ($what)"
+      WaitLog $B $mb 'reload: both players are in the new mission' 60 "client: both in ($what)"
+    }
+    Start-Sleep -Seconds 6   # the client reports its gear every 5 s (the save's gear file)
+    "--- client: Esc (stays in its game menu while the host loads)"
+    KeyP $B esc; Start-Sleep -Milliseconds 900; Shot $B 'rl_client_menu'
+    "--- host: Esc > Load Game > File 6, during the mission"
+    $markA = tgLogSize "tfcoop_$A.log"; $markB = tgLogSize "tfcoop_$B.log"
+    KeyP $A esc; Start-Sleep -Milliseconds 900; KeyP $A down 2; KeyP $A enter; Start-Sleep -Milliseconds 1200
+    $old = $env:TG_PID; $env:TG_PID = "$A"; try { tgFocus; tgTestSaveSelected 'reload' } finally { $env:TG_PID = $old }
+    KeyP $A enter; Start-Sleep -Milliseconds 900; KeyP $A enter; Start-Sleep -Milliseconds 120; Shot $A 'rl_menu_dialog'   # the save's page, then Continue Mission
+    if ($confirm) {
+      Start-Sleep -Milliseconds 600; Shot $A 'rl_menu_ask'
+      "--- host: Load (the ask dialog)"; KeyP $A enter; Start-Sleep -Milliseconds 100; Shot $A 'rl_menu_wait'
+    }
+    WaitLog $A $markA 'reload: the menu (started|didn''t start) the load' 20 'host load started'
+    WaitLog $B $markB 'load: slot 20 -> ' 20 'client load started'
+    BothIn $markA $markB 'menu load'
+    PlayOrContinue $A; PlayOrContinue $B
+    Start-Sleep -Seconds 2; Shot $A 'rl_menu_host_after'; Shot $B 'rl_menu_client_after'
+
+    "--- client: Esc > Load Game > File 6 (must be refused)"
+    Start-Sleep -Seconds 2
+    KeyP $B esc; Start-Sleep -Milliseconds 900; KeyP $B down 2; KeyP $B enter; Start-Sleep -Milliseconds 1200
+    $old = $env:TG_PID; $env:TG_PID = "$B"; try { tgFocus; tgTestSaveSelected 'client reload' } finally { $env:TG_PID = $old }
+    KeyP $B enter; Start-Sleep -Milliseconds 900; KeyP $B enter; Start-Sleep -Milliseconds 900; Shot $B 'rl_client_refused'   # the save's page, then Continue Mission
+    KeyP $B enter; Start-Sleep -Milliseconds 500   # Back on the notice
+    for ($k = 0; $k -lt 4; $k++) { $r = TgP $B waitplay 1; if (-not $TGRC) { break }; KeyP $B esc; Start-Sleep -Milliseconds 700 }
+    $r = TgP $B waitplay 5; "  client after the refusal: $r"
+
+    "--- host: F5 (quick save; the user's quick.sav is put back after the run), then F9 (quick load for both)"
+    Start-Sleep -Seconds 5
+    $markA = tgLogSize "tfcoop_$A.log"
+    TgP $A front | Out-Null; KeyP $A '3F'
+    WaitLog $A $markA 'gear: .* save 15' 10 'quick save made'
+    Start-Sleep -Seconds 2
+    $markA = tgLogSize "tfcoop_$A.log"; $markB = tgLogSize "tfcoop_$B.log"
+    KeyP $A '43'
+    if ($confirm) {
+      WaitLog $A $markA 'link: .* loadagain' 5 'first press: asked'
+      Start-Sleep -Milliseconds 1500; Shot $A 'rl_f9_ask'
+      "--- host: F9 again"; KeyP $A '43'
+    }
+    WaitLog $A $markA 'reload: the partner has the save' 20 'client has the quick save'
+    WaitLog $A $markA 'reload: loading our slot 15' 10 'host quick load started'
+    BothIn $markA $markB 'quick load'
+    PlayOrContinue $A; PlayOrContinue $B
+    Start-Sleep -Seconds 2; Shot $A 'rl_f9_host_after'; Shot $B 'rl_f9_client_after'
+
+    "--- host: Esc > Restart > Restart"
+    Start-Sleep -Seconds 2
+    $markA = tgLogSize "tfcoop_$A.log"; $markB = tgLogSize "tfcoop_$B.log"
+    KeyP $A esc; Start-Sleep -Milliseconds 900; KeyP $A down 4; KeyP $A enter; Start-Sleep -Milliseconds 800
+    Shot $A 'rl_restart_dialog'; KeyP $A enter
+    WaitLog $B $markB 'reload: the host restarts the mission' 10 'client told'
+    Start-Sleep -Seconds 3; Shot $B 'rl_restart_client_waits'; Shot $A 'rl_restart_host'
+    $r = TgP $A toplay; "  host: $r"
+    if ($TGRC) { $r = TgP $A waitplay 30; "  host (no briefing?): $r" }
+    WaitLog $B $markB 'load: slot 20 -> ' 60 'client loads the restarted mission'
+    BothIn $markA $markB 'restart'
+    $r = TgP $B waitplay 30; "  client: $r"
+    Start-Sleep -Seconds 2; Shot $A 'rl_restart_host_after'; Shot $B 'rl_restart_client_after'
+
+    "--- host walks 2 s: the client should see it move"
+    Shot $B 'rl_end_client0'; TgP $A hold 11 2000 | Out-Null; Start-Sleep -Milliseconds 800; Shot $B 'rl_end_client1'; Shot $A 'rl_end_host'
   } elseif ($args -contains 'manual') {
     # hand over to the user: no input from here; wait until both windows are closed (or wait=N seconds)
     $limit = if ($wait -gt 0) { $wait } else { 900 }

@@ -967,7 +967,7 @@ function TfcDeathApply(st, from)
             if (typeof v == "string") ::TfcAv[k] = v;
             else TfcNetLog("settings (" + from + "): " + k + " must be a name - ignored");
         }
-        else if (k == "gold" || k == "shop" || k == "upnp" || k == "shareSettings") {}   // the proxy reads these
+        else if (k == "gold" || k == "shop" || k == "upnp" || k == "shareSettings" || k == "confirmLoad") {}   // the proxy reads these
         else TfcNetLog("settings (" + from + "): unknown setting \"" + k + "\" - ignored");
     }
 }
@@ -1271,7 +1271,13 @@ function TfcLinkPoll(plr)
     else if (st == "hostmenu") TfcSay("The host is in the game menu. The guards are frozen until they're back.", 600000, "host");
     else if (st == "hostback") TfcSay("The host is back.", 2500, "host");
     else if (st == "nosave") TfcSay("In co-op only the host can save.", 4000);
-    else if (st == "noload") TfcSay("You can't load during a co-op mission.", 4000);
+    else if (st == "noload") TfcSay("In co-op only the host can load a save.", 4000);
+    // v37: the host's load or restart for both players
+    else if (st == "hostrestart") TfcSay(TfcPartnerName() + " is restarting the mission. You join them when it begins.", 600000, "host");
+    else if (st == "loadagain") TfcSay("Press quick load again to load the quick save for both players.", 3000, "load");
+    else if (st == "loadwait") TfcSay("Wait until " + TfcPartnerMid() + " is in the mission, then load.", 4000, "load");
+    else if (st == "reloadfail") TfcSay("The load for both players didn't happen. You are both still in the mission.", 6000, "load");
+    else if (st == "loadfailhere") TfcSay("Your game couldn't load that save.", 6000, "load");
 }
 
 // The mission being played, as the Co-op pages show it: "Lord Bafford's Manor, Expert".
