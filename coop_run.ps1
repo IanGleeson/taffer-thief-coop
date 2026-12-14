@@ -12,7 +12,7 @@ $SRC = 'd:\SteamLibrary\steamapps\common\Thief The Dark Project Remastered'   # 
 $G = if ($env:TFCOOP_GAME) { $env:TFCOOP_GAME } elseif (Test-Path 'D:\ThiefTest\Thief1Remastered.exe') { 'D:\ThiefTest' } else { $SRC }
 if ($G -ne $SRC) { $env:TFCOOP_GAME = $G }   # tg start and mp2 launchB start this copy's exe
 "game folder for this run: $G"
-$T = "$SRC\_dromed\tools\tg.ps1"
+$T = "$SRC\mods-src\_coop\tools\tg.ps1"
 $Q = Join-Path $env:TEMP 'tfcoop_runs'          # screenshots
 New-Item -ItemType Directory -Force $Q | Out-Null
 $M = "$SRC\mods-src\_coop\mp2.ps1"   # NOTE: PowerShell names ignore case - never use $m, $t, $q, $g for anything else

@@ -7,7 +7,7 @@ $tag = $args[0]
 $SRC = 'd:\SteamLibrary\steamapps\common\Thief The Dark Project Remastered'
 $G = if ($env:TFCOOP_GAME) { $env:TFCOOP_GAME } else { 'D:\ThiefTest' }
 $env:TFCOOP_GAME = $G   # tg start launches the test copy's exe
-$T = "$SRC\_dromed\tools\tg.ps1"
+$T = "$SRC\mods-src\_coop\tools\tg.ps1"
 $Q = Join-Path $env:TEMP 'tfcoop_runs'; New-Item -ItemType Directory -Force $Q | Out-Null
 $SG = Join-Path $env:USERPROFILE 'Saved Games\Nightdive Studios\Thief Remastered'
 $INI = "$SG\cam_mod.ini"; $BAK = "$Q\cam_mod.ini.$tag.bak"

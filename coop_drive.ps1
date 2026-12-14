@@ -7,7 +7,7 @@
 param([string]$Tag = 'd1', [string]$Test = 'lever', [int]$Wait = 25, [string]$Frob = 'client', [int]$Shots = 0, [string]$ShotsOf = 'host')
 $G = 'd:\SteamLibrary\steamapps\common\Thief The Dark Project Remastered'
 $C = "$G\mods-src\_coop"
-$T = "$G\_dromed\tools\tg.ps1"
+$T = "$G\mods-src\_coop\tools\tg.ps1"
 $Q = Join-Path $env:TEMP 'tfcoop_runs'; New-Item -ItemType Directory -Force $Q | Out-Null
 $out = "$Q\$Tag`_run.txt"; Remove-Item $out -ErrorAction SilentlyContinue
 $SG = Join-Path $env:USERPROFILE 'Saved Games\Nightdive Studios\Thief Remastered'

@@ -6,7 +6,7 @@
 $tag = $args[0]; $useLocal = ($args -contains 'local'); $slot20 = ($args -contains 'slot20')   # slot20: copy the test save (game0005.sav) to game0020.sav, the page loads slot 20
 $downs = 6; foreach ($opt in $args) { if ("$opt" -match '^links=(\d+)$') { $downs = [int]$Matches[1] } }
 $G = 'd:\SteamLibrary\steamapps\common\Thief The Dark Project Remastered'
-$T = "$G\_dromed\tools\tg.ps1"
+$T = "$G\mods-src\_coop\tools\tg.ps1"
 $Q = Join-Path $env:TEMP 'tfcoop_runs'
 New-Item -ItemType Directory -Force $Q | Out-Null
 $SG = Join-Path $env:USERPROFILE 'Saved Games\Nightdive Studios\Thief Remastered'

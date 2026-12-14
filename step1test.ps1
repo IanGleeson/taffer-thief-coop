@@ -2,7 +2,7 @@
 # usage: step1test.ps1 <tag> [args="..."]   (default launch options: -multiplayer only)
 $tag = $args[0]; $la = '-multiplayer'; foreach ($opt in $args) { if ("$opt" -match '^args=(.*)$') { $la = $Matches[1] } }
 $G = 'd:\SteamLibrary\steamapps\common\Thief The Dark Project Remastered'
-$T = "$G\_dromed\tools\tg.ps1"; $M = "$G\mods-src\_coop\mp2.ps1"
+$T = "$G\mods-src\_coop\tools\tg.ps1"; $M = "$G\mods-src\_coop\mp2.ps1"
 $Q = Join-Path $env:TEMP 'tfcoop_runs'; New-Item -ItemType Directory -Force $Q | Out-Null
 $SG = Join-Path $env:USERPROFILE 'Saved Games\Nightdive Studios\Thief Remastered'
 function Tg { & powershell -NoProfile -File $T @args }

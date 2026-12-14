@@ -5,3 +5,5 @@
 dxgi.dll
 dist/
 __pycache__/
+# tools/tg.ps1 writes its scratch files next to itself (focus log, list picture, pick list)
+tools/tg_*
