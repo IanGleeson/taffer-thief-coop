@@ -35,12 +35,13 @@
 #include <ws2tcpip.h>
 #include <shlobj.h>
 #include <knownfolders.h>
+#include <time.h>
 #pragma comment(lib, "ws2_32.lib")
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "user32.lib")
 
-#define TFC_PROTO        2
+#define TFC_PROTO        3   // v27: M_CFG (an older proxy would drop it without a word)
 #define TFC_PORT         5069
 #define TFC_LAN_PORT     5070
 #define TFC_COOP_SLOT    20
@@ -54,7 +55,8 @@ enum { M_HELLO = 1, M_START_SAVE = 2, M_START_MISSION = 3, M_READY = 4, M_BYE = 
        M_LOOTLIVE = 14, M_FRESH = 15, M_GEAR = 16, M_GEARLOAD = 17, M_SHOP = 18, M_STATS = 19,
        M_STIM = 20, M_CREDIT = 21,
        M_BUSY = 22,       // v19 host -> a second joiner: already playing with someone (text)
-       M_LOADFAIL = 23 }; // v19 client -> host: the save couldn't be stored or loaded (text)
+       M_LOADFAIL = 23,   // v19 client -> host: the save couldn't be stored or loaded (text)
+       M_CFG = 24 };      // v27 host -> client: the host's tp_*.json settings files (see CfgSend)
 enum { R_NONE = 0, R_HOST = 1, R_CLIENT = 2 };
 #define TFC_PRE_HELLO_MAX  16384   // v19: before the handshake passes, nothing bigger than a hello is taken
 #define TFC_MODPATH_MAX    8192    // v26: the mod_path line (the game takes up to 63 paths since the 12 Dec 2026 update)
@@ -242,6 +244,120 @@ static void SesRequestEnd(int how) { SesLock(); S.reqEnd = how; S.lastEnd = how;
 // Batch D: the black market's seed for a co-op New Game (tfcoop_bmseed.txt in Saved Games, read by
 // tp_blackmarket.nut when a new campaign has no seed yet). Both players start that campaign on their own copies
 // before the network game runs, so the host picks the seed and sends it with M_FRESH. 0 removes the file.
+// v27: the host's settings files. Each mod reads config/<name> from its .kpf with the player's own Saved Games
+// <name> laid over it; in a session the client must use the HOST's overrides, or the two shops (matched row by
+// row on name and price) and the items' behaviour differ. The host sends every tp_*.json it has (M_CFG: u16 count,
+// then per file u8 name length, name, u32 size, bytes) before each mission start and at the handshake; the client
+// keeps them as tfcoop_cfg_<name> beside its own (never touching those) and lists them in tfcoop_cfg.txt (line 1:
+// the time, then the names). tp_config.nut reads that set instead of the player's own files while the list's time
+// is fresh: the client rewrites it every minute while connected, so a set left by a crash goes stale by itself.
+#define CFG_MAX_FILES   64
+#define CFG_MAX_FILE    (256u << 10)
+#define CFG_MAX_TOTAL   (1u << 20)
+#define CFG_WINDOW_S    150   // the scripts take a set whose list is at most this old (tp_config.nut CoopSet)
+static char g_cfgNames[CFG_MAX_FILES * 50];   // client: the names in the current set ("" = none)
+static int g_cfgActive;                       // client: a set is in place (it may hold no files: the host has none)
+static ULONGLONG g_cfgBeat;
+
+// keep: a "\n"-separated list of names whose tfcoop_cfg_<name> stays (NULL: remove the whole set, list too)
+static void CfgClearExcept(const char *keep)
+{
+    if (!g_savedGames[0]) return;
+    char pat[MAX_PATH]; WIN32_FIND_DATAA fd;
+    _snprintf_s(pat, sizeof pat, _TRUNCATE, "%s\\tfcoop_cfg*", g_savedGames);
+    HANDLE fh = FindFirstFileA(pat, &fd);
+    if (fh != INVALID_HANDLE_VALUE) {
+        do {
+            if (keep) {
+                if (_stricmp(fd.cFileName, "tfcoop_cfg.txt") == 0) continue;
+                const char *n = fd.cFileName + 11;   // after "tfcoop_cfg_"
+                char line[80]; _snprintf_s(line, sizeof line, _TRUNCATE, "%s\n", n);
+                if (strncmp(fd.cFileName, "tfcoop_cfg_", 11) == 0 && strstr(keep, line)) continue;
+            }
+            char f[MAX_PATH]; _snprintf_s(f, sizeof f, _TRUNCATE, "%s\\%s", g_savedGames, fd.cFileName); DeleteFileA(f);
+        } while (FindNextFileA(fh, &fd));
+        FindClose(fh);
+    }
+}
+static void CfgClear(void) { CfgClearExcept(NULL); g_cfgNames[0] = 0; g_cfgActive = 0; }
+
+static int CfgNameOk(const char *n)   // tp_[a-z0-9_]+.json: the host chooses names written into our folder
+{
+    size_t l = strlen(n);
+    if (l < 9 || l > 48 || strncmp(n, "tp_", 3) != 0 || strcmp(n + l - 5, ".json") != 0) return 0;
+    for (size_t i = 3; i < l - 5; i++) if (!((n[i] >= 'a' && n[i] <= 'z') || (n[i] >= '0' && n[i] <= '9') || n[i] == '_')) return 0;
+    return 1;
+}
+
+static void CfgWriteList(void)   // client: the list with the current time (also the heartbeat)
+{
+    char path[MAX_PATH], body[CFG_MAX_FILES * 50 + 32];
+    _snprintf_s(path, sizeof path, _TRUNCATE, "%s\\tfcoop_cfg.txt", g_savedGames);
+    _snprintf_s(body, sizeof body, _TRUNCATE, "%lld\n%s", (long long)_time64(NULL), g_cfgNames);
+    WriteWholeFile(path, body, (DWORD)strlen(body));
+    g_cfgBeat = GetTickCount64();
+}
+
+static int SendMsg(int type, const void *data, unsigned len);
+static int ReadWholeFile(const char *path, char **data, DWORD *size);
+static void CfgSend(void)   // host
+{
+    if (!g_savedGames[0]) return;
+    char *buf = (char *)malloc(CFG_MAX_TOTAL + 4096);
+    if (!buf) return;
+    unsigned pos = 2, count = 0;
+    char pat[MAX_PATH]; WIN32_FIND_DATAA fd;
+    _snprintf_s(pat, sizeof pat, _TRUNCATE, "%s\\tp_*.json", g_savedGames);
+    HANDLE fh = FindFirstFileA(pat, &fd);
+    if (fh != INVALID_HANDLE_VALUE) {
+        do {
+            if (strlen(fd.cFileName) > 48) { Log("session: settings: %s skipped (name too long)", fd.cFileName); continue; }
+            char name[64]; strcpy_s(name, sizeof name, fd.cFileName); _strlwr_s(name, sizeof name);
+            if (!CfgNameOk(name)) { Log("session: settings: %s skipped (name)", fd.cFileName); continue; }
+            if (count >= CFG_MAX_FILES || fd.nFileSizeHigh || fd.nFileSizeLow > CFG_MAX_FILE || pos + fd.nFileSizeLow + 64 > CFG_MAX_TOTAL) {
+                Log("session: settings: %s not sent (too big, or too many files)", fd.cFileName); continue;
+            }
+            char path[MAX_PATH], *data = NULL; DWORD size = 0;
+            _snprintf_s(path, sizeof path, _TRUNCATE, "%s\\%s", g_savedGames, fd.cFileName);
+            if (!ReadWholeFile(path, &data, &size)) continue;
+            if (size > CFG_MAX_FILE || pos + size + 64 > CFG_MAX_TOTAL) { free(data); Log("session: settings: %s not sent (it grew)", fd.cFileName); continue; }
+            unsigned char nl = (unsigned char)strlen(name);
+            buf[pos++] = (char)nl; memcpy(buf + pos, name, nl); pos += nl;
+            memcpy(buf + pos, &size, 4); pos += 4; memcpy(buf + pos, data, size); pos += size;
+            free(data); count++;
+        } while (FindNextFileA(fh, &fd));
+        FindClose(fh);
+    }
+    unsigned short c16 = (unsigned short)count; memcpy(buf, &c16, 2);
+    SendMsg(M_CFG, buf, pos);
+    Log("session: sent our settings files (%u, %u bytes)", count, pos);
+    free(buf);
+}
+
+static void CfgReceive(const char *p, unsigned len)   // client
+{
+    if (len < 2) return;
+    unsigned short count; memcpy(&count, p, 2);
+    unsigned pos = 2;
+    g_cfgNames[0] = 0;   // the new set: its files are written over the old ones, then the list, then the rest go
+    for (unsigned i = 0; i < count && i < CFG_MAX_FILES; i++) {
+        if (pos + 1 > len) break;
+        unsigned nl = (unsigned char)p[pos++];
+        if (nl == 0 || nl > 48 || pos + nl + 4 > len) break;
+        char name[64]; memcpy(name, p + pos, nl); name[nl] = 0; pos += nl;
+        unsigned size; memcpy(&size, p + pos, 4); pos += 4;
+        if (size > CFG_MAX_FILE || pos + size > len) break;
+        if (!CfgNameOk(name)) { Log("session: settings: refused the name %s", name); pos += size; continue; }
+        char path[MAX_PATH]; _snprintf_s(path, sizeof path, _TRUNCATE, "%s\\tfcoop_cfg_%s", g_savedGames, name);
+        if (WriteWholeFile(path, p + pos, size)) { strcat_s(g_cfgNames, sizeof g_cfgNames, name); strcat_s(g_cfgNames, sizeof g_cfgNames, "\n"); }
+        pos += size;
+    }
+    g_cfgActive = 1;
+    CfgWriteList();
+    CfgClearExcept(g_cfgNames);
+    Log("session: the host's settings files: %u", (unsigned)count);
+}
+
 static void BmSeedWrite(unsigned seed)
 {
     if (!g_savedGames[0]) return;
@@ -990,6 +1106,7 @@ static void PartnerGone(const char *fmt)
     SesUnlock();
     CloseConn();
     if (client) TunStop();   // v18: out of the host's Steam lobby (a host keeps its own for the next player)
+    if (client) CfgClear();  // v27: back to our own settings files
     // v20: also while this mission loads (our synch started, not finished): the script reads it once it runs
     if (wasPeer && (ingame || (g_playerSince && !g_nudged))) LinkWrite("gone");
     if (wasPeer) g_kitAbort = 1;   // v19: a shop run / host's-save load under way is off (game thread clears it)
@@ -1005,7 +1122,7 @@ static int MsgAllowed(int type, int peer, int role)
     if (!peer) return 0;
     switch (type) {
     case M_START_SAVE: case M_START_MISSION: case M_NOTE: case M_INFO: case M_SETTINGS: case M_FRESH:
-    case M_GEARLOAD: case M_END:
+    case M_GEARLOAD: case M_END: case M_CFG:
         return role == R_CLIENT;   // from the host
     case M_READY: case M_GEAR: case M_LOADFAIL:
         return role == R_HOST;     // from the client
@@ -1075,7 +1192,7 @@ static void HandleMsg(int type, const char *p, unsigned len)
         if (!ok) { CloseConn(); return; }
         g_hostEnd = 0; g_partnerOutPre = 0; g_outPreSince = 0;   // v20
         SesLock(); S.partnerState = 0; S.myState = -1; S.myPageSent = -1; SesUnlock();   // -1: send ours on the next loop
-        if (SesRole() == R_HOST) { SendSettings(); SendInfo(); }
+        if (SesRole() == R_HOST) { SendSettings(); SendInfo(); CfgSend(); }
         LinkWrite("ok");
         return;
     }
@@ -1155,6 +1272,7 @@ static void HandleMsg(int type, const char *p, unsigned len)
         SesLock(); strcpy_s(S.info, sizeof S.info, t); S.dirty = 1; SesUnlock();
         return;
     }
+    if (type == M_CFG) { CfgReceive(p, len); return; }   // v27: before any start message (TCP order)
     if (type == M_SETTINGS) {   // client: the host's death settings
         char t[64]; unsigned m = len < sizeof t - 1 ? len : (unsigned)sizeof t - 1;
         memcpy(t, p, m); t[m] = 0; CleanText(t);
@@ -1284,6 +1402,7 @@ static void DoStart(const char *spec)
 {
     g_partnerOutPre = 0; g_outPreSince = 0;   // v20: the partner is asked along again
     if (g_conn == INVALID_SOCKET || !S.peer) { SesLock(); SesSet(NULL, "Nobody has joined yet."); SesUnlock(); return; }
+    CfgSend();   // v27: the host's settings, as they are now, ahead of the start message
     int slot;
     if (sscanf_s(spec, "save:%d", &slot) == 1) {
         char path[MAX_PATH]; char *data = NULL; DWORD size = 0;
@@ -1397,6 +1516,18 @@ static DWORD WINAPI SessionThread(LPVOID unused)
             FindClose(fh);
         }
     }
+    {   // v27: a settings set whose list is older than the scripts' window is over (a crash or a quit left it)
+        char lp[MAX_PATH]; WIN32_FILE_ATTRIBUTE_DATA a;
+        _snprintf_s(lp, sizeof lp, _TRUNCATE, "%s\\tfcoop_cfg.txt", g_savedGames);
+        FILETIME nowFt; GetSystemTimeAsFileTime(&nowFt);
+        ULONGLONG nowT = ((ULONGLONG)nowFt.dwHighDateTime << 32) | nowFt.dwLowDateTime;
+        int stale = 1;
+        if (GetFileAttributesExA(lp, GetFileExInfoStandard, &a)) {
+            ULONGLONG t = ((ULONGLONG)a.ftLastWriteTime.dwHighDateTime << 32) | a.ftLastWriteTime.dwLowDateTime;
+            stale = !(nowT > t && nowT - t <= (ULONGLONG)CFG_WINDOW_S * 10000000);
+        }
+        if (stale) CfgClear();   // (a live one belongs to another copy on this PC)
+    }
     TunStartThread();   // v18: catches "+connect_lobby" on the command line (launched for a Steam invite)
     UpnpStartupCleanup();
     ULONGLONG lastWrite = 0;
@@ -1409,6 +1540,7 @@ static DWORD WINAPI SessionThread(LPVOID unused)
         strcpy_s(addr, sizeof addr, S.joinAddr); strcpy_s(spec, sizeof spec, S.startSpec);
         S.reqHost = S.reqJoin = S.reqLeave = S.reqStart = 0;
         SesUnlock();
+        if (g_cfgActive && SesRole() == R_CLIENT && g_conn != INVALID_SOCKET && GetTickCount64() - g_cfgBeat > 60000) CfgWriteList();   // v27 heartbeat
         if (endHow && g_conn != INVALID_SOCKET) {
             SendMsg(M_END, &endHow, sizeof endHow);
             Log("session: told the client the mission ended (%s)", endHow == 2 ? "complete" : "failed");
@@ -1466,6 +1598,7 @@ static DWORD WINAPI SessionThread(LPVOID unused)
                 DeleteFileA(pp);
             }
             if (oldRole != R_NONE) BmSeedWrite(0);   // batch D: single player rolls its own again
+            if (oldRole == R_CLIENT) CfgClear();     // v27: our own settings files again
             CloseAll();
             TunStop();
             // v18: take the router forward away again (v19: also after a half-done open - TCP forwarded, UDP refused)

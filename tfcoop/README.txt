@@ -51,6 +51,11 @@ PLAYING
     gone from the other's shop, and what they put back returns to it.
     Something sold out can't come back.
   - Loot objectives ("steal 700 worth") count what both players stole.
+  - The host's settings files for the other mods (tp_shop.json,
+    tp_tools.json and the rest, in Saved Games) are used by both players,
+    so prices, stock and what items do are the same in both games. Each
+    player keeps their own Weapon Wheel+, Night Skies, Smoke and Mist and
+    co-op settings. Back in single player, your own files apply again.
   - Both players can knock out and fight the guards. The guards turn on
     whoever hit them, and the mission stats count it for that player.
   - Arrows, flash bombs and mines thrown by one player work in the other
