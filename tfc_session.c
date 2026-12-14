@@ -61,6 +61,7 @@ enum { R_NONE = 0, R_HOST = 1, R_CLIENT = 2 };
 #define TFC_PRE_HELLO_MAX  16384   // v19: before the handshake passes, nothing bigger than a hello is taken
 #define TFC_MODPATH_MAX    8192    // v26: the mod_path line (the game takes up to 63 paths since the 12 Dec 2026 update)
 #define TFC_MODS_MAX       6144    // v26: the hello's mod list, name:bytes for each of up to 63 mods
+#define TFC_VERS_MAX       4096    // v33: the hello's modver list, name:version for the mods that have one
 #define TFC_HANDSHAKE_MS   20000   // v19: a connection that hasn't passed the handshake by then is dropped
 #define TFC_READY_MS       90000   // v19: host: the client confirms a save it was sent within this
 #define TFC_SEND_TIMEOUT   15000   // v19: a blocked send (partner's PC vanished) gives up after this
@@ -90,6 +91,7 @@ static struct {
     unsigned xferDone, xferTotal;
     char info[200];      // what is being played ("Lord Bafford's Manor, Expert")
     char modsMine[TFC_MODS_MAX], modsPeer[TFC_MODS_MAX];   // name:bytes,... (shown side by side on a mismatch)
+    char versMine[TFC_VERS_MAX], versPeer[TFC_VERS_MAX];   // v33: name:version,... (modinfo.json versions, for the same table)
     int modCount;
     // death settings (host's apply to both; watchView is each player's own)
     char onDeath[16], respawnAt[16], watchView[16];
@@ -626,11 +628,93 @@ static void ExeStamp(char *out, size_t n)
     _snprintf_s(out, n, _TRUNCATE, "%08lX-%08lX", (unsigned long)nt->FileHeader.TimeDateStamp, (unsigned long)nt->OptionalHeader.SizeOfImage);
 }
 
+// v33: a mod's version for the mismatch table: "version" in its modinfo.json (what Extras > Mods shows), from
+// mods\<name>.kpf (a zip: only a stored entry is read - every mod seen so far stores modinfo.json) or from a
+// mods\<name>\ folder. Only the characters a version uses are kept. "" when there is none.
+#define TFC_VER_LEN 16
+static void VersionFromJson(const char *t, size_t len, char *out, size_t n)
+{
+    out[0] = 0;
+    const char *end = t + len;
+    for (const char *p = t; p + 9 <= end; p++) {
+        if (memcmp(p, "\"version\"", 9) != 0) continue;
+        const char *q = p + 9;
+        while (q < end && (*q == ' ' || *q == '\t' || *q == '\r' || *q == '\n')) q++;
+        if (q >= end || *q != ':') continue;
+        q++;
+        while (q < end && (*q == ' ' || *q == '\t' || *q == '\r' || *q == '\n')) q++;
+        if (q >= end || *q != '"') return;
+        size_t m = 0;
+        for (q++; q < end && *q != '"' && m + 1 < n; q++) {
+            char c = *q;
+            if ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '.' || c == '-' || c == '+' || c == '_') out[m++] = c;
+        }
+        out[m] = 0;
+        return;
+    }
+}
+static int ReadAt(HANDLE h, unsigned long long off, void *buf, DWORD len)
+{
+    LARGE_INTEGER li; li.QuadPart = (LONGLONG)off;
+    DWORD got = 0;
+    return SetFilePointerEx(h, li, NULL, FILE_BEGIN) && ReadFile(h, buf, len, &got, NULL) && got == len;
+}
+static void KpfVersion(const char *path, char *out, size_t n)
+{
+    out[0] = 0;
+    HANDLE h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE) return;
+    unsigned char *tail = NULL, *cd = NULL; char *data = NULL;
+    do {
+        LARGE_INTEGER sz;
+        if (!GetFileSizeEx(h, &sz) || sz.QuadPart < 22) break;
+        DWORD tl = (DWORD)(sz.QuadPart < 22 + 65535 ? sz.QuadPart : 22 + 65535);   // the end record, after a comment of up to 64 KB
+        tail = (unsigned char *)malloc(tl);
+        if (!tail || !ReadAt(h, (unsigned long long)sz.QuadPart - tl, tail, tl)) break;
+        int e = -1;
+        for (int i = (int)tl - 22; i >= 0; i--) if (memcmp(tail + i, "PK\5\6", 4) == 0) { e = i; break; }
+        if (e < 0) break;
+        DWORD cdSize, cdOff; memcpy(&cdSize, tail + e + 12, 4); memcpy(&cdOff, tail + e + 16, 4);
+        if (cdSize == 0 || cdSize > (32u << 20) || (unsigned long long)cdOff + cdSize > (unsigned long long)sz.QuadPart) break;   // (zip64: not read)
+        cd = (unsigned char *)malloc(cdSize);
+        if (!cd || !ReadAt(h, cdOff, cd, cdSize)) break;
+        for (DWORD p = 0; p + 46 <= cdSize; ) {
+            if (memcmp(cd + p, "PK\1\2", 4) != 0) break;
+            WORD method, nl, xl, cl; DWORD csize, usize, lho;
+            memcpy(&method, cd + p + 10, 2); memcpy(&csize, cd + p + 20, 4); memcpy(&usize, cd + p + 24, 4);
+            memcpy(&nl, cd + p + 28, 2); memcpy(&xl, cd + p + 30, 2); memcpy(&cl, cd + p + 32, 2); memcpy(&lho, cd + p + 42, 4);
+            if (p + 46 + nl > cdSize) break;
+            if (nl == 12 && _strnicmp((const char *)cd + p + 46, "modinfo.json", 12) == 0) {
+                unsigned char lh[30];
+                if (method == 0 && csize == usize && csize > 0 && csize <= 65536 && ReadAt(h, lho, lh, 30) && memcmp(lh, "PK\3\4", 4) == 0) {
+                    WORD lnl, lxl; memcpy(&lnl, lh + 26, 2); memcpy(&lxl, lh + 28, 2);
+                    data = (char *)malloc(csize);
+                    if (data && ReadAt(h, (unsigned long long)lho + 30 + lnl + lxl, data, csize)) VersionFromJson(data, csize, out, n);
+                }
+                break;
+            }
+            p += 46 + nl + xl + cl;
+        }
+    } while (0);
+    free(tail); free(cd); free(data);
+    CloseHandle(h);
+}
+static void ModVersion(const char *name, char *out, size_t n)
+{
+    char path[MAX_PATH];
+    _snprintf_s(path, sizeof path, _TRUNCATE, "%s\\mods\\%s.kpf", g_gameDir, name);
+    KpfVersion(path, out, n);
+    if (out[0]) return;
+    char *text = NULL; DWORD size = 0;
+    _snprintf_s(path, sizeof path, _TRUNCATE, "%s\\mods\\%s\\modinfo.json", g_gameDir, name);
+    if (ReadWholeFile(path, &text, &size)) { VersionFromJson(text, size, out, n); free(text); }
+}
+
 static void BuildHello(char *out, size_t n)
 {
-    static char mods[TFC_MODS_MAX], line[TFC_MODPATH_MAX];
+    static char mods[TFC_MODS_MAX], vers[TFC_VERS_MAX], line[TFC_MODPATH_MAX];
     char ini[MAX_PATH];
-    mods[0] = line[0] = 0;
+    mods[0] = vers[0] = line[0] = 0;
     char *text = NULL; DWORD size = 0;
     _snprintf_s(ini, sizeof ini, _TRUNCATE, "%s\\cam_mod.ini", g_savedGames);
     if (ReadWholeFile(ini, &text, &size)) { ModPathLine(text, line, sizeof line); free(text); }
@@ -643,12 +727,18 @@ static void BuildHello(char *out, size_t n)
         if (GetFileAttributesExA(kpf, GetFileExInfoStandard, &fa)) bytes = ((unsigned long long)fa.nFileSizeHigh << 32) | fa.nFileSizeLow;
         size_t at = strlen(mods);
         _snprintf_s(mods + at, sizeof mods - at, _TRUNCATE, "%s%s:%llu", at ? "," : "", name, bytes);
+        char ver[TFC_VER_LEN]; ModVersion(name, ver, sizeof ver);
+        if (ver[0]) { at = strlen(vers); _snprintf_s(vers + at, sizeof vers - at, _TRUNCATE, "%s%s:%s", at ? "," : "", name, ver); }
     }
-    {   // test only: TFCOOP_FAKEMODS=1 in the environment adds a mod the partner doesn't have (mismatch test)
-        char fake[8];
+    {   // test only: TFCOOP_FAKEMODS in the environment adds "testmod" (mismatch tests): "1" with no version, or
+        // a version ("1.0", "2.0": v33, the same mod in another version on each copy; the size follows the text)
+        char fake[TFC_VER_LEN];
         if (GetEnvironmentVariableA("TFCOOP_FAKEMODS", fake, sizeof fake)) {
             size_t at = strlen(mods);
-            _snprintf_s(mods + at, sizeof mods - at, _TRUNCATE, "%stestmod:1", at ? "," : "");
+            int versioned = strchr(fake, '.') != NULL;
+            unsigned size = 1; if (versioned) for (const char *c = fake; *c; c++) size = size * 31 + (unsigned char)*c;
+            _snprintf_s(mods + at, sizeof mods - at, _TRUNCATE, "%stestmod:%u", at ? "," : "", size);
+            if (versioned) { at = strlen(vers); _snprintf_s(vers + at, sizeof vers - at, _TRUNCATE, "%stestmod:%s", at ? "," : "", fake); }
         }
     }
     {   // test only: TFCOOP_NAME overrides the player name (two copies on one PC share a Steam account)
@@ -656,8 +746,27 @@ static void BuildHello(char *out, size_t n)
         if (GetEnvironmentVariableA("TFCOOP_NAME", nm, sizeof nm)) strcpy_s(S.myName, sizeof S.myName, nm);
     }
     strcpy_s(S.modsMine, sizeof S.modsMine, mods);
+    strcpy_s(S.versMine, sizeof S.versMine, vers);
     char exe[24]; ExeStamp(exe, sizeof exe);
-    _snprintf_s(out, n, _TRUNCATE, "proto=%d\nexe=%s\nmods=%s\nname=%s\n", TFC_PROTO, exe, mods, S.myName);
+    // modver last: an older proxy cuts a long hello short, and loses only that
+    _snprintf_s(out, n, _TRUNCATE, "proto=%d\nexe=%s\nmods=%s\nname=%s\nmodver=%s\n", TFC_PROTO, exe, mods, S.myName, vers);
+}
+
+// v33: a mod's version in a "name:ver,name:ver" list ("" when it isn't listed)
+static void VersionOf(const char *list, const char *name, char *out, size_t n)
+{
+    out[0] = 0;
+    size_t k = strlen(name);
+    for (const char *p = list; p && *p; ) {
+        const char *e = strchr(p, ',');
+        size_t len = e ? (size_t)(e - p) : strlen(p);
+        if (len > k && strncmp(p, name, k) == 0 && p[k] == ':') {
+            size_t m = len - k - 1; if (m >= n) m = n - 1;
+            memcpy(out, p + k + 1, m); out[m] = 0;
+            return;
+        }
+        p = e ? e + 1 : NULL;
+    }
 }
 
 static void HelloField(const char *hello, const char *key, char *out, size_t n)
@@ -701,8 +810,17 @@ static int CompareHello(const char *mine, const char *theirs, char *why, size_t 
                     char needle[140]; _snprintf_s(needle, sizeof needle, _TRUNCATE, "%s:", name);
                     const char *h2 = strstr(other, needle);
                     int named = h2 && (h2 == other || h2[-1] == ',');
-                    _snprintf_s(diff, sizeof diff, _TRUNCATE, named ? "%s is a different version" : "%s is only enabled %s",
-                                name, pass ? "on the other PC" : "here");
+                    if (named) {   // v33: with both versions when both copies know them and they differ
+                        static char va[TFC_VERS_MAX], vb[TFC_VERS_MAX];
+                        char mv[TFC_VER_LEN], tv[TFC_VER_LEN];
+                        HelloField(mine, "modver", va, sizeof va); HelloField(theirs, "modver", vb, sizeof vb);
+                        VersionOf(va, name, mv, sizeof mv); VersionOf(vb, name, tv, sizeof tv);
+                        if (mv[0] && tv[0] && strcmp(mv, tv))
+                            _snprintf_s(diff, sizeof diff, _TRUNCATE, "%s is a different version (here %s, on the other PC %s)", name, mv, tv);
+                        else
+                            _snprintf_s(diff, sizeof diff, _TRUNCATE, "%s is a different version", name);
+                    } else
+                        _snprintf_s(diff, sizeof diff, _TRUNCATE, "%s is only enabled %s", name, pass ? "on the other PC" : "here");
                     break;
                 }
             }
@@ -722,7 +840,7 @@ static SOCKET g_listen = INVALID_SOCKET, g_conn = INVALID_SOCKET;
 static SOCKET g_lanHost = INVALID_SOCKET, g_lanScan = INVALID_SOCKET;
 static char *g_rx; static size_t g_rxLen, g_rxCap;
 static ULONGLONG g_lastRx, g_lastTx, g_lastPing, g_lastScan;
-static char g_myHello[TFC_MODS_MAX + 1024];
+static char g_myHello[TFC_MODS_MAX + TFC_VERS_MAX + 1024];
 static int g_sentKind;   // host: what the last start was (1 save, 2 mission, 3 relay of a fresh mission)
 static volatile int g_expectSaveLoad;   // host: the next mission start is a co-op save load (no relay)
 static int g_goSlot, g_goMission, g_goDiff, g_goLoot;
@@ -1092,6 +1210,7 @@ static void WriteState(void)   // session thread; takes the lock itself
     Put(body, sizeof body, "xfer = %d, xdone = %u, xtotal = %u, ", S.xferDir, S.xferDone, S.xferTotal);
     PutStr(body, sizeof body, "info", S.info);
     PutStr(body, sizeof body, "mods", S.modsMine); PutStr(body, sizeof body, "peermods", S.modsPeer);
+    PutStr(body, sizeof body, "modver", S.versMine); PutStr(body, sizeof body, "peermodver", S.versPeer);   // v33
     Put(body, sizeof body, "modcount = %d, ", S.modCount);
     PutStr(body, sizeof body, "onDeath", S.onDeath); Put(body, sizeof body, "respawnDelay = %d, ", S.respawnDelay);
     PutStr(body, sizeof body, "respawnAt", S.respawnAt); PutStr(body, sizeof body, "watchView", S.watchView);
@@ -1253,18 +1372,20 @@ static void HandleMsg(int type, const char *p, unsigned len)
         return;
     }
     if (type == M_HELLO) {
-        static char theirs[TFC_MODS_MAX + 1024], mods[TFC_MODS_MAX];   // session thread only
+        static char theirs[TFC_MODS_MAX + TFC_VERS_MAX + 1024], mods[TFC_MODS_MAX], vers[TFC_VERS_MAX];   // session thread only
         char why[300], name[64];
         unsigned m = len < sizeof theirs - 1 ? len : (unsigned)sizeof theirs - 1;
         memcpy(theirs, p, m); theirs[m] = 0;
         Log("session: partner hello: %s", theirs);
         HelloField(theirs, "name", name, sizeof name); CleanText(name);
         HelloField(theirs, "mods", mods, sizeof mods);
+        HelloField(theirs, "modver", vers, sizeof vers);   // v33 ("" from an older proxy)
         int ok = CompareHello(g_myHello, theirs, why, sizeof why);
         SesLock();
         S.peer = ok;
         strcpy_s(S.peerName, sizeof S.peerName, name[0] ? name : "Player");
         strcpy_s(S.modsPeer, sizeof S.modsPeer, mods);
+        strcpy_s(S.versPeer, sizeof S.versPeer, vers);
         int count = 0; for (const char *q = S.modsMine; *q; q++) if (*q == ':') count++;
         S.modCount = count;
         if (ok) SesSet("ready", S.role == R_HOST ? "%s has joined the game." : "Connected to %s.", S.peerName);

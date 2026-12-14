@@ -32,13 +32,13 @@ coop_status {
     min-height: 38dp;
     font-size: 30dp;
     color: #e8dcc0;
-    margin-bottom: 2dp;
+    margin-bottom: 12dp;   /* v33: the space the empty notice line used to leave, less most of it */
 }
 
 coop_status.err { color: #e05a4a; }
 coop_status.warn { color: #f0b040; }
 
-/* v32: notices and "Copied" have their own line under the status, so nothing below moves when they come and go */
+/* v32: notices have their own line under the status; v33: it takes room only while it has something to say ("Copied" is beside the Copy link) */
 coop_note {
     display: block;
     min-height: 30dp;
@@ -133,6 +133,15 @@ coop_code coop_link {
     font-size: 20dp;
     line-height: 30dp;
     vertical-align: middle;
+}
+
+/* v33: "Copied" beside the Copy link, on the code's own line, so nothing moves when it comes and goes */
+coop_code coop_copied {
+    font-size: 20dp;
+    line-height: 30dp;
+    vertical-align: middle;
+    margin-left: 12dp;
+    color: #8fd66a;
 }
 
 coop_warn {

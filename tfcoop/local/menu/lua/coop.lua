@@ -114,6 +114,14 @@ local function toast(text)
     coop.toast_until = coop.ticks + 16   -- about four seconds
 end
 
+-- v33: "Copied" beside the Copy link for about four seconds (it used to be a note under the status, which
+-- needed a line kept free for it: an empty gap under the status most of the time). Always in the code line's
+-- markup and only shown or hidden: a change to the markup would rebuild the line and lose the Copy link's focus.
+coop.copied_until = 0
+local function copied_html()
+    return '<coop_copied id="coop_copied" class="hidden">Copied</coop_copied>'
+end
+
 -- v32: the status line, red for a problem and amber for a warning. Most problems come with their own phase;
 -- a few arrive while the session goes on ("ready", "listening") and only their wording tells them apart.
 local function status_tone(st)
@@ -237,10 +245,9 @@ end
 
 function coop.copy()
     kex.execute("tfcoop_copy")
-    local st = tfcoop.state
-    if st ~= nil then
-        local first = string.match(st.addrs or "", "^[^,]+") or ""
-        toast("Copied " .. first .. ":" .. tostring(st.port) .. ".")
+    if tfcoop.state ~= nil then
+        coop.copied_until = coop.ticks + 16
+        coop.refresh()
     end
 end
 
@@ -249,7 +256,8 @@ function coop.copy_code()
     kex.execute("tfcoop_copy code")
     local st = tfcoop.state
     if st ~= nil and st.code ~= nil and st.code ~= "" then
-        toast("Copied the code.")
+        coop.copied_until = coop.ticks + 16
+        coop.refresh()
     end
 end
 
@@ -692,9 +700,36 @@ local function mb(bytes)
     return string.format("%.1f MB", bytes / 1048576)
 end
 
+-- v33: "name:version,..." (from each mod's modinfo.json) -> { name = version }
+local function parse_vers(s)
+    local t = {}
+    for item in string.gmatch(s or "", "[^,]+") do
+        local name, ver = string.match(item, "^(.-):(.+)$")
+        if name ~= nil then
+            t[name] = ver
+        end
+    end
+    return t
+end
+
+-- v33: one side's cell: the version alone when the two versions differ or the other PC doesn't have the mod;
+-- the version and the size when the versions match (or the other side has none: an older co-op, or a mod
+-- without a version) so the files can still be told apart; the size alone for a mod without a version.
+local function mod_cell(bytes, ver, other_bytes, other_ver)
+    if bytes == nil then
+        return "not enabled"
+    elseif ver ~= nil and (other_bytes == nil or (other_ver ~= nil and other_ver ~= ver)) then
+        return esc(ver)
+    elseif ver ~= nil then
+        return esc(ver) .. ", " .. mb(bytes)
+    end
+    return mb(bytes)
+end
+
 -- Both mod lists side by side, differences marked.
 local function mod_table_html(st)
     local mine, theirs = parse_mods(st.mods), parse_mods(st.peermods)
+    local vmine, vtheirs = parse_vers(st.modver), parse_vers(st.peermodver)
     local tmine, ttheirs, order = {}, {}, {}
     for i, m in ipairs(mine) do
         tmine[m[1]] = m[2]; table.insert(order, m[1])
@@ -714,7 +749,8 @@ local function mod_table_html(st)
         local a, b = tmine[name], ttheirs[name]
         if a ~= b or (mine[i] or {})[1] ~= (theirs[i] or {})[1] then
             html = html .. '<coop_modrow class="diff"><coop_mcell>' .. esc(string.upper(name)) .. '</coop_mcell><coop_mcell>'
-                .. mb(a) .. '</coop_mcell><coop_mcell>' .. mb(b) .. '</coop_mcell></coop_modrow>'
+                .. mod_cell(a, vmine[name], b, vtheirs[name]) .. '</coop_mcell><coop_mcell>'
+                .. mod_cell(b, vtheirs[name], a, vmine[name]) .. '</coop_mcell></coop_modrow>'
         else
             same = same + 1
         end
@@ -799,7 +835,7 @@ local function now_playing(doc, st)
 end
 
 -- v32: the line under the status (coop_note): a notice in red (amber when it is only a heads-up), then a
--- short green "Copied" kind of note
+-- short note ("Co-op is still starting...")
 local function notice_html()
     local html = ""
     if tfcoop.notice ~= nil then
@@ -901,9 +937,8 @@ function coop.refresh()
     end
     local st = tfcoop.read_state()
     local note = notice_html()
-    set_html(doc, "coop_note", note)   -- v32: its own line under the status, on every view
-    -- ...but Settings is a long page: there the line only takes room while it has something to say
-    show(doc, "coop_note", note ~= "" or coop.mode ~= "settings")
+    set_html(doc, "coop_note", note)   -- v32: its own line under the status
+    show(doc, "coop_note", note ~= "")   -- v33: only while it has something to say (no gap under the status)
 
     if st == nil then
         -- no answer from the proxy: dxgi.dll missing, or not switched on
@@ -992,7 +1027,7 @@ function coop.refresh()
             local port = tostring(st.port)
             if not no_steam then
                 local code = have_code and esc(st.code) or '<coop_addr_text>...</coop_addr_text>'
-                local copy = have_code and '<coop_link onclick="coop.copy_code()">Copy</coop_link>' or ''
+                local copy = have_code and ('<coop_link onclick="coop.copy_code()">Copy</coop_link>' .. copied_html()) or ''
                 local lan = st.addrs ~= nil and st.addrs ~= "" and (" On your network they can also use " .. esc(st.addrs) .. ".") or ""
                 info = '<coop_code>' .. code .. copy .. '</coop_code>'
                     .. "<coop_help>Give the other player this code, or use Invite Friend." .. lan .. "</coop_help>"
@@ -1014,7 +1049,7 @@ function coop.refresh()
                 local why = st.steam and "Without a Steam code, the other player needs this address. "
                     or "Steam isn't running, so the other player needs this address. "
                 info = '<coop_code>' .. esc(addrs) .. ' <coop_addr_text>port ' .. port .. '</coop_addr_text>'
-                    .. '<coop_link onclick="coop.copy()">Copy</coop_link></coop_code>'
+                    .. '<coop_link onclick="coop.copy()">Copy</coop_link>' .. copied_html() .. '</coop_code>'
                     .. "<coop_help>" .. why .. fwd .. "</coop_help>"
             end
         end
@@ -1028,6 +1063,7 @@ function coop.refresh()
             info = info .. match_html(st)
         end
         set_html(doc, "coop_info", info)
+        show(doc, "coop_copied", coop.ticks < coop.copied_until)   -- v33 (after a rebuild too: it comes back hidden)
         now_playing(doc, st)
         -- a player who couldn't join: both mod lists
         local extra = ""

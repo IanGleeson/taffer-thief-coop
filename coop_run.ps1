@@ -135,7 +135,9 @@ foreach ($opt in $args) { if ("$opt" -match '^sim=(\d+),(\d+),(\d+)$') { [System
 if ($args -contains 'aighost') { [System.IO.File]::WriteAllText("$SG\tfcoop_aighost.txt", "test") } else { Remove-Item "$SG\tfcoop_aighost.txt" -ErrorAction SilentlyContinue }
 try {
   $runClock = [Diagnostics.Stopwatch]::StartNew()
+  if ($args -contains 'fakever') { $env:TFCOOP_FAKEMODS = '1.0' }   # v33 fakever: testmod 1.0 here, 2.0 on the client (a version mismatch)
   $env:TG_ARGS = '-multiplayer'; tg start; $env:TG_ARGS = $null   # launches through Steam, waits for the menu
+  $env:TFCOOP_FAKEMODS = $null
   if ($TGRC) { throw "host didn't reach the main menu" }
   $A = (Get-Process -Name Thief1Remastered | Sort-Object StartTime | Select-Object -First 1).Id; "host A pid $A"
   # mission=N (with newgame): the host picks mission N (campaign order, 0 = Training, 13 = Escape!, 15 = Maw) from
@@ -180,6 +182,7 @@ try {
   }
   # fakemods: the client's proxy adds a mod to its handshake (mismatch test; environment of the 2nd copy only)
   if ($args -contains 'fakemods') { $env:TFCOOP_FAKEMODS = '1' }
+  if ($args -contains 'fakever') { $env:TFCOOP_FAKEMODS = '2.0' }
   $env:TFCOOP_NAME = 'Player Two'   # both copies share one Steam account: give the 2nd its own name
   if ($args -contains 'nosynch') { $env:TFCOOP_NOSYNCH = '1' }   # v20: the client never calls StartSynch
   & powershell -NoProfile -File $M launchB | Out-Null
