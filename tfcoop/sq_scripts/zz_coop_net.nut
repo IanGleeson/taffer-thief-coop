@@ -41,7 +41,7 @@ function TfcTestPrintRelay()
         ::TfcOrigPrint(s);
         local t = s + "";
         if (t.find("[COOP]") == 0 || !("TfcNet" in getroottable()) || !::TfcNet.player) return;
-        try { if (Networking.IsMultiplayer() && TfcMe() != 1) Networking.Broadcast(::TfcNet.player, "TfcLog", false, "client: " + t); } catch (e) {}
+        try { if (Networking.IsMultiplayer() && TfcMe() != 1) Networking.Broadcast(::TfcNet.player, "TfcLog", false, "client: " + t); } catch (e) { TfcQuiet(e, __WHERE__); }
     };
 }
 
@@ -50,19 +50,37 @@ function TfcTestPrintRelay()
 function TfcLogOn()
 {
     if ("TFC_TEST" in getroottable()) return true;
-    try { if (Networking.IsMultiplayer()) return true; } catch (e) {}
-    try { return ::TfcNet.kitRun || TfcQ("tp_coop_kit") != 0; } catch (e) {}
+    try { if (Networking.IsMultiplayer()) return true; } catch (e) { TfcQuiet(e, __WHERE__); }
+    try { return ::TfcNet.kitRun || TfcQ("tp_coop_kit") != 0; } catch (e) { TfcQuiet(e, __WHERE__); }
     return false;
 }
 
+// A failure co-op expects and carries on from: nothing is written unless tp_debug.txt is in the Saved Games
+// folder (debug for every one of Taffer's mods, looked for again at each load); then each place reports its
+// first one. where: "file:line" in mods-src, written in by build.py in place of __WHERE__.
+::TfcQuietState <- { on = null, seen = {} };
+function TfcQuiet(e, where)
+{
+    try {
+        local s = ::TfcQuietState;
+        if (s.on == null) { s.on = false; try { file("user:tp_debug.txt", "rb").close(); s.on = true; } catch (x) { s.on = false; } }
+        if (!s.on || (where in s.seen)) return;
+        s.seen[where] <- true;
+        local fn = "";
+        try { fn = " in " + getstackinfos(2).func; } catch (x) { fn = ""; }
+        print("[COOP] (ignored, shown once) " + where + fn + ": " + e);
+    } catch (x) { return; }   // logging must never be what breaks co-op
+}
+
+// Lines start "ERROR" for failures; those are written even outside a co-op game.
 function TfcNetLog(s)
 {
-    if (!TfcLogOn() && (s + "").find("error") == null) return;
+    if (!TfcLogOn() && (s + "").find("error") == null && (s + "").find("ERROR") == null) return;
     print("[COOP] " + s);
     // the client's own darkscript.log is lost (both copies share it): send its lines to the host - in test runs
     // only (v18: hundreds of lines at mission start would crowd the internet link in real play)
     if (::TfcNet.player && ("TFC_TEST" in getroottable()) && Networking.IsMultiplayer() && TfcMe() != 1)
-        try { Networking.Broadcast(::TfcNet.player, "TfcLog", false, "client: " + s); } catch (e) {}
+        try { Networking.Broadcast(::TfcNet.player, "TfcLog", false, "client: " + s); } catch (e) { TfcQuiet(e, __WHERE__); }
 }
 
 // test item: the route bonus water arrow, by name (ids in the save differ from the mission file);
@@ -92,7 +110,7 @@ function TfcDescribe(o)
 {
     if (!Object.Exists(o)) return o + " does not exist";
     local wa = "?";
-    try { wa = Property.Get(o, "FrobInfo", "World Action"); } catch (e) {}
+    try { wa = Property.Get(o, "FrobInfo", "World Action"); } catch (e) { TfcQuiet(e, __WHERE__); }
     return o + " " + Object.GetName(Object.Archetype(o)) + " worldAction " + wa + " contained " + Link.AnyExist("Contains", 0, o)
          + " hostedMeta " + Object.HasMetaProperty(o, "TFC_NetHosted") + " cat " + Property.Get(o, "NetworkCategory")
          + " at " + Object.Position(o);
@@ -102,7 +120,7 @@ function TfcHasScript(o, names)
 {
     for (local k = 0; k < 4; k++) {
         local v = null;
-        try { v = Property.Get(o, "Scripts", "Script " + k); } catch (e) {}
+        try { v = Property.Get(o, "Scripts", "Script " + k); } catch (e) { TfcQuiet(e, __WHERE__); }
         if (v != null) foreach (n in names) if (v == n) return true;
     }
     return false;
@@ -124,7 +142,7 @@ function TfcPlaceTest(plr, kind)
     for (local i = 1; i < 12000 && !dev; i++) {
         if (!Object.Exists(i) || !(Object.HasMetaProperty(i, "TFC_NetHosted") || Object.HasMetaProperty(i, "TFC_NetHostedLocalFrob"))) continue;
         if (kind == "lever" && TfcHasScript(i, ["StdLever", "StdButton"])) {
-            try { foreach (l in Link.GetAll("ControlDevice", i)) if (Object.InheritsFrom(sLink(l).dest, "Door")) { dev = i; break; } } catch (e) {}
+            try { foreach (l in Link.GetAll("ControlDevice", i)) if (Object.InheritsFrom(sLink(l).dest, "Door")) { dev = i; break; } } catch (e) { TfcQuiet(e, __WHERE__); }
             if (dev) info = "controls" + TfcTargets(dev);
         } else if (kind == "locker" && TfcHasScript(i, ["Container"]) && Link.AnyExist("Contains", i, 0)) {
             dev = i;
@@ -170,18 +188,18 @@ function TfcGuardWatch(av)
         foreach (l in Link.GetAll("AIAwareness", i)) {
             local d = sLink(l).dest;
             if (d != av && d != ::TfcNet.player) continue;
-            local lv = "?"; try { lv = LinkTools.LinkGetData(l, "Level"); } catch (e) {}
+            local lv = "?"; try { lv = LinkTools.LinkGetData(l, "Level"); } catch (e) { TfcQuiet(e, __WHERE__); }
             s += format(" %d aware of %s level %s;", i, (d == av) ? "AVATAR" : "host", lv + "");
         }
     }
     near.sort(@(a, b) a[0] <=> b[0]);
     for (local k = 0; k < near.len() && k < 2; k++) {
         local g = near[k][1], al = "?", md = "?";
-        try { al = Property.Get(g, "AI_Alertness", "Level"); } catch (e) {}
-        try { md = Property.Get(g, "AI_Mode"); } catch (e) {}
+        try { al = Property.Get(g, "AI_Alertness", "Level"); } catch (e) { TfcQuiet(e, __WHERE__); }
+        try { md = Property.Get(g, "AI_Mode"); } catch (e) { TfcQuiet(e, __WHERE__); }
         s += format(" | %d %.0f ft alert %s mode %s", g, near[k][0], al + "", md + "");
     }
-    local hp = "?"; try { hp = Property.Get(av, "HitPoints"); } catch (e) {}
+    local hp = "?"; try { hp = Property.Get(av, "HitPoints"); } catch (e) { TfcQuiet(e, __WHERE__); }
     s += " | avatar hp " + hp + (TfcPartnerAway() ? " (hidden: partner away, at " + Object.Position(av) + ")" : "");
     TfcSlog(s);   // v20: in the proxy log, where the harness reads
 }
@@ -196,7 +214,7 @@ function TfcMarkWorld()
         try {   // 0.4.1: door and lock sync (TfcSyncPoll); listing an object again changes nothing
             if (Object.InheritsFrom(i, "Door")) TfcSyncTrack("d", i);
             if (Property.Possessed(i, "Locked") && !Object.InheritsFrom(i, "Creature") && !Link.AnyExist("Contains", 0, i)) TfcSyncTrack("l", i);
-        } catch (e) { TfcNetLog("sync: can't list " + i + ": " + e); }
+        } catch (e) { TfcNetLog("ERROR (sync): can't list " + i + ": " + e); }
         if (Object.InheritsFrom(i, "Door") && !Object.HasMetaProperty(i, "TFC_FrobClaim")) { Object.AddMetaProperty(i, "TFC_FrobClaim"); continue; }   // v18: frob claims
         if (Object.InheritsFrom(i, "Creature") || Object.InheritsFrom(i, "Avatar") || Object.InheritsFrom(i, "Door")) continue;
         local wa = 0;
@@ -235,7 +253,7 @@ function TfcMarkWorld()
             if (!Link.AnyExist("Contains", 0, i) && !(i in ::TfcNet.watch)) {
                 ::TfcNet.watch[i] <- ""; watched++;
                 local sc = "";
-                try { for (local k = 0; k < 4; k++) { local v = Property.Get(i, "Scripts", "Script " + k); if (v != null && v != "") sc += " " + v; } } catch (e) {}
+                try { for (local k = 0; k < 4; k++) { local v = Property.Get(i, "Scripts", "Script " + k); if (v != null && v != "") sc += " " + v; } } catch (e) { TfcQuiet(e, __WHERE__); }
                 TfcNetLog("net: watch " + i + " " + Object.GetName(Object.Archetype(i)) + " name '" + Object.GetName(i) + "' worldAction " + wa + " scripts" + sc + " at " + Object.Position(i)
                            + " door " + Object.InheritsFrom(i, "Door") + " claim " + Object.HasMetaProperty(i, "TFC_FrobClaim") + " localfrob " + Object.HasMetaProperty(i, "TFC_NetHostedLocalFrob"));
             }
@@ -304,10 +322,10 @@ function TfcShotTaken(o, how)
         if (!("shotAt" in ::TfcNet) || !(o in ::TfcNet.shotAt) || Engine.SimTime() - ::TfcNet.shotAt[o] < 2000) return;
         if ((Object.Position(o) - Camera.GetPosition()).Length() > 10.0) return;
         local v = vector();
-        try { if (Physics.HasPhysics(o)) Physics.GetVelocity(o, v); } catch (e) {}
+        try { if (Physics.HasPhysics(o)) Physics.GetVelocity(o, v); } catch (e) { TfcQuiet(e, __WHERE__); }
         if (v.Length() > 1.0) return;
         local wa = 0;
-        try { wa = Property.Get(o, "FrobInfo", "World Action").tointeger(); } catch (e) {}
+        try { wa = Property.Get(o, "FrobInfo", "World Action").tointeger(); } catch (e) { TfcQuiet(e, __WHERE__); }
         if (!(wa & 1)) return;   // not something you pick up (Move)
     }
     Networking.Broadcast(::TfcNet.player, "TfcShotTaken", false, kind + " " + id);
@@ -365,7 +383,7 @@ function TfcPollLids()
         local started = (v & 1) && (!(last & 1) || ((v & 2) != (last & 2)));
         if (started && !(("lidApplied" in ::TfcNet) && (o in ::TfcNet.lidApplied) && ::TfcNet.lidApplied[o] == v)) {
             local ok = 0;
-            try { ok = Networking.Broadcast(::TfcNet.player, "TfcLid", false, o + " " + v); } catch (e) {}
+            try { ok = Networking.Broadcast(::TfcNet.player, "TfcLid", false, o + " " + v); } catch (e) { TfcQuiet(e, __WHERE__); }
             TfcNetLog("lid: " + o + " started moving (AnimS " + last + " -> " + v + "), sent " + ok);
         }
     }
@@ -439,8 +457,8 @@ function TfcSpawnShot(d, av = 0)
     Object.EndCreate(o);
     // v16: the shooter is to blame for what it does here (guards turn on them, the stats credit them), and its
     // damage on our proxies isn't forwarded (the shooter's own copy of the shot hits those)
-    if (av) try { Link.Create(LinkTools.LinkKindNamed("CulpableFor"), av, o); } catch (e) { TfcNetLog("shot: no culprit link " + e); }
-    try { Debug.Command("tfcoop_shot", o + ""); } catch (e) {}
+    if (av) try { Link.Create(LinkTools.LinkKindNamed("CulpableFor"), av, o); } catch (e) { TfcNetLog("ERROR (shot): no culprit link: " + e); }
+    try { Debug.Command("tfcoop_shot", o + ""); } catch (e) { TfcQuiet(e, __WHERE__); }
     local ok = true;
     try { Physics.SetVelocity(o, vel); } catch (e) { ok = false; }
     TfcNetLog("shot: remote " + Object.GetName(arch) + " fired as obj " + o + (ok ? "" : " (no velocity: no physics model?)")
@@ -462,8 +480,8 @@ function TfcKoSource()
         K = TfcTempMake(arch);   // v20: local only (it was networked and teleported 4 times a second), cleared on load
         if (!K) return;
         ::TfcNet.koSrc <- K;
-        try { Link.Create(LinkTools.LinkKindNamed("CulpableFor"), av, K); } catch (e) {}
-        try { Debug.Command("tfcoop_kosrc", K + ""); } catch (e) {}
+        try { Link.Create(LinkTools.LinkKindNamed("CulpableFor"), av, K); } catch (e) { TfcQuiet(e, __WHERE__); }
+        try { Debug.Command("tfcoop_kosrc", K + ""); } catch (e) { TfcQuiet(e, __WHERE__); }
         TfcNetLog("knockouts: stand-in " + K + " for the partner's avatar " + av);
     }
     Object.Teleport(K, Object.Position(av), Object.Facing(av));
@@ -521,7 +539,7 @@ function TfcTrackTick(plr)
     foreach (o, s in T) {
         if (!Object.Exists(o) || Link.AnyExist("Contains", 0, o)) { done.append(o); continue; }   // gone or picked up
         local v = vector();
-        try { Physics.GetVelocity(o, v); } catch (e) {}
+        try { Physics.GetVelocity(o, v); } catch (e) { TfcQuiet(e, __WHERE__); }
         local p = Object.Position(o), f = Object.Facing(o), still = v.Length() <= 0.3;
         // v18: every report carries its sequence number (the other copy ignores older ones: unreliable messages can
         // arrive out of order), and the rest report goes 3 times, 0.3 s apart (it is the one that counts)
@@ -571,7 +589,7 @@ function TfcShotRest(d)
     // its rope already hangs where it stuck: leave it (v18: also a vine arrow whose vine hangs - tp_vinearrows.nut)
     if (!flying && (Object.InheritsFrom(o, "RopeArrow") || (("TPVine" in getroottable()) && ::TPVine.Hung(o)))) return;
     Object.Teleport(o, pos, fac);
-    try { Physics.SetVelocity(o, flying ? vector(p[7].tofloat(), p[8].tofloat(), p[9].tofloat()) : vector()); } catch (e) {}
+    try { Physics.SetVelocity(o, flying ? vector(p[7].tofloat(), p[8].tofloat(), p[9].tofloat()) : vector()); } catch (e) { TfcQuiet(e, __WHERE__); }
     if (!("trackOff" in ::TfcNet)) ::TfcNet.trackOff <- {};
     if (flying) { if (!(id in ::TfcNet.trackOff) || off > ::TfcNet.trackOff[id]) ::TfcNet.trackOff[id] <- off; }
     else TfcNetLog(format("shot: %s %d rests where the other player's did (%.1f %.1f %.1f); it was %.2f ft off, at most %.2f ft in flight",
@@ -591,7 +609,7 @@ function TfcClaimLock(o, secs)
     local wa = 0;
     try { wa = Property.Get(o, "FrobInfo", "World Action"); wa = (wa == null) ? 0 : wa.tointeger(); } catch (e) { return; }
     if (wa == 0) return;
-    try { Property.SetLocal(o, "FrobInfo", "World Action", 0); } catch (e) { TfcNetLog("claim: can't lock " + o + ": " + e); return; }
+    try { Property.SetLocal(o, "FrobInfo", "World Action", 0); } catch (e) { TfcNetLog("ERROR (claim): can't lock " + o + ": " + e); return; }
     ::TfcClaims.locked[o] <- wa;
     // v19: the old value rides in the timer: a save made during the lock keeps the 0 and the timer, but a load
     // starts with an empty table, and the door / chest / crystal stayed locked for good
@@ -604,10 +622,10 @@ function TfcClaimUnlock(d)   // timer data "obj worldAction"
     if (o in ::TfcClaims.locked) { wa = ::TfcClaims.locked[o]; delete ::TfcClaims.locked[o]; }
     else if (p.len() > 1) {   // after a load: put it back only if it is still locked
         local now = null;
-        try { now = Property.Get(o, "FrobInfo", "World Action"); } catch (e) {}
+        try { now = Property.Get(o, "FrobInfo", "World Action"); } catch (e) { TfcQuiet(e, __WHERE__); }
         if (now == null || now.tointeger() == 0) wa = p[1].tointeger();
     }
-    if (wa != null && Object.Exists(o)) try { Property.SetLocal(o, "FrobInfo", "World Action", wa); } catch (e) {}
+    if (wa != null && Object.Exists(o)) try { Property.SetLocal(o, "FrobInfo", "World Action", wa); } catch (e) { TfcQuiet(e, __WHERE__); }
 }
 
 function TfcClaimFromPartner(o)   // the partner started using o
@@ -678,7 +696,7 @@ function TfcSyncApply(e, v)
 
 function TfcSyncSend(msg, k, v, n)
 {
-    try { Networking.Broadcast(::TfcNet.player, msg, false, k + " " + v + " " + n); } catch (x) { TfcNetLog("sync: can't send " + msg + ": " + x); }
+    try { Networking.Broadcast(::TfcNet.player, msg, false, k + " " + v + " " + n); } catch (x) { TfcNetLog("ERROR (sync): can't send " + msg + ": " + x); }
 }
 
 function TfcSyncPoll()
@@ -709,7 +727,7 @@ function TfcSyncPoll()
             TfcNetLog("sync: " + TfcSyncName(e) + " is " + v + " here, " + e.host + " at the host (seq " + e.seq + "): asking the host");
             TfcSyncSend("TfcSyncReq", k, v, e.seq);
         } else {
-            try { TfcSyncApply(e, e.host); } catch (x) { TfcNetLog("sync: can't set " + TfcSyncName(e) + ": " + x); }
+            try { TfcSyncApply(e, e.host); } catch (x) { TfcNetLog("ERROR (sync): can't set " + TfcSyncName(e) + ": " + x); }
             local now2 = TfcSyncVal(e.kind, e.o);
             TfcNetLog("sync: " + TfcSyncName(e) + " follows the host: " + v + " -> " + e.host + " (now " + now2 + ")");
         }
@@ -724,7 +742,7 @@ function TfcSyncFromClient(d)   // host: the client asks for a value ("key value
     if (e == null) return;
     local v = p[1].tointeger(), seen = p[2].tointeger(), cur = TfcSyncVal(e.kind, e.o);
     if (seen == e.seq && cur != null && cur != v) {
-        try { TfcSyncApply(e, v); } catch (x) { TfcNetLog("sync: can't set " + TfcSyncName(e) + ": " + x); }
+        try { TfcSyncApply(e, v); } catch (x) { TfcNetLog("ERROR (sync): can't set " + TfcSyncName(e) + ": " + x); }
         local now = TfcSyncVal(e.kind, e.o);
         TfcNetLog("sync: the client set " + TfcSyncName(e) + " to " + v + " (was " + cur + ", now " + now + ")");
         if (now != null && now != e.host) { e.last = now; e.host = now; e.seq++; TfcSyncSend("TfcSyncAt", p[0], now, e.seq + " 0"); return; }
@@ -838,11 +856,11 @@ function TfcAutoToolTick(plr)
             if (!A.myPick) A.myPick = have;
         }
         local bits = 0;
-        foreach (a in ["LockPickSM", "LockPickLG"]) try { bits = bits | Property.Get(Object.Named(a), "PickSrc", "PickBits").tointeger(); } catch (e) {}
+        foreach (a in ["LockPickSM", "LockPickLG"]) try { bits = bits | Property.Get(Object.Named(a), "PickSrc", "PickBits").tointeger(); } catch (e) { TfcQuiet(e, __WHERE__); }
         if (A.LP) try {
             if (!Property.Possessed(A.LP, "PickCfg")) Property.Add(A.LP, "PickCfg");
             foreach (n in [1, 2, 3]) Property.Set(A.LP, "PickCfg", "LockBits " + n, bits);
-        } catch (e) { TfcNetLog("autotool: can't make " + A.LP + " pickable: " + e); }
+        } catch (e) { TfcNetLog("ERROR (autotool): can't make " + A.LP + " pickable: " + e); }
         ::TfcNet.at <- A;
         TfcNetLog(format("autotool: loaded %s; key %d %s fits door %d; pick door %d (PickCfg %s, bits %d); my picks/keys:%s",
             ("g_AutoToolAway" in getroottable()) ? "yes" : "NO", A.K, A.K ? Object.GetName(Object.Archetype(A.K)) : "-", A.LK, A.LP,
@@ -1018,8 +1036,8 @@ function TfcHidePartner(why)
     ::TfcNet.awayAt <- Engine.SimTime();
     ::TfcHud.live = false;
     local av = TfcPartnerAvatar();
-    try { TfcAvCarryClear(); } catch (e) {}
-    foreach (slot in ["held", "belt", "bow"]) try { TfcAvHeld(av, slot, "", 0, ""); } catch (e) {}
+    try { TfcAvCarryClear(); } catch (e) { TfcQuiet(e, __WHERE__); }
+    foreach (slot in ["held", "belt", "bow"]) try { TfcAvHeld(av, slot, "", 0, ""); } catch (e) { TfcQuiet(e, __WHERE__); }
     Debug.Command("tfcoop_avtags", "off");
     ::TfcAv.holding <- false; ::TfcAv.stance <- false;
     if (av) TfcSetRenderType(av, 1);
@@ -1044,7 +1062,7 @@ function TfcShowPartner()
     local av = TfcPartnerAvatar();
     if (av) {
         TfcSetRenderType(av, 0);
-        try { Property.SetLocal(av, "AI_Team", "", 0); } catch (e) { try { Property.SetLocal(av, "AI_Team", 0); } catch (e2) {} }   // Good, as players are
+        try { Property.SetLocal(av, "AI_Team", "", 0); } catch (e) { try { Property.SetLocal(av, "AI_Team", 0); } catch (e2) { TfcQuiet(e2, __WHERE__); } }   // Good, as players are
     }
     ::TfcAv.applied = "";   // dress it again (TfcAvLook)
     TfcSay(TfcPartnerName() + " has joined the game.", 4000, "wait");
@@ -1060,9 +1078,9 @@ function TfcDownTeam(o, down, why)
     if (TfcMe() != 1 || !o || !Object.Exists(o)) return;
     if (!down && o != ::TfcNet.player && TfcPartnerAway()) return;   // gone from the mission: stays Neutral
     local t = down ? 1 : 0;
-    try { Property.SetLocal(o, "AI_Team", "", t); } catch (e) { try { Property.SetLocal(o, "AI_Team", t); } catch (e2) {} }
+    try { Property.SetLocal(o, "AI_Team", "", t); } catch (e) { try { Property.SetLocal(o, "AI_Team", t); } catch (e2) { TfcQuiet(e2, __WHERE__); } }
     local now = -1;
-    try { now = Property.Get(o, "AI_Team"); } catch (e) {}
+    try { now = Property.Get(o, "AI_Team"); } catch (e) { TfcQuiet(e, __WHERE__); }
     TfcSlog("death: " + why + " - " + o + " on team " + now + (down ? " (out of the fight)" : ""));
 }
 
@@ -1092,7 +1110,7 @@ function TfcWatchPartner(plr)
         LinkTools.LinkSetData(l, "rel pos", first ? vector(0.4, 0, 1.6) : vector(-D.dist, -1.5, D.height));
         LinkTools.LinkSetData(l, "rel rot", vector(0, 0, 0));
         D.camLink = l;
-    } catch (e) { TfcNetLog("death: camera marker not attached: " + e); Object.Destroy(cam); return; }
+    } catch (e) { TfcNetLog("ERROR (death): camera marker not attached: " + e); Object.Destroy(cam); return; }
     D.cam = cam;
     if (first) {
         TfcSetRenderType(av, 1);   // not rendered here (we are inside their head)
@@ -1115,14 +1133,14 @@ function TfcApplyLook(d)
 {
     local D = ::TfcDeath;
     if (!D.camLink || D.view != "firstPerson") return;
-    try { LinkTools.LinkSetData(D.camLink, "rel rot", vector(0, d.tofloat(), 0)); } catch (e) {}
+    try { LinkTools.LinkSetData(D.camLink, "rel rot", vector(0, d.tofloat(), 0)); } catch (e) { TfcQuiet(e, __WHERE__); }
 }
 
 function TfcStopWatching(plr = 0)
 {
     local D = ::TfcDeath;
-    try { if (D.cam) Camera.CameraReturn(D.cam); } catch (e) {}
-    try { if (Camera.IsRemote()) Camera.ForceCameraReturn(); } catch (e) {}
+    try { if (D.cam) Camera.CameraReturn(D.cam); } catch (e) { TfcQuiet(e, __WHERE__); }
+    try { if (Camera.IsRemote()) Camera.ForceCameraReturn(); } catch (e) { TfcQuiet(e, __WHERE__); }
     if (D.cam && Object.Exists(D.cam)) Object.Destroy(D.cam);
     if (D.hidAv && Object.Exists(D.hidAv)) TfcSetRenderType(D.hidAv, 0);
     if (D.hidAv && plr) Networking.Broadcast(plr, "TfcLookReq", false, "0");
@@ -1147,7 +1165,7 @@ function TfcRespawn(plr)
     if (spot == null) { spot = D.deathSpot; how = "deathSpot"; }
     TfcStopWatching(plr);
     Debug.Command("tfcoop_revive");
-    try { Damage.Resurrect(plr, 0); } catch (e) {}
+    try { Damage.Resurrect(plr, 0); } catch (e) { TfcQuiet(e, __WHERE__); }
     local mx = Property.Get(plr, "MAX_HP");
     Property.SetSimple(plr, "HitPoints", (mx == null) ? 15 : mx);
     Object.Teleport(plr, spot + vector(0, 0, 0.5), vector(0, 0, (how == "start") ? D.startH : Object.Facing(plr).z));
@@ -1192,7 +1210,7 @@ function TfcPartnerGone(plr, how)
     ::TfcNet.waitShown = false;   // v19: and no "<name> is in the mission too" after this
     // v19: key "wait": replaces a "waiting for <name>" line still up from the mission start
     local name = TfcPartnerName();
-    try { TfcHidePartner(how); } catch (e) { TfcNetLog("hide partner: " + e); }
+    try { TfcHidePartner(how); } catch (e) { TfcNetLog("ERROR (hide partner): " + e); }
     if (TfcMe() == 1) {
         TfcSay(name + ((how == "out") ? " has left the mission." : " has left the game."), 6000, "wait");
         D.mode = "endMission";   // alone again: dying ends the mission, as in the original game
@@ -1254,7 +1272,7 @@ function TfcMapNumber()
             for (local j = i + 4; j < map.len() && map[j] >= '0' && map[j] <= '9'; j++) digits += map[j].tochar();
             if (digits.len()) n = digits.tointeger();
         }
-    } catch (e) {}
+    } catch (e) { TfcQuiet(e, __WHERE__); }
     return n;
 }
 
@@ -1275,7 +1293,7 @@ function TfcMissionText()
     if (n > 0) try { title = Data.GetString("titles", "title_" + n, "", "strings"); } catch (e) { title = ""; }
     if (title == "" && n > 0) title = "Mission " + n;
     local diff = "";
-    try { diff = ["Normal", "Hard", "Expert"][Quest.Get("difficulty")]; } catch (e) {}
+    try { diff = ["Normal", "Hard", "Expert"][Quest.Get("difficulty")]; } catch (e) { TfcQuiet(e, __WHERE__); }
     return (diff == "") ? title : title + ", " + diff;
 }
 
@@ -1299,10 +1317,10 @@ function TfcEconState(plr, tag)
             local o = sLink(l).dest;
             if (!Object.InheritsFrom(o, "IsLoot")) continue;
             local v = "?";
-            try { v = Property.Get(o, "Loot", "Gold") + "/" + Property.Get(o, "Loot", "Gems") + "/" + Property.Get(o, "Loot", "Art"); } catch (e) {}
+            try { v = Property.Get(o, "Loot", "Gold") + "/" + Property.Get(o, "Loot", "Gems") + "/" + Property.Get(o, "Loot", "Art"); } catch (e) { TfcQuiet(e, __WHERE__); }
             t += format(" %d %s (%s)", o, Object.GetName(Object.Archetype(o)), v);
         }
-        try { if (Property.Possessed(h[0], "Loot")) own = Property.Get(h[0], "Loot", "Gold") + "/" + Property.Get(h[0], "Loot", "Gems") + "/" + Property.Get(h[0], "Loot", "Art"); } catch (e) {}
+        try { if (Property.Possessed(h[0], "Loot")) own = Property.Get(h[0], "Loot", "Gold") + "/" + Property.Get(h[0], "Loot", "Gems") + "/" + Property.Get(h[0], "Loot", "Art"); } catch (e) { TfcQuiet(e, __WHERE__); }
         TfcNetLog("econ " + tag + " " + h[1] + " " + h[0] + ": Loot property " + own + "; loot carried:" + ((t == "") ? " none" : t));
     }
     if ("econItem" in ::TfcNet) {
@@ -1328,7 +1346,7 @@ function TfcEconTick(plr)
         ::TfcNet.econItem <- o;
         if (o) {
             Object.Teleport(o, Object.ObjectToWorld(plr, vector(2.0, 0, 2.3)), vector(0, 0, 0));
-            try { Physics.ControlCurrentPosition(o); } catch (e) { TfcNetLog("econ: ControlCurrentPosition " + e); }
+            try { Physics.ControlCurrentPosition(o); } catch (e) { TfcNetLog("ERROR (econ): ControlCurrentPosition: " + e); }
         }
         TfcEconState(plr, "start");
     } else if (t == 2) {
@@ -1402,10 +1420,10 @@ function TfcStatsGuard(plr)
     if (!best) { TfcSlog("stats test: no guard"); return; }
     try { Property.SetSimple(best, "AI_Vision", 0); Property.SetSimple(best, "AI_Hearing", 0); } catch (e) { TfcSlog("stats test: blinding failed " + e); }
     if (::TFC_TEST == "statsv") {   // can see and hear, facing the client
-        try { Property.Remove(best, "AI_Vision"); Property.Remove(best, "AI_Hearing"); } catch (e) {}
+        try { Property.Remove(best, "AI_Vision"); Property.Remove(best, "AI_Hearing"); } catch (e) { TfcQuiet(e, __WHERE__); }
     }
     if (::TFC_TEST == "statsk") {   // fresh mission start: the guard stays where it stands, asleep; the client comes to it
-        try { Property.SetSimple(best, "AI_Mode", 0); } catch (e) {}
+        try { Property.SetSimple(best, "AI_Mode", 0); } catch (e) { TfcQuiet(e, __WHERE__); }
         ::TfcNet.statsGuard <- best;
         Networking.Broadcast(plr, "TfcKoAt", false, best.tostring());
         TfcStatsLog("guard placed");
@@ -1456,8 +1474,8 @@ function TfcCombatTorch(near)
 function TfcTorchState(o)
 {
     local s = format("torch %d %s", o, Object.GetName(Object.Archetype(o)));
-    try { s += " light mode " + Property.Get(o, "AnimLight", "Mode"); } catch (e) {}
-    try { s += " brightness " + Property.Get(o, "AnimLight", "max brightness"); } catch (e) {}
+    try { s += " light mode " + Property.Get(o, "AnimLight", "Mode"); } catch (e) { TfcQuiet(e, __WHERE__); }
+    try { s += " brightness " + Property.Get(o, "AnimLight", "max brightness"); } catch (e) { TfcQuiet(e, __WHERE__); }
     return s;
 }
 
@@ -1470,11 +1488,11 @@ function TfcCombatGuardState(g)
         local d = sLink(l).dest;
         if (d == av || d == ::TfcNet.player) {
             local lv = "?";
-            try { lv = LinkTools.LinkGetData(l, "Level") + ""; } catch (e) {}
+            try { lv = LinkTools.LinkGetData(l, "Level") + ""; } catch (e) { TfcQuiet(e, __WHERE__); }
             s += format(" | aware of %s (level %s)", (d == av) ? "the client's avatar" : "the host", lv);
         }
     }
-    try { s += " | alertness " + Property.Get(g, "AI_Alertness", "Level"); } catch (e) {}
+    try { s += " | alertness " + Property.Get(g, "AI_Alertness", "Level"); } catch (e) { TfcQuiet(e, __WHERE__); }
     return s;
 }
 
@@ -1518,7 +1536,7 @@ function TfcCombatTick(plr)
     local C = ::TfcNet.combat;
     if (t >= 10 && (t - 10) % 10 == 7 && C.g) {   // results, then the guard goes back out of the line
         TfcSlog(format("combat test: phase %d result: %s", C.n + 1, TfcCombatGuardState(C.g)));
-        try { AI.UnFreeze(C.g); } catch (e) {}
+        try { AI.UnFreeze(C.g); } catch (e) { TfcQuiet(e, __WHERE__); }
         Object.Teleport(C.g, C.home, vector());
         C.g = 0;
     }
@@ -1549,14 +1567,14 @@ function TfcCombatTick(plr)
         if (!("muted" in C)) C.muted <- {};
         for (local i = 2; i < 6000; i++) {
             if (i == best || (i in C.muted) || !Object.Exists(i) || !Object.InheritsFrom(i, "Human") || Object.InheritsFrom(i, "Avatar")) continue;
-            try { Property.SetSimple(i, "AI_Vision", 0); Property.SetSimple(i, "AI_Hearing", 0); C.muted[i] <- true; } catch (e) {}
+            try { Property.SetSimple(i, "AI_Vision", 0); Property.SetSimple(i, "AI_Hearing", 0); C.muted[i] <- true; } catch (e) { TfcQuiet(e, __WHERE__); }
         }
-        if (P.blind) try { Property.SetSimple(best, "AI_Vision", 0); Property.SetSimple(best, "AI_Hearing", 0); } catch (e) {}
-        else if (best in C.muted) try { Property.Remove(best, "AI_Vision"); Property.Remove(best, "AI_Hearing"); } catch (e) {}
+        if (P.blind) try { Property.SetSimple(best, "AI_Vision", 0); Property.SetSimple(best, "AI_Hearing", 0); } catch (e) { TfcQuiet(e, __WHERE__); }
+        else if (best in C.muted) try { Property.Remove(best, "AI_Vision"); Property.Remove(best, "AI_Hearing"); } catch (e) { TfcQuiet(e, __WHERE__); }
         // off its patrol, so it stays in the line of fire (run v6: a patrolling sergeant walked out before the fire
         // arrow arrived); it can still see and hear where the phase wants that
-        try { foreach (l in Link.GetAll("AICurrentPatrol", best)) Link.Destroy(l); } catch (e) {}
-        try { Property.SetSimple(best, "AI_Patrol", false); } catch (e) {}
+        try { foreach (l in Link.GetAll("AICurrentPatrol", best)) Link.Destroy(l); } catch (e) { TfcQuiet(e, __WHERE__); }
+        try { Property.SetSimple(best, "AI_Patrol", false); } catch (e) { TfcQuiet(e, __WHERE__); }
         local at, h;
         if (P.who == 1) {   // the client stands ahead of the host: turn the host 60 degrees right, into the open street
             h = Object.Facing(plr).z - 60.0;
@@ -1588,7 +1606,7 @@ function TfcMeleeReport(plr)
     }
     if (s == ::TfcNet.meleeSent) return;
     ::TfcNet.meleeSent = s;
-    try { Debug.Command("tfcoop_melee", strip(s)); } catch (e) {}
+    try { Debug.Command("tfcoop_melee", strip(s)); } catch (e) { TfcQuiet(e, __WHERE__); }
 }
 
 // test=extras (v16 polish checks, one run): E1 noise arrow, E2 rope arrow, E3 flash bomb, E4 mine, E5 pickpocket,
@@ -1645,14 +1663,14 @@ function TfcXCount(name, near, radius)
 }
 function TfcXBlind(g, deaf)
 {
-    try { Property.SetSimple(g, "AI_Vision", 0); if (deaf) Property.SetSimple(g, "AI_Hearing", 0); } catch (e) {}
+    try { Property.SetSimple(g, "AI_Vision", 0); if (deaf) Property.SetSimple(g, "AI_Hearing", 0); } catch (e) { TfcQuiet(e, __WHERE__); }
 }
 function TfcXGuardLine(g)
 {
     local s = format("guard %d %s hp %s alert %s", g, Object.GetName(Object.Archetype(g)), Property.Get(g, "HitPoints") + "",
                      Property.Get(g, "AI_Alertness", "Level") + "");
     local av = TfcPartnerAvatar();
-    foreach (l in Link.GetAll("AIAwareness", g)) if (sLink(l).dest == av) { try { s += " | aware of the client level " + LinkTools.LinkGetData(l, "Level"); } catch (e) {} }
+    foreach (l in Link.GetAll("AIAwareness", g)) if (sLink(l).dest == av) { try { s += " | aware of the client level " + LinkTools.LinkGetData(l, "Level"); } catch (e) { TfcQuiet(e, __WHERE__); } }
     return s + " | metas" + TfcXMetas(g);
 }
 ::TFC_MATS <- ["MatStone", "MatTile", "MatMetal", "MatCeramic", "MatGlass", "MatEarth"];
@@ -1667,13 +1685,13 @@ function TfcXBoth(plr, t)
     local what = ::TFC_EXTRAS[(k == 11) ? n + 1 : n];
     if (k == 11 && n + 1 >= ::TFC_EXTRAS.len()) return;
     if (k == 11 && what == "rope") {   // rope arrows stick in stone for this test (as Vine Arrows do)
-        foreach (m in ::TFC_MATS) { local a = Object.Named(m); if (a) try { Property.SetSimple(a, "CanAttach", true); } catch (e) {} }
+        foreach (m in ::TFC_MATS) { local a = Object.Named(m); if (a) try { Property.SetSimple(a, "CanAttach", true); } catch (e) { TfcQuiet(e, __WHERE__); } }
         X.ropes = TfcXCount("RopeArrowRope", Object.Position(plr), 40.0);
         TfcNetLog("extras rope: ropes nearby before " + X.ropes);
     }
     if (k == 9 && what == "rope") {
         TfcNetLog("extras rope: ropes nearby after " + TfcXCount("RopeArrowRope", Object.Position(plr), 40.0) + " (before " + X.ropes + ")");
-        foreach (m in ::TFC_MATS) { local a = Object.Named(m); if (a) try { Property.Remove(a, "CanAttach"); } catch (e) {} }
+        foreach (m in ::TFC_MATS) { local a = Object.Named(m); if (a) try { Property.Remove(a, "CanAttach"); } catch (e) { TfcQuiet(e, __WHERE__); } }
     }
     if (k == 6 && what == "mine") TfcNetLog("extras mine: mines lying near the view " + TfcXCount("mine", TfcXAt(4.0), 15.0));
     if (k == 11 && what == "lock") {   // the nearest locked door; the client goes and stands in front of it
@@ -1799,7 +1817,7 @@ function TfcExtrasTick(plr)
     if (what == "carry" && k == ((::TFC_TEST == "extras2") ? 4 : 6) && X.carryG) {   // knocked out: hold the body up in the client's view
         TfcSlog("extras carry: before lifting " + TfcXGuardLine(X.carryG));
         Object.Teleport(X.carryG, TfcXAt(2.0, 0.0, 0.0), vector(0, 0, ::TfcNet.aim[3]));
-        try { Physics.ControlCurrentPosition(X.carryG); } catch (e) {}
+        try { Physics.ControlCurrentPosition(X.carryG); } catch (e) { TfcQuiet(e, __WHERE__); }
     }
     if (k == 10 && X.g) TfcSlog(format("extras test: phase %d result (%s): %s", n + 1, what, TfcXGuardLine(X.g)));
 }
@@ -1815,21 +1833,21 @@ function TfcDetectWatch()
     if (!av) return;
     foreach (l in Link.GetAll("AIAwareness", 0, av)) {
         local ai = sLink(l).source, lv = 0, al = 0;
-        try { lv = LinkTools.LinkGetData(l, "Level"); } catch (e) {}
-        try { al = Property.Get(ai, "AI_Alertness", "Level"); } catch (e) {}
+        try { lv = LinkTools.LinkGetData(l, "Level"); } catch (e) { TfcQuiet(e, __WHERE__); }
+        try { al = Property.Get(ai, "AI_Alertness", "Level"); } catch (e) { TfcQuiet(e, __WHERE__); }
         if (lv < 3 || al < 3) continue;
         local nsd = false;
-        try { nsd = Property.Possessed(ai, "NoStatDetect") && Property.Get(ai, "NoStatDetect"); } catch (e) {}
+        try { nsd = Property.Possessed(ai, "NoStatDetect") && Property.Get(ai, "NoStatDetect"); } catch (e) { TfcQuiet(e, __WHERE__); }
         if (!nsd && !("detectSent" in ::TfcNet)) {
             ::TfcNet.detectSent <- true;
-            try { Debug.Command("tfcoop_credit", "DrAchDetected"); } catch (e) {}
+            try { Debug.Command("tfcoop_credit", "DrAchDetected"); } catch (e) { TfcQuiet(e, __WHERE__); }
             TfcNetLog("detected: AI " + ai + " is on to the client - their stats say Detected");
         }
         local hg = false;
-        try { hg = Object.InheritsFrom(ai, "AchStealHammerDetectedScript"); } catch (e) {}
+        try { hg = Object.InheritsFrom(ai, "AchStealHammerDetectedScript"); } catch (e) { TfcQuiet(e, __WHERE__); }
         if (hg && !("hammerSent" in ::TfcNet)) {
             ::TfcNet.hammerSent <- true;
-            try { Debug.Command("tfcoop_credit", "DrAchStealHammerDetected"); } catch (e) {}
+            try { Debug.Command("tfcoop_credit", "DrAchStealHammerDetected"); } catch (e) { TfcQuiet(e, __WHERE__); }
             TfcNetLog("detected: hammer guard " + ai + " is on to the client - no Furta Sacra for them");
         }
     }
@@ -1841,7 +1859,7 @@ function TfcDetectWatch()
 // syncing, so each copy has its own: that is "own" gold. For "shared" and "split" the partner's loot from the
 // last mission (tp_coop_ploot, kept by the proxy) is added here, before the shop opens.
 function TfcQ(name) { return Quest.Exists(name) ? Quest.Get(name) : 0; }
-function TfcSlog(t) { try { Debug.Command("tfcoop_slog", t); } catch (e) {} }   // this copy's proxy log
+function TfcSlog(t) { try { Debug.Command("tfcoop_slog", t); } catch (e) { TfcQuiet(e, __WHERE__); } }   // this copy's proxy log
 
 // test=lagprobe (network audit): every frame, this copy's view of both players and every creature, into the proxy
 // log (wall-clock ms stamps; both copies run on one PC). Object ids are the same on both copies (same save).
@@ -1907,7 +1925,7 @@ function TfcStoreList()
         if (!Object.Exists(i) || !Property.Possessed(i, "ItemStore")) continue;
         foreach (l in Link.GetAll("Contains", i)) {
             local o = sLink(l).dest, c = null;
-            try { c = Property.Get(o, "StackCount"); } catch (e) {}
+            try { c = Property.Get(o, "StackCount"); } catch (e) { TfcQuiet(e, __WHERE__); }
             s += " " + Object.GetName(Object.Archetype(o)) + ((c != null) ? "x" + c : "");
         }
     }
@@ -1945,7 +1963,7 @@ function TfcLootReport(plr)
     local key = (v[0] + v[1] + v[2]) + " " + v[0] + " " + v[1] + " " + v[2];
     if (key == ::TfcNet.lootSent) return;
     ::TfcNet.lootSent = key;
-    try { Debug.Command("tfcoop_loot", key); } catch (e) {}
+    try { Debug.Command("tfcoop_loot", key); } catch (e) { TfcQuiet(e, __WHERE__); }
 }
 
 // Host: the mission's loot goals ("steal 700 worth") are counted by the mission's own script from the loot
@@ -1982,7 +2000,7 @@ function TfcGearList(plr)
     foreach (l in Link.GetAll("Contains", plr)) {
         local o = sLink(l).dest, a = Object.Archetype(o), n = 1;
         if (!Property.Possessed(o, "SalePrice") && !Property.Possessed(a, "SalePrice")) continue;
-        try { local c = Property.Get(o, "StackCount"); if (c != null && c > 0) n = c; } catch (e) {}
+        try { local c = Property.Get(o, "StackCount"); if (c != null && c > 0) n = c; } catch (e) { TfcQuiet(e, __WHERE__); }
         counts[a] <- ((a in counts) ? counts[a] : 0) + n;
     }
     local keys = [];
@@ -1998,7 +2016,7 @@ function TfcGearReport(plr)
 {
     if (TfcMe() == 1 || Networking.NumPlayers() < 2 || ::TfcNet.kitRun) return;
     local v = TfcLootOf(plr);
-    try { Debug.Command("tfcoop_gear", TfcGearList(plr) + ";" + v[0] + "," + v[1] + "," + v[2]); } catch (e) {}
+    try { Debug.Command("tfcoop_gear", TfcGearList(plr) + ";" + v[0] + "," + v[1] + "," + v[2]); } catch (e) { TfcQuiet(e, __WHERE__); }
 }
 
 // Shop run (client): the mission started only so the client could shop. As soon as the gear Garrett got
@@ -2030,7 +2048,7 @@ function TfcKitPut(plr)
     local msg = "";
     if (lootText != null) {   // a save: the loot Garrett carries in it is the host's
         local ours = [0, 0, 0], parts = split(lootText, ",");
-        for (local i = 0; i < 3 && i < parts.len(); i++) try { ours[i] = parts[i].tointeger(); } catch (e) {}
+        for (local i = 0; i < 3 && i < parts.len(); i++) try { ours[i] = parts[i].tointeger(); } catch (e) { TfcQuiet(e, __WHERE__); }
         local had = TfcLootOf(plr);
         foreach (l in Link.GetAll("Contains", plr)) {
             local o = sLink(l).dest;
@@ -2049,7 +2067,7 @@ function TfcKitPut(plr)
     foreach (part in split(strip(gearText), ",")) {
         local c = part.find(":");
         if (c == null) continue;
-        try { want[part.slice(0, c).tointeger()] <- part.slice(c + 1).tointeger(); } catch (e) {}
+        try { want[part.slice(0, c).tointeger()] <- part.slice(c + 1).tointeger(); } catch (e) { TfcQuiet(e, __WHERE__); }
     }
     if (!want.len()) { TfcNetLog("kit:" + msg + " no gear list - the host's gear stays"); return; }
     local have = {};
@@ -2063,7 +2081,7 @@ function TfcKitPut(plr)
     foreach (a, objs in have) if (!(a in want)) want[a] <- 0;
     foreach (a, w in want) {
         local objs = (a in have) ? have[a] : [], cur = 0;
-        foreach (o in objs) { local c = null; try { c = Property.Get(o, "StackCount"); } catch (e) {} cur += (c != null && c > 0) ? c : 1; }
+        foreach (o in objs) { local c = null; try { c = Property.Get(o, "StackCount"); } catch (e) { TfcQuiet(e, __WHERE__); } cur += (c != null && c > 0) ? c : 1; }
         if (cur == w) continue;
         changed += format(" %s %d->%d", Object.GetName(a), cur, w);
         local stack = Property.Possessed(a, "StackCount");   // stackable archetype (as the shop items are)
@@ -2104,7 +2122,7 @@ function TfcPartnerInfo()
     local parts = split(t, "\r\n");
     if (parts.len() < 1 || parts[0] == "") return null;
     local st = 0;
-    if (parts.len() > 1) try { st = parts[1].tointeger(); } catch (e) {}
+    if (parts.len() > 1) try { st = parts[1].tointeger(); } catch (e) { TfcQuiet(e, __WHERE__); }
     return { name = parts[0], state = st };
 }
 
@@ -2157,7 +2175,7 @@ function TfcHudBitmaps()
     H.bms = [];
     for (local i = 0; i < 4; i++) {
         local bm = -1;
-        try { bm = DarkOverlay.GetBitmap("TFC_panel" + i, "intrface\\"); } catch (e) {}
+        try { bm = DarkOverlay.GetBitmap("TFC_panel" + i, "intrface\\"); } catch (e) { TfcQuiet(e, __WHERE__); }
         H.bms.append(bm);
     }
     return H.bms;
@@ -2167,18 +2185,18 @@ function TfcHudRelease()
 {
     local H = ::TfcHud;
     if (H.bms == null) H.bms = [];
-    foreach (bm in H.bms) if (bm >= 0) try { DarkOverlay.FlushBitmap(bm); } catch (e) {}
+    foreach (bm in H.bms) if (bm >= 0) try { DarkOverlay.FlushBitmap(bm); } catch (e) { TfcQuiet(e, __WHERE__); }
     H.bms = null;
-    if (H.compBm != null && H.compBm >= 0) try { DarkOverlay.FlushBitmap(H.compBm); } catch (e) {}
+    if (H.compBm != null && H.compBm >= 0) try { DarkOverlay.FlushBitmap(H.compBm); } catch (e) { TfcQuiet(e, __WHERE__); }
     H.compBm = null;
-    if (H.fontBm != null && H.fontBm >= 0) try { DarkOverlay.FlushBitmap(H.fontBm); } catch (e) {}
+    if (H.fontBm != null && H.fontBm >= 0) try { DarkOverlay.FlushBitmap(H.fontBm); } catch (e) { TfcQuiet(e, __WHERE__); }
     H.fontBm = null;
 }
 
 function TfcTextSize(s)
 {
     local w = int_ref(), h = int_ref();
-    try { DarkOverlay.GetStringSize(s, w, h); return [w.tointeger(), h.tointeger()]; } catch (e) {}
+    try { DarkOverlay.GetStringSize(s, w, h); return [w.tointeger(), h.tointeger()]; } catch (e) { TfcQuiet(e, __WHERE__); }
     return [s.len() * 6, 12];
 }
 
@@ -2246,7 +2264,7 @@ function TfcDrawPanel()
 function TfcCanvas()
 {
     local w = int_ref(), h = int_ref();
-    try { Engine.GetCanvasSize(w, h); return [w.tointeger(), h.tointeger()]; } catch (e) {}
+    try { Engine.GetCanvasSize(w, h); return [w.tointeger(), h.tointeger()]; } catch (e) { TfcQuiet(e, __WHERE__); }
     return [853, 480];
 }
 
@@ -2285,7 +2303,7 @@ function TfcCalibrate()
         local p = vector(cp.x + 100 * f[0] + k[0] * l[0] + k[1] * u[0], cp.y + 100 * f[1] + k[0] * l[1] + k[1] * u[1],
                          cp.z + 100 * f[2] + k[0] * l[2] + k[1] * u[2]);
         local sx = int_ref(), sy = int_ref(), ok = false;
-        try { ok = DarkOverlay.WorldToScreen(p, sx, sy); } catch (e) {}
+        try { ok = DarkOverlay.WorldToScreen(p, sx, sy); } catch (e) { TfcQuiet(e, __WHERE__); }
         if (!ok) return;
         out.append([sx.tointeger().tofloat(), sy.tointeger().tofloat()]);
     }
@@ -2306,7 +2324,7 @@ function TfcProject(p)
     if (H.calN == 0 || fabs(bank) > 0.01) {
         if (TfcCamSpace(p)[2] <= 0.5) return null;
         local sx = int_ref(), sy = int_ref(), ok = false;
-        try { ok = DarkOverlay.WorldToScreen(p, sx, sy); } catch (e) {}
+        try { ok = DarkOverlay.WorldToScreen(p, sx, sy); } catch (e) { TfcQuiet(e, __WHERE__); }
         return ok ? [sx.tointeger().tofloat(), sy.tointeger().tofloat()] : null;
     }
     local c = TfcCamSpace(p);
@@ -2339,7 +2357,7 @@ function TfcCompassBitmap()
     local H = ::TfcHud;
     if (H.compBm == null) {
         local bm = -1, tier = TfcHudTier();
-        try { bm = DarkOverlay.GetBitmap("TFC_compass" + tier, "intrface\\"); } catch (e) {}
+        try { bm = DarkOverlay.GetBitmap("TFC_compass" + tier, "intrface\\"); } catch (e) { TfcQuiet(e, __WHERE__); }
         local w = int_ref(), h = int_ref(), k = 0.0;
         if (bm >= 0) { DarkOverlay.GetBitmapSize(bm, w, h); k = w.tointeger().tofloat() / (TFC_COMPASS_COLS * TFC_ARROW); }
         H.compBm = bm; H.compK = k;
@@ -2422,7 +2440,7 @@ function TfcHudJitLog(head, pos)
     if (!("jitN" in H)) H.jitN <- 0;
     if (++H.jitN > 1200) return;
     local sx = int_ref(), sy = int_ref(), ok = false;
-    try { ok = DarkOverlay.WorldToScreen(head + vector(0, 0, 0.6), sx, sy); } catch (e) {}
+    try { ok = DarkOverlay.WorldToScreen(head + vector(0, 0, 0.6), sx, sy); } catch (e) { TfcQuiet(e, __WHERE__); }
     local cf = Camera.GetFacing(), cp = Camera.GetPosition();
     TfcSlog(format("hj %d %d tag %.2f %.2f w2s %d %d cal %d cam %.3f %.3f %.3f h %.3f p %.3f head %.3f %.3f %.3f",
                    H.drawn, Engine.SimTime(), pos[0], pos[1], ok ? sx.tointeger() : -1, ok ? sy.tointeger() : -1, H.calN,
@@ -2467,7 +2485,7 @@ function TfcHudTier()
     if (!("tier" in H)) H.tier <- tier;
     else if (H.tier != tier) {
         TfcHudLogOnce("tier" + tier, format("screen scale %.2f: letter and arrow sheets %s (were %s)", s, tier, H.tier));
-        foreach (k in ["fontBm", "compBm"]) if (H[k] != null && H[k] >= 0) try { DarkOverlay.FlushBitmap(H[k]); } catch (e) {}
+        foreach (k in ["fontBm", "compBm"]) if (H[k] != null && H[k] >= 0) try { DarkOverlay.FlushBitmap(H[k]); } catch (e) { TfcQuiet(e, __WHERE__); }
         H.fontBm = null; H.compBm = null; H.tier = tier;
         if ("tagFor" in H) delete H.tagFor;
     }
@@ -2482,7 +2500,7 @@ function TfcFontBitmap()
     local H = ::TfcHud;
     if (H.fontBm == null) {
         local bm = -1, F = ::TFC_FONT, tier = TfcHudTier();
-        try { bm = DarkOverlay.GetBitmap("TFC_font" + tier, "intrface\\"); } catch (e) {}
+        try { bm = DarkOverlay.GetBitmap("TFC_font" + tier, "intrface\\"); } catch (e) { TfcQuiet(e, __WHERE__); }
         local w = int_ref(), h = int_ref(), k = 0.0;
         if (bm >= 0) { DarkOverlay.GetBitmapSize(bm, w, h); k = w.tointeger().tofloat() / (F.cols * F.cellW); }
         H.fontBm = bm; H.fontK = k;
@@ -2550,7 +2568,7 @@ class TfcHudOverlay extends IDarkOverlayHandler
     }
 }
 
-if ("g_TfcHudOverlay" in getroottable()) { try { DarkOverlay.RemoveHandler(::g_TfcHudOverlay); } catch (e) {} }
+if ("g_TfcHudOverlay" in getroottable()) { try { DarkOverlay.RemoveHandler(::g_TfcHudOverlay); } catch (e) { TfcQuiet(e, __WHERE__); } }
 ::g_TfcHudOverlay <- TfcHudOverlay();
 DarkOverlay.AddHandler(::g_TfcHudOverlay);
 
@@ -2571,9 +2589,9 @@ function TfcBedSpot(plr, x, y)
 function TfcBedSleep(g)   // "asleep" for the test: blind, deaf and off its patrol, but awake
 {
     // (AI_Mode Asleep from a script made a guard unhittable for both players' blackjacks - runs z1/z2)
-    try { Property.SetSimple(g, "AI_Vision", 0); Property.SetSimple(g, "AI_Hearing", 0); } catch (e) {}
-    try { foreach (l in Link.GetAll("AICurrentPatrol", g)) Link.Destroy(l); } catch (e) {}
-    try { Property.SetSimple(g, "AI_Patrol", false); } catch (e) {}
+    try { Property.SetSimple(g, "AI_Vision", 0); Property.SetSimple(g, "AI_Hearing", 0); } catch (e) { TfcQuiet(e, __WHERE__); }
+    try { foreach (l in Link.GetAll("AICurrentPatrol", g)) Link.Destroy(l); } catch (e) { TfcQuiet(e, __WHERE__); }
+    try { Property.SetSimple(g, "AI_Patrol", false); } catch (e) { TfcQuiet(e, __WHERE__); }
 }
 function TfcBedBelt(g)
 {
@@ -2604,7 +2622,7 @@ function TfcTestbed(plr)
     if (others.len() > 0) Object.Teleport(others[0], TfcBedSpot(plr, 9, -6) + vector(0, 0, 3), vector(0, 0, h));
     if (others.len() > 1) {
         Object.Teleport(others[1], TfcBedSpot(plr, 5, -6) + vector(0, 0, 3), vector(0, 0, h));
-        try { ActReact.Stimulate(others[1], Object.Named("Knockout"), 0.0, 0); } catch (e) {}   // no source: it would lose its physics
+        try { ActReact.Stimulate(others[1], Object.Named("Knockout"), 0.0, 0); } catch (e) { TfcQuiet(e, __WHERE__); }   // no source: it would lose its physics
     }
     TfcSlog(format("testbed: %d AIs asleep; belt guard %d (%s on his belt), standing guard %d, knocked out %d", ais.len(), belt,
                    beltItem ? Object.GetName(Object.Archetype(beltItem)) : "-", (others.len() > 0) ? others[0] : 0, (others.len() > 1) ? others[1] : 0));
@@ -2671,7 +2689,7 @@ function TfcBodyList(plr)
     local s = "";
     foreach (o in ::TfcNet.aiList) {
         if (!Object.Exists(o)) continue;
-        local md = 0; try { md = Property.Get(o, "AI_Mode").tointeger(); } catch (e) {}
+        local md = 0; try { md = Property.Get(o, "AI_Mode").tointeger(); } catch (e) { TfcQuiet(e, __WHERE__); }
         if (md == 5) s += (s == "" ? "" : " ") + o;
     }
     if (s != ::TfcNet.bodyList || ::TfcNet.tick % 10 == 0) {   // and every 10 s for a partner who just joined
@@ -2725,9 +2743,9 @@ function TfcCarryWhere(b)
     local s = format("at %s", Object.Position(b) + "");
     foreach (l in Link.GetAll("Contains", 0, b)) s += format(" | in %d %s", sLink(l).source, Object.GetName(Object.Archetype(sLink(l).source)));
     local md = "?", hp = "?", ph = "?";
-    try { md = Property.Get(b, "AI_Mode"); } catch (e) {}
-    try { hp = Property.Get(b, "HitPoints"); } catch (e) {}
-    try { ph = Physics.HasPhysics(b); } catch (e) {}
+    try { md = Property.Get(b, "AI_Mode"); } catch (e) { TfcQuiet(e, __WHERE__); }
+    try { hp = Property.Get(b, "HitPoints"); } catch (e) { TfcQuiet(e, __WHERE__); }
+    try { ph = Physics.HasPhysics(b); } catch (e) { TfcQuiet(e, __WHERE__); }
     s += format(" | proxy %s hostedHere %s mode %s ko %s hp %s phys %s facing %s", Networking.IsProxy(b) + "", Networking.HostedHere(b) + "", md + "",
                 Object.HasMetaProperty(b, "M-KnockedOut") + "", hp + "", ph + "", Object.Facing(b) + "");
     return s;
@@ -2749,7 +2767,7 @@ function TfcCarryKTick(plr)
             if (d < bd) { bd = d; best = i; }
         }
         local src = (t == 12) ? 0 : plr;
-        try { ActReact.Stimulate(best, Object.Named("Knockout"), 0.0, src); } catch (e) { TfcNetLog("carryk: " + e); }
+        try { ActReact.Stimulate(best, Object.Named("Knockout"), 0.0, src); } catch (e) { TfcNetLog("ERROR (carryk): " + e); }
         TfcNetLog(format("carryk: guard %d (%.0f ft away) knocked out, source %d", best, bd, src));
     }
     if (t == 18 || t == 20) {   // every link from and to the host's Garrett, before and after the knockout with it as source
@@ -2757,7 +2775,7 @@ function TfcCarryKTick(plr)
         foreach (l in Link.GetAll(0, plr)) s += format(" %s->%d", LinkTools.LinkKindName(sLink(l).flavor), sLink(l).dest);
         foreach (l in Link.GetAll(0, 0, plr)) s += format(" %d->%s", sLink(l).source, LinkTools.LinkKindName(sLink(l).flavor));
         TfcNetLog(format("carryk t%d links:%s", t, s));
-        try { local p = int_ref(); TfcNetLog(format("carryk t%d: physics %s, controlled %s", t, Physics.HasPhysics(plr) + "", Property.Possessed(plr, "PhysControl") + "")); } catch (e) {}
+        try { local p = int_ref(); TfcNetLog(format("carryk t%d: physics %s, controlled %s", t, Physics.HasPhysics(plr) + "", Property.Possessed(plr, "PhysControl") + "")); } catch (e) { TfcQuiet(e, __WHERE__); }
     }
     if (t == 28) { Quest.Set("MISSION_COMPLETE", 1, eQuestDataType.kQuestDataMission); DarkGame.EndMission(); }
 }
@@ -2778,7 +2796,7 @@ function TfcCarryTick(plr)   // test=carry: the client picks a knocked-out guard
         }
         if (!best) { TfcSlog("carry test: no guard"); return; }
         if (dead) { try { Damage.Slay(best, 0); } catch (e) { TfcSlog("carry test: slay failed " + e); } }   // batch D: a killed guard
-        else try { ActReact.Stimulate(best, Object.Named("Knockout"), 0.0, 0); } catch (e) {}
+        else try { ActReact.Stimulate(best, Object.Named("Knockout"), 0.0, 0); } catch (e) { TfcQuiet(e, __WHERE__); }
         C.body = best;
         Networking.Broadcast(plr, "TfcCarryBody", false, best + "");
         TfcSlog(format("carry test: guard %d %s (%.0f ft from the client)", best, dead ? "killed" : "knocked out", bd));
@@ -2830,7 +2848,7 @@ function TfcCarryTick(plr)   // test=carry: the client picks a knocked-out guard
     }
     if (me == 2 && t == 38 + w && C.body) {
         local o = C.body, md = "?", mp = "";
-        try { md = Property.Get(o, "AI_Mode"); } catch (e) {}
+        try { md = Property.Get(o, "AI_Mode"); } catch (e) { TfcQuiet(e, __WHERE__); }
         foreach (m in ["M-KnockedOut", "M-Dead", "M-Corpse"]) if (Object.Named(m) && Object.HasMetaProperty(o, m)) mp += " " + m;
         TfcNetLog(format("carry: slain guard %d on the client: hp %s, mode %s, metas%s", o, Property.Get(o, "HitPoints") + "", md + "", mp));
     }
@@ -2861,8 +2879,8 @@ function TfcTwinPickWhere(o)
 {
     if (!o || !Object.Exists(o)) return "gone";
     local wa = "?", v = vector();
-    try { wa = Property.Get(o, "FrobInfo", "World Action") + ""; } catch (e) {}
-    try { if (Physics.HasPhysics(o)) Physics.GetVelocity(o, v); } catch (e) {}
+    try { wa = Property.Get(o, "FrobInfo", "World Action") + ""; } catch (e) { TfcQuiet(e, __WHERE__); }
+    try { if (Physics.HasPhysics(o)) Physics.GetVelocity(o, v); } catch (e) { TfcQuiet(e, __WHERE__); }
     return format("%d %s at %s, speed %.1f, contained %s, world action %s", o, Object.GetName(Object.Archetype(o)), Object.Position(o) + "",
                   v.Length(), Link.AnyExist("Contains", 0, o) + "", wa);
 }
@@ -2897,7 +2915,7 @@ function TfcLiftBody(d)   // the client: hold its copy of the body where the hos
     ::TfcNet.carry <- { body = b };
     if (!Object.Exists(b)) return;
     Object.Teleport(b, vector(p[1].tofloat(), p[2].tofloat(), p[3].tofloat()), vector(0, 0, p[4].tofloat()));
-    try { Physics.ControlCurrentPosition(b); } catch (e) {}
+    try { Physics.ControlCurrentPosition(b); } catch (e) { TfcQuiet(e, __WHERE__); }
     TfcSlog("carry test: our copy of body " + b + " held up too");
 }
 
@@ -3026,7 +3044,7 @@ function TfcLookKey()   // our outfit and colour as a skin key ("garrett", "garr
 function TfcWeaponKind()   // what our player holds: sword, blackjack, bow (any arrow) or none
 {
     local w = 0;
-    try { w = DarkUI.InvWeapon(); } catch (e) {}
+    try { w = DarkUI.InvWeapon(); } catch (e) { TfcQuiet(e, __WHERE__); }
     if (!w || !Object.Exists(w)) return "none";
     local a = w;
     for (local i = 0; i < 8 && a; i++) {
@@ -3085,7 +3103,7 @@ function TfcHeartbeat(av, carried, life, ending)
         if (held) {
             TfcNetLog("heartbeat: the partner no longer carries " + o + " - putting it down");
             ::TfcAv.dropHold = o; ::TfcAv.dropAt = Engine.SimTime();   // batch D
-            try { if (!TfcBodyPut(av, o, 0)) SetOneShotTimer(av, "TfcBodyPut", 0.1, o + " 1"); } catch (e) { TfcNetLog("body put (heartbeat): " + e); }
+            try { if (!TfcBodyPut(av, o, 0)) SetOneShotTimer(av, "TfcBodyPut", 0.1, o + " 1"); } catch (e) { TfcNetLog("ERROR (body put, heartbeat): " + e); }
         }
     } else if (TfcMe() == 1 && carried) ::TfcNet.pCarry <- carried;
 }
@@ -3103,8 +3121,8 @@ function TfcAvApply(av, data)   // the partner's "<skin> <weapon>"
     }
     if (("TFC_TEST" in getroottable()) && (::TFC_TEST == "skins" || ::TFC_TEST.find("probe") == 0)) return;   // these tests set the looks themselves
     A.pSkin = p[0]; A.pWeap = p[1];
-    try { TfcAvCarry(av, (p.len() > 2) ? p[2].tointeger() : 0); } catch (e) { TfcNetLog("avatar carry: " + e); }
-    if (p.len() > 4) try { TfcHeartbeat(av, p[2].tointeger(), p[3].tointeger(), p[4].tointeger()); } catch (e) { TfcNetLog("heartbeat: " + e); }
+    try { TfcAvCarry(av, (p.len() > 2) ? p[2].tointeger() : 0); } catch (e) { TfcNetLog("ERROR (avatar carry): " + e); }
+    if (p.len() > 4) try { TfcHeartbeat(av, p[2].tointeger(), p[3].tointeger(), p[4].tointeger()); } catch (e) { TfcNetLog("ERROR (heartbeat): " + e); }
     // v31: both hands are on the body they carry: no weapon shows (the bow stayed in the left hand, run cb1)
     local key = TfcAvLook(av, TfcSkinRow(p[0]), (p.len() > 2 && p[2] != "0") ? "none" : p[1]);
     if (key != "") TfcSlog("avatar: partner is " + data + ", " + key);
@@ -3145,7 +3163,7 @@ function TfcAvHeld(av, slot, model, joint, xf)
     local o = TfcTempMake(Object.Named("Marker"));
     Property.SetSimple(o, "ModelName", model);
     Property.SetSimple(o, "RenderType", 0);
-    try { Property.Set(o, "ExtraLight", "Amount (-1..1)", 0.3); Property.Set(o, "ExtraLight", "Additive?", true); } catch (e) {}
+    try { Property.Set(o, "ExtraLight", "Amount (-1..1)", 0.3); Property.Set(o, "ExtraLight", "Additive?", true); } catch (e) { TfcQuiet(e, __WHERE__); }
     local l = Link.Create("CreatureAttachment", av, o);
     LinkTools.LinkSetData(l, "Joint", joint);
     if (xf != "") Debug.Command("tfcoop_attachxf", l + " " + xf);
@@ -3156,7 +3174,7 @@ function TfcAvHeld(av, slot, model, joint, xf)
 function TfcAvSound(av, schema)
 {
     local sc = Object.Named(schema);
-    if (av && sc) try { Sound.PlaySchemaAtObject(av, sc, av); } catch (e) {}
+    if (av && sc) try { Sound.PlaySchemaAtObject(av, sc, av); } catch (e) { TfcQuiet(e, __WHERE__); }
 }
 
 // v17: is the partner walking? (their avatar's position, sampled by our player's 0.25 s poll). A held wind-up or
@@ -3205,7 +3223,7 @@ function TfcAvMotionPoll()
 function TfcAvCarryClear()
 {
     local A = ::TfcAv;
-    if (A.carryLink) try { Link.Destroy(A.carryLink); } catch (e) {}
+    if (A.carryLink) try { Link.Destroy(A.carryLink); } catch (e) { TfcQuiet(e, __WHERE__); }
     if (A.standin && Object.Exists(A.standin)) Object.Destroy(A.standin);
     A.standin = 0; A.carryLink = 0; A.carryObj = 0; A.carryPending = 0;
 }
@@ -3225,7 +3243,7 @@ function TfcAvCarry(av, o)
     local model = Property.Get(o, "ModelName");
     if (model) Property.SetSimple(s, "ModelName", model);
     Object.Teleport(s, Object.Position(av) + vector(0, 0, -60.0), vector(0, 0, 0));
-    try { Physics.DeregisterModel(s); } catch (e) {}
+    try { Physics.DeregisterModel(s); } catch (e) { TfcQuiet(e, __WHERE__); }
     Debug.Command("tfcoop_pose", s + " " + ::TFC_CARRY_POSE);   // its last frame stays when the motion ends (run cb1)
     A.carryObj = o; A.standin = s; A.carryPending = 3;   // attached by our player's 0.25 s poll after ~0.75 s (proxies get no timers)
     TfcSlog("avatar: partner carries " + o + " (" + model + "), stand-in " + s + " (local only " + Networking.LocalOnly(s) + ")");
@@ -3236,7 +3254,7 @@ function TfcAvCarryAttach(av)
     A.carryPending = 0;
     if (!av || !A.standin || !Object.Exists(A.standin)) return;
     local had = Physics.HasPhysics(A.standin);
-    try { Physics.DeregisterModel(A.standin); } catch (e) {}   // the pose gives the creature its physics back; attached, it would push the avatar
+    try { Physics.DeregisterModel(A.standin); } catch (e) { TfcQuiet(e, __WHERE__); }   // the pose gives the creature its physics back; attached, it would push the avatar
     TfcSlog("avatar: stand-in " + A.standin + " physics " + had + " -> " + Physics.HasPhysics(A.standin));
     local l = Link.Create("CreatureAttachment", av, A.standin);
     LinkTools.LinkSetData(l, "Joint", 3);   // abdomen
@@ -3415,7 +3433,7 @@ function TfcClimbRopeTick(plr)
     if (!("climbrope" in ::TfcNet)) ::TfcNet.climbrope <- { seen = [], spot = null };
     local C = ::TfcNet.climbrope;
     if (t == 5) {
-        foreach (m in ::TFC_MATS) { local a = Object.Named(m); if (a) try { Property.SetSimple(a, "CanAttach", true); } catch (e) {} }
+        foreach (m in ::TFC_MATS) { local a = Object.Named(m); if (a) try { Property.SetSimple(a, "CanAttach", true); } catch (e) { TfcQuiet(e, __WHERE__); } }
         local arch = Object.Named("ropearrow");
         if (me == 2 && arch) for (local i = 0; i < 4; i++) Container.Add(Object.Create(arch), plr, 0, 1);
         TfcSlog("climbrope: rope arrows stick in stone too" + ((me == 2) ? ", client has 4 (" + arch + ")" : ""));
@@ -3625,7 +3643,7 @@ function TfcAvAnimTick(plr)
         Object.EndCreate(o);
         Object.Teleport(o, Object.ObjectToWorld(av, vector(0, 4.0, 0)), vector(0, 0, 0));
         ActReact.Stimulate(o, Object.Named("Knockout"), 10.0, 0);
-        try { Property.Set(o, "ExtraLight", "Amount (-1..1)", 0.5); Property.Set(o, "ExtraLight", "Additive?", true); } catch (e) {}
+        try { Property.Set(o, "ExtraLight", "Amount (-1..1)", 0.5); Property.Set(o, "ExtraLight", "Additive?", true); } catch (e) { TfcQuiet(e, __WHERE__); }
         A.standin <- o;
         res = "standin " + o + " (" + Object.GetName(Object.Archetype(o)) + ") local " + Networking.LocalOnly(o);
     } else if (kind == "bodyprep") {   // the nearest guard, knocked out, lying 3 ft in front of the client's avatar
@@ -3661,7 +3679,7 @@ function TfcAvAnimTick(plr)
         local w = split(arg, "|"), T = ::TfcAv;
         ::TFC_CARRY_POSE = w[0]; ::TFC_CARRY_XF = w[1];
         Debug.Command("tfcoop_pose", T.standin + " " + w[0]);
-        try { Physics.DeregisterModel(T.standin); } catch (e) {}
+        try { Physics.DeregisterModel(T.standin); } catch (e) { TfcQuiet(e, __WHERE__); }
         Debug.Command("tfcoop_attachxf", T.carryLink + " " + w[1]);
         res = "stand-in " + T.standin + " link " + T.carryLink;
     } else if (kind == "cxf") {   // the partner's carried body (TfcAvCarryAttach's link) placed another way
@@ -3673,7 +3691,7 @@ function TfcAvAnimTick(plr)
     } else if (kind == "carry") {
         local o = ("standin" in A) ? A.standin : 0;
         if (!o) { TfcAvAnimSay("phase " + (i + 1) + " carry: no standin"); return; }
-        if ("carryLink" in A && A.carryLink) try { Link.Destroy(A.carryLink); } catch (e) {}
+        if ("carryLink" in A && A.carryLink) try { Link.Destroy(A.carryLink); } catch (e) { TfcQuiet(e, __WHERE__); }
         try { Physics.DeregisterModel(o); res += "physics off; "; } catch (e) { res += "(physics " + e + ") "; }
         local l = Link.Create("CreatureAttachment", av, o);
         LinkTools.LinkSetData(l, "Joint", arg.tointeger());
@@ -3707,7 +3725,7 @@ function TfcAvAnimTick(plr)
             A.made.append(o);
             Property.SetSimple(o, "ModelName", model);
             try { Property.SetSimple(o, "RenderType", 0); } catch (e) { res += "(RenderType: " + e + ") "; }
-            try { Property.Set(o, "ExtraLight", "Amount (-1..1)", 0.5); Property.Set(o, "ExtraLight", "Additive?", true); } catch (e) {}
+            try { Property.Set(o, "ExtraLight", "Amount (-1..1)", 0.5); Property.Set(o, "ExtraLight", "Additive?", true); } catch (e) { TfcQuiet(e, __WHERE__); }
             local l = Link.Create("CreatureAttachment", av, o);
             try { LinkTools.LinkSetData(l, "Joint", joint.tointeger()); } catch (e) { res += "(joint: " + e + ") "; }
             if (kind == "attachw") try { LinkTools.LinkSetData(l, "Is Weapon?", true); res += "weapon " + LinkTools.LinkGetData(l, "Is Weapon?") + "; "; } catch (e) { res += "(is weapon: " + e + ") "; }
@@ -3729,11 +3747,11 @@ class ZZCoopNet extends SqRootScript
     // Runs when the mission loads (before the shop) and again when gameplay starts.
     constructor()
     {
-        try { TfcShopMoney(); } catch (e) { print("[COOP] shop money error " + e); }
+        try { TfcShopMoney(); } catch (e) { TfcNetLog("ERROR (shop money): " + e); }
     }
 
     // mission ending or a save being loaded: give back the HUD pictures (they outlive the scripts)
-    function OnEndScript() { try { TfcHudRelease(); } catch (e) {} }
+    function OnEndScript() { try { TfcHudRelease(); } catch (e) { TfcQuiet(e, __WHERE__); } }
     // v17: our swings, for the partner's copy of our avatar
     function TfcSwing(what)
     {
@@ -3760,34 +3778,35 @@ class ZZCoopNet extends SqRootScript
     function OnBeginScript()
     {
         ::TfcNet.player = self;
+        ::TfcQuietState.on = null;   // tp_debug.txt may have been added or removed since the last load
         // the host tells the proxy what is being played (sent to the other player with a relayed mission)
         if (Networking.IsMultiplayer() && TfcMe() == 1) {
             local t = TfcMissionText();
-            if (t != "") try { Debug.Command("tfcoop_mission", t); } catch (e) {}
+            if (t != "") try { Debug.Command("tfcoop_mission", t); } catch (e) { TfcQuiet(e, __WHERE__); }
         }
         // both copies: after the last mission the menus show the campaign ending, not a wait for the next mission
-        if (Networking.IsMultiplayer()) try { Debug.Command("tfcoop_final", TfcFinalMission() ? "1" : "0"); } catch (e) {}
+        if (Networking.IsMultiplayer()) try { Debug.Command("tfcoop_final", TfcFinalMission() ? "1" : "0"); } catch (e) { TfcQuiet(e, __WHERE__); }
         TfcSlog("begin script: multiplayer " + Networking.IsMultiplayer() + ", player " + TfcMe() + ", tp_coop_kit " + TfcQ("tp_coop_kit"));
         if (Networking.IsMultiplayer()) try { TfcWaitMessage(); } catch (e) { TfcSlog("wait message: " + e); }
-        if (Networking.IsMultiplayer()) try { TfcSpreadEarly(self); } catch (e) { TfcNetLog("spread error " + e); }   // v19
-        if (Networking.IsMultiplayer()) try { Debug.Command("tfcoop_ids", Object.Named("Knockout") + ""); } catch (e) {}   // v16
+        if (Networking.IsMultiplayer()) try { TfcSpreadEarly(self); } catch (e) { TfcNetLog("ERROR (spread): " + e); }   // v19
+        if (Networking.IsMultiplayer()) try { Debug.Command("tfcoop_ids", Object.Named("Knockout") + ""); } catch (e) { TfcQuiet(e, __WHERE__); }   // v16
         if (Networking.IsMultiplayer() || TfcQ("tp_coop_kit")) SetOneShotTimer("TfcNetStart", 0.05);
     }
 
     function OnTimer()
     {
         local n = message().name;
-        if (n == "TfcBodyLetGo") { try { TfcBodyLetGo(self); } catch (e) { TfcNetLog("body let go: " + e); } return; }
-        if (n == "TfcUnclaim") { try { TfcClaimUnlock(message().data); } catch (e) { TfcNetLog("claim: unlock error " + e); } return; }   // v18
+        if (n == "TfcBodyLetGo") { try { TfcBodyLetGo(self); } catch (e) { TfcNetLog("ERROR (body let go): " + e); } return; }
+        if (n == "TfcUnclaim") { try { TfcClaimUnlock(message().data); } catch (e) { TfcNetLog("ERROR (claim): can't unlock: " + e); } return; }   // v18
         if (n == "TfcNetStart") {
-            try { TfcTestPrintRelay(); } catch (e) {}   // v18 tests
+            try { TfcTestPrintRelay(); } catch (e) { TfcQuiet(e, __WHERE__); }   // v18 tests
             if (TfcQ("tp_coop_kit") == 1) {   // the client's shop run: nothing else to do in this mission
                 ::TfcNet.kitRun = true;
                 TfcSlog("kit: shop run - listing the gear once it settles");
                 SetOneShotTimer("TfcKitTake", 0.1);
                 return;
             }
-            try { TfcTempSweep(); } catch (e) { TfcNetLog("temp sweep: " + e); }   // v20: before anything new is made
+            try { TfcTempSweep(); } catch (e) { TfcNetLog("ERROR (temp sweep): " + e); }   // v20: before anything new is made
             SetOneShotTimer("TfcKitPut", 0.05);   // after a shop run (client): our own gear
             ::TfcDeath.start = Object.Position(self); ::TfcDeath.startH = Object.Facing(self).z;
             if (("TFC_TEST" in getroottable()) && ::TFC_TEST.find("die_") == 0) {   // die_end / die_watch / die_respawn
@@ -3802,7 +3821,7 @@ class ZZCoopNet extends SqRootScript
             SetOneShotTimer("TfcLidPoll", 0.25);
         } else if (n == "TfcTrack") {
             local more = false;
-            try { more = TfcTrackTick(self); } catch (e) { TfcNetLog("track error " + e); }
+            try { more = TfcTrackTick(self); } catch (e) { TfcNetLog("ERROR (track): " + e); }
             if (more) SetOneShotTimer("TfcTrack", 0.1); else ::TfcNet.trackRunning = false;
         } else if (n == "TfcKitTake") {
             local done = true;
@@ -3815,33 +3834,33 @@ class ZZCoopNet extends SqRootScript
                 return;
             }
             Quest.Set("tp_coop_kit", 0, eQuestDataType.kQuestDataCampaign);
-            try { TfcKitPut(self); } catch (e) { TfcNetLog("kit: putting the gear back failed " + e); }
+            try { TfcKitPut(self); } catch (e) { TfcNetLog("ERROR (kit): putting the gear back failed: " + e); }
         } else if (n == "TfcLidPoll") {
-            try { TfcPollLids(); } catch (e) { TfcNetLog("lid poll error " + e); }
-            try { TfcClimbFaceTick(); } catch (e) { TfcNetLog("climb face error " + e); }   // v30
-            try { TfcSyncPoll(); } catch (e) { TfcNetLog("sync poll error " + e); }   // 0.4.1
-            try { TfcAvSend(self, false); } catch (e) {}
-            try { TfcAvMotionPoll(); } catch (e) {}
-            try { TfcAimPoll(self); } catch (e) {}   // v31
-            try { TfcKoSource(); } catch (e) {}   // v18: the knockout stand-in keeps closer to the partner (was once a second)
+            try { TfcPollLids(); } catch (e) { TfcNetLog("ERROR (lid poll): " + e); }
+            try { TfcClimbFaceTick(); } catch (e) { TfcNetLog("ERROR (climb face): " + e); }   // v30
+            try { TfcSyncPoll(); } catch (e) { TfcNetLog("ERROR (sync poll): " + e); }   // 0.4.1
+            try { TfcAvSend(self, false); } catch (e) { TfcQuiet(e, __WHERE__); }
+            try { TfcAvMotionPoll(); } catch (e) { TfcQuiet(e, __WHERE__); }
+            try { TfcAimPoll(self); } catch (e) { TfcQuiet(e, __WHERE__); }   // v31
+            try { TfcKoSource(); } catch (e) { TfcQuiet(e, __WHERE__); }   // v18: the knockout stand-in keeps closer to the partner (was once a second)
             if (::TfcAv.carryPending > 0 && --::TfcAv.carryPending == 0) try { TfcAvCarryAttach(TfcPartnerAvatar()); } catch (e) { TfcSlog("avatar carry attach: " + e); }
             SetOneShotTimer("TfcLidPoll", 0.25);
         } else if (n == "TfcNetWatch") {
             ::TfcNet.tick++;
             if (("TFC_TEST" in getroottable()) && ::TfcNet.tick % 5 == 0) TfcSlog("script tick " + ::TfcNet.tick + ", players " + Networking.NumPlayers());
-            try { TfcBodyList(self); } catch (e) { TfcNetLog("body list error " + e); }
-            try { TfcLinkPoll(self); } catch (e) { TfcNetLog("link poll error " + e); }
-            try { TfcWaitOver(); } catch (e) {}
-            if (!("spread" in ::TfcNet)) try { TfcSpread(self); } catch (e) { TfcNetLog("spread error " + e); }
-            try { TfcKoSource(); } catch (e) { TfcNetLog("knockout stand-in error " + e); }
-            if (::TfcNet.tick % 3 == 1) try { TfcMeleeReport(self); } catch (e) {}   // v16
+            try { TfcBodyList(self); } catch (e) { TfcNetLog("ERROR (body list): " + e); }
+            try { TfcLinkPoll(self); } catch (e) { TfcNetLog("ERROR (link poll): " + e); }
+            try { TfcWaitOver(); } catch (e) { TfcQuiet(e, __WHERE__); }
+            if (!("spread" in ::TfcNet)) try { TfcSpread(self); } catch (e) { TfcNetLog("ERROR (spread): " + e); }
+            try { TfcKoSource(); } catch (e) { TfcNetLog("ERROR (knockout stand-in): " + e); }
+            if (::TfcNet.tick % 3 == 1) try { TfcMeleeReport(self); } catch (e) { TfcQuiet(e, __WHERE__); }   // v16
             ::TfcHud.live = Networking.NumPlayers() >= 2 && TfcQ("tp_coop_sync") == 1 && !TfcPartnerAway();   // v19: not after they left
             if (::TfcHud.live && (::TfcHud.name == "" || ::TfcNet.tick % 10 == 0)) { local pi = TfcPartnerInfo(); if (pi != null) ::TfcHud.name = pi.name; }
-            try { TfcLootReport(self); } catch (e) { TfcNetLog("loot report error " + e); }
-            try { TfcLootMirror(self); } catch (e) { TfcNetLog("loot goals error " + e); }
-            if (::TfcNet.tick % 5 == 2) try { TfcGearReport(self); } catch (e) { TfcNetLog("gear report error " + e); }
-            try { TfcAvSend(self, true); } catch (e) {}   // v17 late joiners / v18 heartbeat (life, carried body): every second
-            try { TfcPruneShots(); } catch (e) { TfcNetLog("shot prune error " + e); }   // v19
+            try { TfcLootReport(self); } catch (e) { TfcNetLog("ERROR (loot report): " + e); }
+            try { TfcLootMirror(self); } catch (e) { TfcNetLog("ERROR (loot goals): " + e); }
+            if (::TfcNet.tick % 5 == 2) try { TfcGearReport(self); } catch (e) { TfcNetLog("ERROR (gear report): " + e); }
+            try { TfcAvSend(self, true); } catch (e) { TfcQuiet(e, __WHERE__); }   // v17 late joiners / v18 heartbeat (life, carried body): every second
+            try { TfcPruneShots(); } catch (e) { TfcNetLog("ERROR (shot prune): " + e); }   // v19
             // the pickup log below reads every watched item each second: a debugging aid, test runs only (v19)
             local who = (TfcMe() == 1) ? "host" : "client";
             if ("TFC_TEST" in getroottable()) foreach (o, last in ::TfcNet.watch) {
@@ -3918,32 +3937,32 @@ class ZZCoopNet extends SqRootScript
                 if ("tag" in ::TfcHud.logged) delete ::TfcHud.logged.tag;
                 TfcSlog("hud test: phase " + ph + " (host turned " + (90 * ph) + " degrees left)");
             }
-            try { TfcDetectWatch(); } catch (e) {}   // v16 polish
-            if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "modshots") try { TfcModShotsTick(self); } catch (e) { TfcNetLog("modshots error " + e); }
-            if (("TFC_TEST" in getroottable()) && ::TFC_TEST.find("modshots2") == 0) try { TfcModShots2Tick(self); } catch (e) { TfcNetLog("modshots2 error " + e); TfcSlog("modshots2 error " + e); }
-            if (("TFC_TEST" in getroottable()) && (::TFC_TEST == "carry" || ::TFC_TEST == "carryd" || ::TFC_TEST == "carrydr")) try { TfcCarryTick(self); } catch (e) { TfcNetLog("carry error " + e); }
-            if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "twinpick") try { TfcTwinPickTick(self); } catch (e) { TfcNetLog("twinpick error " + e); }
-            if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "carryk") try { TfcCarryKTick(self); } catch (e) { TfcNetLog("carryk error " + e); }
-            if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "doorsync") try { TfcDoorSyncTick(self); } catch (e) { TfcNetLog("doorsync error " + e); }
-            if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "autotool") try { TfcAutoToolTick(self); } catch (e) { TfcNetLog("autotool test error " + e); }
+            try { TfcDetectWatch(); } catch (e) { TfcQuiet(e, __WHERE__); }   // v16 polish
+            if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "modshots") try { TfcModShotsTick(self); } catch (e) { TfcNetLog("ERROR (modshots): " + e); }
+            if (("TFC_TEST" in getroottable()) && ::TFC_TEST.find("modshots2") == 0) try { TfcModShots2Tick(self); } catch (e) { TfcNetLog("ERROR (modshots2): " + e); TfcSlog("modshots2 error " + e); }
+            if (("TFC_TEST" in getroottable()) && (::TFC_TEST == "carry" || ::TFC_TEST == "carryd" || ::TFC_TEST == "carrydr")) try { TfcCarryTick(self); } catch (e) { TfcNetLog("ERROR (carry): " + e); }
+            if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "twinpick") try { TfcTwinPickTick(self); } catch (e) { TfcNetLog("ERROR (twinpick): " + e); }
+            if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "carryk") try { TfcCarryKTick(self); } catch (e) { TfcNetLog("ERROR (carryk): " + e); }
+            if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "doorsync") try { TfcDoorSyncTick(self); } catch (e) { TfcNetLog("ERROR (doorsync): " + e); }
+            if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "autotool") try { TfcAutoToolTick(self); } catch (e) { TfcNetLog("ERROR (autotool test): " + e); }
             if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "climbreal") try { TfcClimbRealTick(self); } catch (e) { TfcSlog("climbreal error " + e); }
             if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "climbrope") try { TfcClimbRopeTick(self); } catch (e) { TfcSlog("climbrope error " + e); }
             if (("TFC_TEST" in getroottable()) && ["avanim", "skins", "swings", "carrylook", "carryfit", "carrypose", "carryshow", "probe17", "probe17b", "probe17c", "probe18", "probe18b", "climbpose", "carrybow", "carryhead"].find(::TFC_TEST) != null) try { TfcAvAnimTick(self); } catch (e) { TfcSlog("avanim error " + e); }
-            if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "testbed" && ::TfcNet.tick == 8) try { TfcTestbed(self); } catch (e) { TfcNetLog("testbed error " + e); }
+            if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "testbed" && ::TfcNet.tick == 8) try { TfcTestbed(self); } catch (e) { TfcNetLog("ERROR (testbed): " + e); }
             if (("TFC_TEST" in getroottable()) && (::TFC_TEST == "kit" || ::TFC_TEST == "testbed") && ::TfcNet.tick == 5)   // hands-on sessions: tools for both
                 foreach (a in ["lockpicksm", "lockpicklg", "flashbomb", "mine", "Noise", "ropearrow"]) {
                     local arch = Object.Named(a);
                     if (arch) for (local i = 0; i < 3; i++) Container.Add(Object.Create(arch), self, 0, 1);
                 }
             if (("TFC_TEST" in getroottable()) && ::TFC_TEST.find("extras") == 0)
-                try { TfcExtrasTick(self); } catch (e) { TfcNetLog("extras test error " + e); }
+                try { TfcExtrasTick(self); } catch (e) { TfcNetLog("ERROR (extras test): " + e); }
             if (("TFC_TEST" in getroottable()) && ::TFC_TEST.find("combat") == 0)
-                try { TfcCombatTick(self); } catch (e) { TfcNetLog("combat test error " + e); }
+                try { TfcCombatTick(self); } catch (e) { TfcNetLog("ERROR (combat test): " + e); }
             if (("TFC_TEST" in getroottable()) && (::TFC_TEST == "econ" || ::TFC_TEST.find("stats") == 0))
-                try { TfcEconTick(self); } catch (e) { TfcNetLog("econ error " + e); }
+                try { TfcEconTick(self); } catch (e) { TfcNetLog("ERROR (econ): " + e); }
             if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "guard" && TfcMe() == 1 && ::TfcNet.tick >= 8) {
                 local av = Networking.PlayerNumToObj(2);
-                if (av) try { TfcGuardWatch(av); } catch (e) { TfcNetLog("guard watch error " + e); }
+                if (av) try { TfcGuardWatch(av); } catch (e) { TfcNetLog("ERROR (guard watch): " + e); }
             }
             // v20 test=tempsweep: two helper objects as a save would bring them, then the sweep a load runs
             if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "tempsweep" && ::TfcNet.tick == 3) try {
@@ -3976,7 +3995,7 @@ class ZZCoopNet extends SqRootScript
                         TfcSlog(format("guard2: guard %d %s placed 5 ft in front of the hidden avatar %d", best, Object.GetName(Object.Archetype(best)), av));
                     } else TfcSlog("guard2: no armed guard found");
                 } catch (e) { TfcSlog("guard2 error " + e); }
-                if (av) try { TfcGuardWatch(av); } catch (e) { TfcNetLog("guard watch error " + e); }
+                if (av) try { TfcGuardWatch(av); } catch (e) { TfcNetLog("ERROR (guard watch): " + e); }
             }
             SetOneShotTimer("TfcNetWatch", 1.0);
         } else if (n == "TfcDieWatch") {   // test log: hp and height every 0.5 s
@@ -3999,12 +4018,12 @@ class ZZCoopNet extends SqRootScript
             if (!D.dead || D.ending) return;
             Debug.Command("tfcoop_unfade");
             if (!D.cam) {
-                try { TfcWatchPartner(self); } catch (e) { TfcNetLog("death: watch error " + e); }
+                try { TfcWatchPartner(self); } catch (e) { TfcNetLog("ERROR (death watch): " + e); }
                 TfcSay((D.mode == "respawn") ? format("You are dead. You'll be back in %d seconds.", D.delay.tointeger()) : "You are dead. You can watch " + TfcPartnerMid() + ".", 5000);
             }
         } else if (n == "TfcLook") {   // the dead player watches through our eyes: send our camera pitch
             if (!::TfcDeath.lookReq) return;
-            try { Networking.Broadcast(self, "TfcLook", false, format("%.1f", Camera.GetFacing().y)); } catch (e) {}
+            try { Networking.Broadcast(self, "TfcLook", false, format("%.1f", Camera.GetFacing().y)); } catch (e) { TfcQuiet(e, __WHERE__); }
             SetOneShotTimer("TfcLook", 0.1);
         } else if (n == "TfcRespawn") {
             if (::TfcDeath.dead && !::TfcDeath.ending && !::TfcDeath.ended) TfcRespawn(self);   // v19: not after the mission ended
@@ -4121,8 +4140,8 @@ class ZZCoopNet extends SqRootScript
         if (::TfcNet.kitRun) return;
         TfcNetLog("pickup: event " + m.event + " " + TfcDescribe(o) + " name " + Object.GetName(o));
         if ((m.event == 2 || m.event == 3) && Object.InheritsFrom(o, "Creature"))
-            try { if (TfcBodyEvent(self, m.event, o)) SetOneShotTimer("TfcBodyLetGo", 0.05); } catch (e) { TfcNetLog("body: " + e); }
-        if (::TfcNet.player) try { TfcLootReport(self); } catch (e) {}   // a pickup just before the mission ends counts
+            try { if (TfcBodyEvent(self, m.event, o)) SetOneShotTimer("TfcBodyLetGo", 0.05); } catch (e) { TfcNetLog("ERROR (body): " + e); }
+        if (::TfcNet.player) try { TfcLootReport(self); } catch (e) { TfcQuiet(e, __WHERE__); }   // a pickup just before the mission ends counts
     }
 
     // from ZZShotWatch on one of our own arrows
@@ -4136,7 +4155,7 @@ class ZZCoopNet extends SqRootScript
     {
         ::TfcNet.shots++;
         local ok = 0;
-        try { ok = Networking.Broadcast(self, "TfcShot", false, message().data); } catch (e) {}
+        try { ok = Networking.Broadcast(self, "TfcShot", false, message().data); } catch (e) { TfcQuiet(e, __WHERE__); }
         TfcNetLog("shot: sent " + message().data + " (broadcast " + ok + ")");
     }
 }
@@ -4156,14 +4175,14 @@ class TfcFrobClaim extends SqRootScript
     {
         if (!OurFrob()) return;
         ::TfcClaims.pressed[self] <- true;
-        try { Networking.Broadcast(::TfcNet.player, "TfcClaim", false, self + ""); } catch (e) {}
+        try { Networking.Broadcast(::TfcNet.player, "TfcClaim", false, self + ""); } catch (e) { TfcQuiet(e, __WHERE__); }
     }
     function OnFrobWorldEnd()
     {
         if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "autotool") try {
             local f = message().Frobber;
             TfcNetLog(format("autotool: frob end on %d by %d (%s)", self, f, f == ::TfcNet.player ? "our player" : f == TfcPartnerAvatar() ? "the PARTNER's avatar" : "other"));
-        } catch (e) {}
+        } catch (e) { TfcQuiet(e, __WHERE__); }
         if (self in ::TfcClaims.pressed) delete ::TfcClaims.pressed[self];
     }
 }
@@ -4183,15 +4202,15 @@ class ZZShotWatch extends SqRootScript
     function OnBeginScript()
     {
         if (!Networking.IsMultiplayer()) return;
-        try { Physics.SubscribeMsg(self, ePhysScriptMsgType.kMadePhysMsg); } catch (e) {}
+        try { Physics.SubscribeMsg(self, ePhysScriptMsgType.kMadePhysMsg); } catch (e) { TfcQuiet(e, __WHERE__); }
         PollStart(0.05, "b");
     }
 
     function OnPhysMadePhysical() { if (!IsDataSet("tfcShotDone") && Networking.IsMultiplayer()) PollStart(0.02, "m"); }
 
     // batch D: picked up by our player - the partner's copy of this shot goes (TfcShotTaken)
-    function OnContained() { try { if (message().container == ::TfcNet.player) ::TfcShotTaken(self, "contained"); } catch (e) {} }
-    function OnDestroy() { try { ::TfcShotTaken(self, "destroy"); } catch (e) {} }
+    function OnContained() { try { if (message().container == ::TfcNet.player) ::TfcShotTaken(self, "contained"); } catch (e) { TfcQuiet(e, __WHERE__); } }
+    function OnDestroy() { try { ::TfcShotTaken(self, "destroy"); } catch (e) { TfcQuiet(e, __WHERE__); } }
 
     function OnTimer()
     {
@@ -4207,7 +4226,7 @@ class ZZShotWatch extends SqRootScript
         if (!hosted && Link.AnyExist("Contains", 0, self)) return;   // carried: wait for MadePhysical
         if (!hosted) {
             local v = vector();
-            try { Physics.GetVelocity(self, v); } catch (e) {}
+            try { Physics.GetVelocity(self, v); } catch (e) { TfcQuiet(e, __WHERE__); }
             if (v.Length() > 8.0) {
                 SetData("tfcShotDone", true);
                 local plr = ::TfcNet.player;
@@ -4223,7 +4242,7 @@ class ZZShotWatch extends SqRootScript
                 ::TfcNet.shotObjs[self] <- Object.Archetype(self);   // batch D: archetype, for TfcShotTakenThere
                 if (!("shotAt" in ::TfcNet)) ::TfcNet.shotAt <- {};
                 ::TfcNet.shotAt[self] <- Engine.SimTime();
-                try { Debug.Command("tfcoop_shot", self + ""); } catch (e) {}   // v16: its twin on the other copy does the damage
+                try { Debug.Command("tfcoop_shot", self + ""); } catch (e) { TfcQuiet(e, __WHERE__); }   // v16: its twin on the other copy does the damage
                 SendMessage(plr, "TfcShotOut", format("%d %.3f %.3f %.3f %.2f %.2f %.2f %.3f %.3f %.3f %d",
                     Object.Archetype(self), p.x, p.y, p.z, f.x, f.y, f.z, v.x, v.y, v.z, self));
                 ::TfcNet.tracking[self] <- { n = 0, still = false };   // its flight goes to the other copy as it happens
@@ -4255,16 +4274,16 @@ class TfcAvatar extends SqRootScript
     }
     function OnTfcAvState()   // v17
     {
-        try { ::TfcAvApply(self, message().data + ""); } catch (e) { TfcNetLog("avatar state: " + e); }
+        try { ::TfcAvApply(self, message().data + ""); } catch (e) { TfcNetLog("ERROR (avatar state): " + e); }
     }
-    function OnTfcAvAct() { try { ::TfcAvAction(message().data + ""); } catch (e) { TfcNetLog("avatar action: " + e); } }
-    function OnTfcLiftBody() { try { ::TfcLiftBody(message().data); } catch (e) { print("[COOP] lift body " + e); } }
+    function OnTfcAvAct() { try { ::TfcAvAction(message().data + ""); } catch (e) { TfcNetLog("ERROR (avatar action): " + e); } }
+    function OnTfcLiftBody() { try { ::TfcLiftBody(message().data); } catch (e) { TfcNetLog("ERROR (lift body): " + e); } }
     function OnTfcCarryBody() { ::TfcNet.carry <- { body = message().data.tointeger() }; }
     function OnTimer()   // host: a body the partner put down, waiting for the avatar to let go of it (data "<obj> <tries>")
     {
         if (message().name != "TfcBodyPut") return;
         local p = split(message().data.tostring(), " "), o = p[0].tointeger(), n = p[1].tointeger();
-        try { if (!::TfcBodyPut(self, o, n)) SetOneShotTimer("TfcBodyPut", 0.1, o + " " + (n + 1)); } catch (e) { TfcNetLog("body put: " + e); }
+        try { if (!::TfcBodyPut(self, o, n)) SetOneShotTimer("TfcBodyPut", 0.1, o + " " + (n + 1)); } catch (e) { TfcNetLog("ERROR (body put): " + e); }
     }
     function OnContainer()   // the partner's avatar let go of a body: our copy falls again (client)
     {
@@ -4272,17 +4291,17 @@ class TfcAvatar extends SqRootScript
         if (m.event == 3 && TfcMe() != 1 && Object.InheritsFrom(m.containee, "Creature")) Debug.Command("tfcoop_bodyfall", m.containee + "");
     }
     function OnTfcBodies() { if (TfcMe() != 1) Debug.Command("tfcoop_bodies", message().data + ""); }   // client
-    function OnTfcBodyUp() { try { ::TfcBodyUp(self, message().data.tointeger()); } catch (e) { TfcNetLog("body up: " + e); } }
+    function OnTfcBodyUp() { try { ::TfcBodyUp(self, message().data.tointeger()); } catch (e) { TfcNetLog("ERROR (body up): " + e); } }
     function OnTfcBodyDrop()   // host: the partner let go of a body
     {
         local o = message().data.tointeger();
         ::TfcAv.dropHold = o; ::TfcAv.dropAt = Engine.SimTime();   // batch D: the stand-in stays for now
         if (("pCarry" in ::TfcNet) && ::TfcNet.pCarry == o) ::TfcNet.pCarry = 0;   // v18: the heartbeat needn't
-        try { if (!::TfcBodyPut(self, o, 0)) SetOneShotTimer("TfcBodyPut", 0.1, o + " 1"); } catch (e) { TfcNetLog("body drop: " + e); }
+        try { if (!::TfcBodyPut(self, o, 0)) SetOneShotTimer("TfcBodyPut", 0.1, o + " 1"); } catch (e) { TfcNetLog("ERROR (body drop): " + e); }
     }
-    function OnTfcBodyBack() { try { ::TfcBodyBack(message().data.tointeger()); } catch (e) { TfcNetLog("body back: " + e); } }
-    function OnTfcShotTaken() { try { ::TfcShotTakenThere(message().data); } catch (e) { TfcNetLog("shot taken: " + e); } }   // batch D
-    function OnTfcBedSay() { try { ::TfcSay(message().data.tostring(), 15000); } catch (e) {} }
+    function OnTfcBodyBack() { try { ::TfcBodyBack(message().data.tointeger()); } catch (e) { TfcNetLog("ERROR (body back): " + e); } }
+    function OnTfcShotTaken() { try { ::TfcShotTakenThere(message().data); } catch (e) { TfcNetLog("ERROR (shot taken): " + e); } }   // batch D
+    function OnTfcBedSay() { try { ::TfcSay(message().data.tostring(), 15000); } catch (e) { TfcQuiet(e, __WHERE__); } }
     function OnTfcMinePos()   // test=extras: where the client's mine lies
     {
         local p = split(message().data.tostring(), " ");
@@ -4294,12 +4313,12 @@ class TfcAvatar extends SqRootScript
         if (p.len() == 4) ::TfcNet.aim <- [p[0].tofloat(), p[1].tofloat(), p[2].tofloat(), p[3].tofloat()];
     }
     // a footlocker lid moved / the other player fired an arrow: copy it here
-    function OnTfcLid() { try { ::TfcApplyLid(message().data); } catch (e) { print("[COOP] lid apply error " + e); } }
-    function OnTfcClaim() { try { ::TfcClaimFromPartner(message().data.tointeger()); } catch (e) { print("[COOP] claim error " + e); } }   // v18
-    function OnTfcSyncReq() { if (TfcMe() == 1) try { ::TfcSyncFromClient(message().data); } catch (e) { print("[COOP] sync request error " + e); } }   // 0.4.1
-    function OnTfcSyncAt() { if (TfcMe() != 1) try { ::TfcSyncFromHost(message().data); } catch (e) { print("[COOP] sync error " + e); } }
-    function OnTfcShot() { try { ::TfcSpawnShot(message().data, self); } catch (e) { print("[COOP] shot spawn error " + e); } }
-    function OnTfcShotRest() { try { ::TfcShotRest(message().data); } catch (e) { print("[COOP] shot rest error " + e); } }
+    function OnTfcLid() { try { ::TfcApplyLid(message().data); } catch (e) { TfcNetLog("ERROR (lid apply): " + e); } }
+    function OnTfcClaim() { try { ::TfcClaimFromPartner(message().data.tointeger()); } catch (e) { TfcNetLog("ERROR (claim): " + e); } }   // v18
+    function OnTfcSyncReq() { if (TfcMe() == 1) try { ::TfcSyncFromClient(message().data); } catch (e) { TfcNetLog("ERROR (sync request): " + e); } }   // 0.4.1
+    function OnTfcSyncAt() { if (TfcMe() != 1) try { ::TfcSyncFromHost(message().data); } catch (e) { TfcNetLog("ERROR (sync): " + e); } }
+    function OnTfcShot() { try { ::TfcSpawnShot(message().data, self); } catch (e) { TfcNetLog("ERROR (shot spawn): " + e); } }
+    function OnTfcShotRest() { try { ::TfcShotRest(message().data); } catch (e) { TfcNetLog("ERROR (shot rest): " + e); } }
     // co-op death: the other player died / came back / ended the mission; watch view; the host's settings
     function OnTfcDead() { SendMessage(::TfcNet.player, "TfcPartnerDead", message().data); }
     function OnTfcAlive() { SendMessage(::TfcNet.player, "TfcPartnerAlive", message().data); }
@@ -4314,5 +4333,5 @@ class TfcAvatar extends SqRootScript
             TfcSlog(format("stats test: client behind guard %d (heading %.0f)", g, h));
         } catch (e) { TfcSlog("stats test: ko-at error " + e); }
     }
-    function OnTfcCfg() { try { ::TfcDeathFromHost(message().data); } catch (e) { print("[COOP] settings from host error " + e); } }
+    function OnTfcCfg() { try { ::TfcDeathFromHost(message().data); } catch (e) { TfcNetLog("ERROR (settings from host): " + e); } }
 }
