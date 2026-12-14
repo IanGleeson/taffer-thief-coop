@@ -709,10 +709,10 @@ try {
     # hand over to the user: no input from here; wait until both windows are closed (or wait=N seconds)
     $limit = if ($wait -gt 0) { $wait } else { 900 }
     "--- MANUAL: both copies are in the mission. Play, then close both Thief windows (limit $limit s)."
-    $t0 = Get-Date
+    $t0 = Get-Date; $ms = 0
     while (((Get-Date) - $t0).TotalSeconds -lt $limit) {
       if (-not @($A, $B | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue })) { break }
-      Start-Sleep -Seconds 2
+      if ($args -contains 'shots') { $ms++; Shot $A ('man_{0:D3}' -f $ms) | Out-Null; Start-Sleep -Seconds 3 } else { Start-Sleep -Seconds 2 }   # v30: the host's view every 3 s
     }
     "--- manual session ended after $([int]((Get-Date) - $t0).TotalSeconds) s"
     $wait = 0

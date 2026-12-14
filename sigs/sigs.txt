@@ -125,3 +125,12 @@ RVA_SESSION                0x14AA870  exe  # lobby session object (the limit byt
 RVA_GHOST_LOCAL_HASH       0x19C61B0  exe  # local ghost hash set (verbose log)
 RVA_LAN_STR                0x0C2A1BC  exe  # the exe's own "lan" string (net_media default patch)
 RVA_FLOAT_0P2              0x0DAC0A4  exe  # float 0.2 (player ghost rate)
+RVA_MOTION_SET             0xF71A0D0  exe  # v30: cMotionSet* (vt+0x98 GetOrAddMotion(name, info, &num): appends + loads motions/<name>.mi)
+RVA_MOTION_DB              0xF71A0D8  exe  # v30: cMotionDatabase* (vt+0x10 GetTagId, vt+0x30 RegisterTag, vt+0x38 AddSchema; +0xA0 schemas, +0xA4 actors, +0xA8 tag db)
+RVA_TAG_TYPE               0x04845F0  exe  # v30: tag type registry: record* GetOrCreate(name, kind); record +0x18 = runtime tag id
+RVA_MP_REGISTER            0x094B830  exe  # v30: int (motion info 0x80): adds a motion to the player array, returns its handle (-1 full)
+RVA_MP_USED                0xF7493B8  exe  # v30: int: motions in the player array
+RVA_MP_CAP                 0xF74938C  exe  # v30: int: its size (the motion count at load)
+RVA_INTARRAY_SIZE          0x0048C50  exe  # v30: bool (dynarray<int> *, n): makes room for n (game allocator); the caller sets the count
+RVA_MOTSET_SETUP           0x0056780  exe  # v30: void (motion set, handle, motion number): per-motion setup after the handle map
+RVA_MOTSET_BUILDMAP        0x0056930  exe  # v30: void (motion set): sizes the motion player and gives every motion with data a handle (end of the set's load)

@@ -34,6 +34,7 @@
 #include <share.h>
 #include <tlhelp32.h>
 #include <stdlib.h>
+#include <stddef.h>   // v30: offsetof
 #include "tfc_sigs.h"   // v26: game addresses by byte pattern (sigs/make_sigs.py)
 #pragma comment(lib, "advapi32.lib")
 
@@ -642,6 +643,7 @@ static void __cdecl LoopExtra(unsigned char *loop, unsigned char *frameInfo)
 //   tfcoop_unfade          lift the death fade only (the dead player watches the other one)
 static void *AllocNear(unsigned char *target);
 static int SuspendOthers(HANDLE *hs, int max, unsigned char *lo, unsigned char *hi);
+static int EntryDetourLen(unsigned char *at, const unsigned char *orig, int len, void *fn, int argReg, int useResult, const char *what);   // v30: used by the climbing hook
 static const unsigned char ENDM_BYTES[6] = { 0x40, 0x53, 0x48, 0x83, 0xEC, 0x20 };   // push rbx / sub rsp,20h
 // RVA_FN_SETPLAYERMODE: void SetPlayerMode(int mode): 0 stand ... 7 dead
 // RVA_PLAYER_MODE_PTR: player mode struct*, +0x24 = mode, +0x40 fade start, +0x44 fade rate
@@ -1234,9 +1236,10 @@ static void __cdecl CmdThrow(const char *arg);
 static void __cdecl CmdBodies(const char *arg);
 static void __cdecl CmdBodyFall(const char *arg);
 static void __cdecl CmdAvTags(const char *arg);
+static void __cdecl CmdClimbTo(const char *arg);   // v30
 static void __cdecl CmdAttachXf(const char *arg);
 static void __cdecl CmdPose(const char *arg);
-static DarkCmd g_cmds[30] = {
+static DarkCmd g_cmds[31] = {
     { "tfcoop_hold_death", 5, 0, (void *)CmdHoldDeath, "Co-op: 1 keeps the mission going while the local player is dead", 0xFFFFFFFFull },
     { "tfcoop_revive",     0, 0, (void *)CmdRevive,    "Co-op: bring the dead local player back to standing", 0xFFFFFFFFull },
     { "tfcoop_unfade",     0, 0, (void *)CmdUnfade,    "Co-op: lift the death fade-out (dead player watching the other)", 0xFFFFFFFFull },
@@ -1266,6 +1269,7 @@ static DarkCmd g_cmds[30] = {
     { "tfcoop_bodyfall",   5, 0, (void *)CmdBodyFall,  "Co-op (mission script): a body left someone's hands - it falls again", 0xFFFFFFFFull },
     { "tfcoop_pose",       5, 0, (void *)CmdPose,      "Co-op (mission script): a creature without AI plays motion tags: tfcoop_pose <obj> <tags>", 0xFFFFFFFFull },
     { "tfcoop_attachxf",   5, 0, (void *)CmdAttachXf,  "Co-op (mission script): placement of a CreatureAttachment: <link> <x> <y> <z> <heading> <pitch> <bank>", 0xFFFFFFFFull },
+    { "tfcoop_climbto",    5, 0, (void *)CmdClimbTo,   "Co-op (mission script): the partner's avatar faces <x> <y> while climbing (\"-\" = nothing near)", 0xFFFFFFFFull },
     { "tfcoop_avtags",     5, 0, (void *)CmdAvTags,    "Co-op (mission script): the partner's avatar plays motion tags: tfcoop_avtags once|hold|off <tags>", 0xFFFFFFFFull },
 };
 
@@ -1691,6 +1695,361 @@ static void __cdecl CmdPose(const char *arg)
     } __except (EXCEPTION_EXECUTE_HANDLER) { Log("pose: %d - exception", obj); }
 }
 
+// --- v30: the partner's avatar climbs (analysis/climbing.md) ------------------------------------------------------
+// Thief's motion database has no climbing motion for humans, so a climbing partner (player mode 3) stood upright
+// in the air or walked in it. tfcoop.kpf carries two motions (make_climb.py: motions/tfcclimb = hand over hand,
+// tfcchold = hanging on). They are added to the LOADED database here, with the engine's own builder calls, so no
+// motiondb.bin is replaced (T1 Fixed ships its own): RegisterTag TfcClimb / TfcHang, AddSchema for every actor;
+// the motion set loads motions/<name>.mi by itself when a schema names a motion it doesn't know. GhostTagsHook then
+// asks for "tfcclimb" (moving) or "tfchang" (still) for a climbing player ghost. Only the hook asks for these tags,
+// so no AI can pick them.
+// Tag ids (run cl2, 14 December 2026: the schemas went in but never matched): AddSchema is the EDITOR's build path
+// and files a schema under the database's own tag numbers; loading remaps the trees to the ids of the game's global
+// tag registry (0x4845F0 GetOrCreate(name, 1), id at +0x18), which requests use. So our name-map entries get the
+// registry ids before AddSchema, the tag info array grows past them (AddSchema reads a weight by id), and the tag
+// database's table of action tags (flag 1, like Stand / Locomote) is rebuilt with its own function (vt+0x38).
+typedef struct { char name[16]; int value; } MotTag;                     // 0x14
+typedef struct { char name[16]; unsigned char info[0x18]; } MotRef;       // 0x28: info as the motion set caches it
+typedef struct {
+    unsigned char pad0[0x10];
+    int byName;            // +0x10: the schema's archetype given by name (+0x14), else id (+0x24)
+    char archName[16];     // +0x14
+    int archId;            // +0x24
+    int actor;             // +0x28: 0 = humans (checked against the actor count at db +0xA4)
+    int nTags;             // +0x2C
+    MotTag *tags;          // +0x30
+    int nMotions;          // +0x38
+    int pad3C;
+    MotRef *motions;       // +0x40
+    float timeWarp, duration, stretch, distance;   // +0x48..+0x54 (0 = the motion's own)
+} MotSchemaDesc;
+typedef char MotSchemaDesc_layout[(offsetof(MotSchemaDesc, motions) == 0x40 && offsetof(MotSchemaDesc, tags) == 0x30 && offsetof(MotSchemaDesc, distance) == 0x54) ? 1 : -1];
+
+// the first bytes of the four functions called through the vtables (same in builds 6B10AA78 and 6B1C7F6F; the
+// GetTagId check stops before its first call)
+static const unsigned char MOT_CHK_TAGID[] = { 0x40, 0x53, 0x48, 0x83, 0xEC, 0x40, 0x49, 0x8B, 0xD8, 0x48, 0x83, 0xC1, 0x58, 0x4C, 0x8B, 0xC2, 0x48, 0x8D, 0x54, 0x24, 0x20 };
+static const unsigned char MOT_CHK_REGTAG[] = { 0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x6C, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x57, 0x48, 0x83, 0xEC, 0x40, 0x49, 0x8B, 0xE8, 0x48 };
+static const unsigned char MOT_CHK_ADDSCH[] = { 0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x20, 0x48, 0x89, 0x48, 0x08, 0x55, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x8D, 0x68, 0xA1, 0x48, 0x81, 0xEC, 0xA0, 0x00, 0x00 };
+static const unsigned char MOT_CHK_ADDINFO[] = { 0x48, 0x89, 0x5C, 0x24, 0x08, 0x57, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8D, 0x59, 0x18, 0x48, 0x8B };
+static const unsigned char MOT_CHK_REBITS[] = { 0x48, 0x89, 0x5C, 0x24, 0x10, 0x48, 0x89, 0x6C, 0x24, 0x18, 0x48, 0x89, 0x74, 0x24, 0x20, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xEC, 0x30, 0x4C, 0x63, 0x61, 0x20 };
+static const unsigned char MOT_CHK_GETADD[] = { 0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x18, 0x55, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x8D, 0xA8, 0xF8, 0xFE, 0xFF };
+
+static void *g_climbDb;          // the database our schemas went into
+static int g_climbCount;         // its schema count right after (a reload starts lower)
+static int g_climbState;         // 0 not tried, 1 in, -1 failed for good (logged once)
+static double g_climbTried;
+
+static int MotFnOk(void **vt, int slot, const unsigned char *want, size_t n, const char *what)
+{
+    const unsigned char *f = (const unsigned char *)vt[slot];
+    if (f && memcmp(f, want, n) == 0) return 1;
+    Log("climb: %s (vtable slot %d) isn't the expected code - partner climbing poses stay off", what, slot);
+    return 0;
+}
+
+static void MotName(char out[16], const char *s) { memset(out, 0, 16); strncpy_s(out, 16, s, _TRUNCATE); }
+
+// One schema per actor: a single tag -> one motion. Returns 1 when the database took them all.
+static int MotAddOne(void *db, void **vt, const char *tag, const char *motion, int frames, int actors)
+{
+    MotTag t; MotRef m; MotSchemaDesc d;
+    memset(&t, 0, sizeof t); memset(&m, 0, sizeof m); memset(&d, 0, sizeof d);
+    MotName(t.name, tag); t.value = 0;
+    MotName(m.name, motion);
+    // the motion set's cached info: int type 0, ushort blend 500 ms, 3 floats of travel (none: the game moves the
+    // avatar), float length in seconds
+    *(unsigned short *)(m.info + 4) = 500;
+    *(float *)(m.info + 0x14) = (float)frames / 30.0f;
+    // added without an archetype; ClimbUseStandController then gives the records the controller of the humans'
+    // "stand" schema (see there)
+    d.byName = 0; d.archId = 0;
+    d.nTags = 1; d.tags = &t;
+    d.nMotions = 1; d.motions = &m;
+    int before = *(int *)((unsigned char *)db + 0xA0);
+    for (int a = 0; a < actors; a++) {   // which actor the avatar's creature uses isn't known; only the hook asks for these tags
+        d.actor = a;
+        ((void (*)(void *, MotSchemaDesc *))vt[7])(db, &d);
+    }
+    int after = *(int *)((unsigned char *)db + 0xA0);
+    unsigned motionsNow = 0;
+    void *set = *(void **)(g_img + RVA_MOTION_SET);
+    if (set) motionsNow = *(unsigned *)((unsigned char *)set + 0x10);
+    Log("climb: schema %s -> %s for %d actors: schemas %d -> %d, motions now %u", tag, motion, actors, before, after, motionsNow);
+    if (after > before) {   // the record (0x30): flags, archetype, archetype object, index, warp, stretch, motions
+        unsigned *r = (unsigned *)(*(unsigned char **)((unsigned char *)db + 0x98) + (size_t)(after - 1) * 0x30);
+        Log("climb: last record flags %X arch %d obj %d index %d motions %d", r[0], (int)r[1], (int)r[2], (int)r[3], (int)r[8]);
+    }
+    return after == before + actors;
+}
+
+// v30: our two climbing motions join the motion set at the end of its load, just before it sizes the motion player
+// and hands out handles (0x56930): then the game registers them like its own motions. (Added later, the player's
+// array is full - run cl13: 554 of 554.) The tags and schemas are added later, in ClimbReady.
+static const unsigned char MOTSET_BUILDMAP_BYTES[6] = { 0x40, 0x53, 0x56, 0x57, 0x41, 0x54 };   // push rbx/rsi/rdi/r12
+static volatile int g_climbMotionsIn;
+static void __cdecl MotSetBuildHook(unsigned char *set)
+{
+    __try {
+        if (!set || set != *(unsigned char **)(g_img + RVA_MOTION_SET)) return;
+        void **vt = *(void ***)set;
+        if (memcmp(vt[19], MOT_CHK_GETADD, sizeof MOT_CHK_GETADD) != 0) { Log("climb: GetOrAddMotion isn't the expected code - no climbing motions"); return; }
+        static const struct { const char *name; int frames; } mots[2] = { { "tfcclimb", 30 }, { "tfcchold", 60 } };
+        for (int i = 0; i < 2; i++) {
+            char nm[16]; unsigned char info[0x18]; int num = -1;
+            MotName(nm, mots[i].name);
+            memset(info, 0, sizeof info);
+            *(unsigned short *)(info + 4) = 500;
+            *(float *)(info + 0x14) = (float)mots[i].frames / 30.0f;
+            int ok = ((int (*)(void *, const char *, void *, int *))vt[19])(set, nm, info, &num);
+            unsigned char *e = num >= 0 ? *(unsigned char **)(set + 0xB4) + (size_t)num * 0x80 : NULL;
+            Log("climb: motion %s joins the motion set as %d (%s)", mots[i].name, num, ok && e && *(void **)(e + 0x68) ? "data loaded" : "NO DATA");
+        }
+        g_climbMotionsIn = 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { Log("climb: adding the motions at load faulted"); }
+}
+static void InstallClimbMotions(unsigned char *img)
+{
+    if (!EntryDetourLen(img + RVA_MOTSET_BUILDMAP, MOTSET_BUILDMAP_BYTES, 6, (void *)MotSetBuildHook, 0, 0, "climb (motion set load)")) return;
+    void *set = *(void **)(img + RVA_MOTION_SET);
+    unsigned cnt = set ? *(unsigned *)((unsigned char *)set + 0x10) : 0;
+    Log("climb: motion set hook in%s", cnt ? " - but the motion set is loaded already (climbing poses off until the next load)" : "");
+}
+
+// A motion the player can run: what the motion set's loader does for each motion with data (0x56930): register its
+// info with the motion player (handle = its place there), append the number to the set's handle list (+0x20,
+// count +0x28), map number -> handle (+0x14, count +0x1c), then the per-motion setup. The player's array was sized
+// at load to the motion count, and the motions named without data never took a place, so there is room.
+static int ClimbMotionHandle(unsigned char *set, int m, int *handle)
+{
+    typedef int (*SizeFn)(void *, int);
+    typedef int (*RegFn)(void *);
+    typedef void (*SetupFn)(void *, int, int);
+    int mapN = *(int *)(set + 0x1C);
+    if (m < mapN && (*(int **)(set + 0x14))[m] >= 0) { *handle = (*(int **)(set + 0x14))[m]; return 1; }   // known motion
+    unsigned char *info = *(unsigned char **)(set + 0xB4) + (size_t)m * 0x80;
+    int used = *(int *)(g_img + RVA_MP_USED), cap = *(int *)(g_img + RVA_MP_CAP), hn = *(int *)(set + 0x28);
+    if (!*(void **)(info + 0x68)) { Log("climb: motion %d has no data loaded", m); return 0; }
+    if (used >= cap || used != hn) { Log("climb: motion player has %d of %d places, the set lists %d - no room", used, cap, hn); return 0; }
+    if (m >= mapN) {
+        if (!((SizeFn)(g_img + RVA_INTARRAY_SIZE))(set + 0x14, m + 1)) return 0;
+        for (int i = mapN; i <= m; i++) (*(int **)(set + 0x14))[i] = -1;
+        *(int *)(set + 0x1C) = m + 1;
+    }
+    if (!((SizeFn)(g_img + RVA_INTARRAY_SIZE))(set + 0x20, hn + 1)) return 0;
+    int h = ((RegFn)(g_img + RVA_MP_REGISTER))(info);
+    if (h != hn) { Log("climb: motion player gave handle %d, expected %d", h, hn); return 0; }
+    (*(int **)(set + 0x20))[hn] = m; *(int *)(set + 0x28) = hn + 1;
+    (*(int **)(set + 0x14))[m] = h;
+    ((SetupFn)(g_img + RVA_MOTSET_SETUP))(set, h, m);
+    Log("climb: motion %d -> player handle %d (player now %d of %d)", m, h, *(int *)(g_img + RVA_MP_USED), cap);
+    *handle = h;
+    return 1;
+}
+
+// The coordinator plays a schema with a "controller" (the code that runs the motion): flag bit 0 = the controller
+// comes from the archetype object at record +8 (the file loader fills it in; AddSchema leaves 0), otherwise the
+// default one, which can't play a human motion (runs cl3/cl4: matched, but no plan). The humans' "stand" controller
+// built a plan but kept the idle (runs cl6-cl8, also with existing motions). Our records copy flag bit 0, archetype
+// and archetype object from a schema whose motion is seen to play through on the avatar: the hit flinch
+// ("receivewound"), else the death fall ("crumple, die").
+static int ClimbUseController(void *db, int first, int last)
+{
+    typedef unsigned char *(*TagTypeFn)(const char *, int);
+    typedef int (*MatchFn)(void *, int, void *, void **, int);
+    static const char *const sets[3][2] = { { "receivewound", NULL }, { "crumple", "die" }, { "stand", NULL } };
+    unsigned *use = NULL; int pick = -1;
+    for (int k = 0; k < 3; k++) {
+        int e[8] = { 0 }, n = 0;
+        for (int j = 0; j < 2 && sets[k][j]; j++) {
+            unsigned char *rec = ((TagTypeFn)(g_img + RVA_TAG_TYPE))(sets[k][j], 1);
+            e[n * 4] = rec ? *(int *)(rec + 0x18) : -1; n++;
+        }
+        struct { int *p; int n; int pad; } in = { e, n, 0 };
+        unsigned *st = NULL;
+        int ok = ((MatchFn)(*(void ***)db)[1])(db, 0, &in, (void **)&st, 0);
+        Log("climb: controller candidate '%s%s%s': match %d schema %d flags %X archetype %d object %d", sets[k][0], sets[k][1] ? ", " : "",
+            sets[k][1] ? sets[k][1] : "", ok, st ? (int)st[3] : -1, st ? st[0] : 0, st ? (int)st[1] : 0, st ? (int)st[2] : 0);
+        if (ok && st && (st[0] & 1) && !use) { use = st; pick = k; }
+    }
+    if (!use) { Log("climb: no human schema with a controller - partner climbing poses stay off"); return 0; }
+    unsigned char *recs = *(unsigned char **)((unsigned char *)db + 0x98);
+    unsigned char *set = *(unsigned char **)(g_img + RVA_MOTION_SET);
+    typedef int (*SizeFn)(void *, int);
+    for (int i = first; i < last; i++) {
+        unsigned *r = (unsigned *)(recs + (size_t)i * 0x30);
+        r[0] |= 1; r[1] = use[1]; r[2] = use[2];
+        // the record's second list: the motions' player handles (the file loader fills it, AddSchema doesn't; without
+        // it the maneuver ended as soon as it began - run cl11)
+        int *mot = *(int **)(r + 6), handle = -1;
+        if (!mot || r[8] < 1 || !ClimbMotionHandle(set, mot[0], &handle)) return 0;
+        if (!((SizeFn)(g_img + RVA_INTARRAY_SIZE))(r + 9, 1)) { Log("climb: no memory for a handle list"); return 0; }
+        **(int **)(r + 9) = handle; r[11] = 1;
+    }
+    Log("climb: schemas %d-%d use the controller of '%s' (schema %d)", first, last - 1, sets[pick][0], (int)use[3]);
+    return 1;
+}
+
+// Once after the setup: what the database answers for our tags (and "stand"), per actor, and what the motion set
+// loaded for our motions. The request is the one the matcher reads: {entries (16 bytes: id, value, flags, 0), count}.
+static void ClimbDiag(void *db)
+{
+    __try {
+        void **vt = *(void ***)db;
+        typedef unsigned char *(*TagTypeFn)(const char *, int);
+        typedef int (*MatchFn)(void *, int, void *, void **, int);
+        static const char *const names[3] = { "tfcclimb", "tfchang", "stand" };
+        int actors = *(int *)((unsigned char *)db + 0xA4);
+        for (int n = 0; n < 3; n++) {
+            unsigned char *rec = ((TagTypeFn)(g_img + RVA_TAG_TYPE))(names[n], 1);
+            int id = rec ? *(int *)(rec + 0x18) : -1;
+            char line[400]; int at = 0;
+            at += _snprintf_s(line + at, sizeof line - at, _TRUNCATE, "climb: match '%s' (id %d):", names[n], id);
+            for (int a = 0; a < actors && a < 9; a++) {
+                int e[4] = { id, 0, 0, 0 };
+                struct { int *p; int n; int pad; } in = { e, 1, 0 };
+                void *out = NULL;
+                int ok = ((MatchFn)vt[1])(db, a, &in, &out, 0);
+                int idx = -1;
+                if (ok && out) idx = (int)(((unsigned char *)out - *(unsigned char **)((unsigned char *)db + 0x98)) / 0x30);
+                at += _snprintf_s(line + at, sizeof line - at, _TRUNCATE, " a%d=%s", a, ok ? (idx >= 0 ? "" : "?") : "-");
+                if (ok) at += _snprintf_s(line + at, sizeof line - at, _TRUNCATE, "%d", idx);
+            }
+            Log("%s", line);
+        }
+        unsigned char *set = *(unsigned char **)(g_img + RVA_MOTION_SET);
+        unsigned cnt = *(unsigned *)(set + 0x10);
+        unsigned char *arr = *(unsigned char **)(set + 0xB4);
+        for (unsigned m = cnt >= 3 ? cnt - 3 : 0; m < cnt; m++) {
+            unsigned char *e = arr + (size_t)m * 0x80;
+            unsigned char *inf = *(unsigned char **)(set + 8) + (size_t)m * 0x18;
+            Log("climb: motion %u: loaded info type %d sig %X frames %.1f fps %d name '%.12s' | cached type %d blend %u len %.2f",
+                m, *(int *)e, *(unsigned *)(e + 4), *(float *)(e + 8), *(int *)(e + 12), (const char *)(e + 0x14),
+                *(int *)inf, *(unsigned short *)(inf + 4), *(float *)(inf + 0x14));
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) { Log("climb: diagnosis faulted"); }
+}
+
+// Called by GhostTagsHook for player ghosts (game thread): 1 when the climbing schemas are in the database.
+static int ClimbReady(void)
+{
+    if (g_climbState < 0) return 0;
+    void *db = NULL;
+    __try { db = *(void **)(g_img + RVA_MOTION_DB); } __except (EXCEPTION_EXECUTE_HANDLER) { db = NULL; }
+    if (!db) return 0;
+    if (g_climbState == 1 && db == g_climbDb && *(int *)((unsigned char *)db + 0xA0) >= g_climbCount) return 1;
+    if (g_climbState == 1) Log("climb: the motion database was loaded again - adding the climbing motions again");
+    g_climbState = 0;
+    double now = (double)GetTickCount64();
+    if (now - g_climbTried < 5000) return 0;   // a failed try isn't repeated every frame
+    g_climbTried = now;
+    int ok = 0;
+    __try {
+        void **vt = *(void ***)db;
+        void *set = *(void **)(g_img + RVA_MOTION_SET);
+        if (!set || !MotFnOk(vt, 2, MOT_CHK_TAGID, sizeof MOT_CHK_TAGID, "GetTagId") || !MotFnOk(vt, 6, MOT_CHK_REGTAG, sizeof MOT_CHK_REGTAG, "RegisterTag")
+            || !MotFnOk(vt, 7, MOT_CHK_ADDSCH, sizeof MOT_CHK_ADDSCH, "AddSchema") || !MotFnOk(*(void ***)set, 19, MOT_CHK_GETADD, sizeof MOT_CHK_GETADD, "GetOrAddMotion")) {
+            g_climbState = -1;
+            return 0;
+        }
+        unsigned char *tagdb = *(unsigned char **)((unsigned char *)db + 0xA8);
+        if (!tagdb || !MotFnOk(*(void ***)tagdb, 2, MOT_CHK_ADDINFO, sizeof MOT_CHK_ADDINFO, "AddTagInfo")
+            || !MotFnOk(*(void ***)tagdb, 7, MOT_CHK_REBITS, sizeof MOT_CHK_REBITS, "RebuildActionTags")) { g_climbState = -1; return 0; }
+        void **tvt = *(void ***)tagdb;
+        int actors = *(int *)((unsigned char *)db + 0xA4);
+        typedef int (*GetTagIdFn)(void *, const char *, int *);
+        typedef void (*RegTagFn)(void *, const char *, void *);
+        typedef int (*AddInfoFn)(void *, void *);
+        typedef void (*RebitsFn)(void *, void *);
+        typedef unsigned char *(*TagTypeFn)(const char *, int);
+        {   // the info of a few tags, for the record: {int flag (1 = action tag), float weight}
+            static const char *const look[] = { "Locomote", "Stand", "Direction" };
+            int ntags = *(int *)(tagdb + 0x20);
+            for (int i = 0; i < 3; i++) {
+                char nm[16]; int k = -1; MotName(nm, look[i]);
+                if (((GetTagIdFn)vt[2])(db, nm, &k) && k >= 0 && k < ntags) {
+                    unsigned char *e = *(unsigned char **)(tagdb + 0x18) + (size_t)k * 8;
+                    Log("climb: tag %s = %d, info %d / %.3f", look[i], k, *(int *)e, *(float *)(e + 4));
+                }
+            }
+        }
+        static const char *const ours[2] = { "TfcClimb", "TfcHang" };
+        int raw[2] = { -1, -1 }, rt[2] = { -1, -1 };
+        unsigned char act[8]; int one = 1; float w0 = 0.0f; memcpy(act, &one, 4); memcpy(act + 4, &w0, 4);   // as Stand / Locomote
+        unsigned char *map = (unsigned char *)db + 0x40;   // the database's tag names: +4 first id, +8 entries, +0x10 count
+        for (int i = 0; i < 2; i++) {
+            char nm[16]; MotName(nm, ours[i]);
+            ((RegTagFn)vt[6])(db, nm, act);
+            ((GetTagIdFn)vt[2])(db, nm, &raw[i]);
+            unsigned char *rec = ((TagTypeFn)(g_img + RVA_TAG_TYPE))(nm, 1);
+            rt[i] = rec ? *(int *)(rec + 0x18) : -1;
+            int base = *(int *)(map + 4), cnt = *(int *)(map + 0x10);
+            unsigned char *entry = (raw[i] >= base && raw[i] - base < cnt) ? (*(unsigned char ***)(map + 8))[raw[i] - base] : NULL;
+            if (!entry || _strnicmp((const char *)entry, ours[i], 15) != 0 || rt[i] < 0) {
+                Log("climb: tag %s: name entry %p, registry id %d - partner climbing poses stay off", ours[i], entry, rt[i]);
+                g_climbState = -1; return 0;
+            }
+            *(int *)(entry + 0x10) = rt[i];   // AddSchema reads the key's id here
+        }
+        {   // AddSchema adds the key's weight from the tag info array BY ID: grow it past the registry ids
+            int need = (rt[0] > rt[1] ? rt[0] : rt[1]) + 1, grew = 0;
+            unsigned char none[8] = { 0 };
+            while (*(int *)(tagdb + 0x20) < need && grew < 4096) { ((AddInfoFn)tvt[2])(tagdb, none); grew++; }
+            if (*(int *)(tagdb + 0x20) < need) { Log("climb: tag info array stuck at %d (need %d)", *(int *)(tagdb + 0x20), need); g_climbState = -1; return 0; }
+            // the table of action tags is built once at load and sized to the largest id: rebuild it with ours in
+            ((RebitsFn)tvt[7])(tagdb, (unsigned char *)db + 0x78);
+            Log("climb: %d actors, %d schemas; TfcClimb raw %d -> id %d, TfcHang raw %d -> id %d; tag info grown by %d",
+                actors, *(int *)((unsigned char *)db + 0xA0), raw[0], rt[0], raw[1], rt[1], grew);
+        }
+        if (actors < 1) { g_climbState = -1; return 0; }
+        int first = *(int *)((unsigned char *)db + 0xA0);
+        char mClimb[16] = "tfcclimb", mHang[16] = "tfcchold";
+        {   // test only: Saved Games\tfcoop_climbmot.txt "<motion> <motion>" plays other (existing) motions for the two tags
+            char path[MAX_PATH], *t = NULL; DWORD n = 0;
+            _snprintf_s(path, sizeof path, _TRUNCATE, "%s\\tfcoop_climbmot.txt", g_savedGames);
+            if (ReadWholeFile(path, &t, &n)) {
+                if (sscanf_s(t, "%15s %15s", mClimb, (unsigned)sizeof mClimb, mHang, (unsigned)sizeof mHang) == 2) Log("climb: TEST motions %s / %s", mClimb, mHang);
+                free(t);
+            }
+        }
+        ok = MotAddOne(db, vt, "TfcClimb", mClimb, 30, actors);
+        ok = MotAddOne(db, vt, "TfcHang", mHang, 60, actors) && ok;
+        ok = ok && ClimbUseController(db, first, *(int *)((unsigned char *)db + 0xA0));
+    } __except (EXCEPTION_EXECUTE_HANDLER) { Log("climb: adding the climbing motions faulted - partner climbing poses stay off"); g_climbState = -1; return 0; }
+    if (!ok) { g_climbState = -1; Log("climb: the database didn't take the climbing schemas - partner climbing poses stay off"); return 0; }
+    g_climbDb = db; g_climbCount = *(int *)((unsigned char *)db + 0xA0); g_climbState = 1;
+    ClimbDiag(db);
+    return 1;
+}
+
+// v30: a climbing partner's avatar faces what it climbs. The engine turns a player ghost to the partner's view, so
+// looking round on a ladder turned the avatar away from it (hands-on run crh2). The mission script sends the
+// nearest ladder or rope to the partner's avatar (tfcoop_climbto x y, or "-"); while the ghost is in climbing mode
+// its headings are set toward it: a ghost state (received +0x0C, predicted +0x3C) has the heading as a 16-bit angle
+// at +0x1C (0 = +x, counter-clockwise) and its turn rate at +0x1A (steering 0x1918D0). Set in GhostTagsHook (each
+// frame, after the steering) and after every received heartbeat (GhostRecvWrap), so the view never shows through.
+static volatile int g_climbToOn;
+static volatile float g_climbToX, g_climbToY;
+static void __cdecl CmdClimbTo(const char *arg)
+{
+    float x = 0, y = 0;
+    if (arg && sscanf_s(arg, "%f %f", &x, &y) == 2) { g_climbToX = x; g_climbToY = y; g_climbToOn = 1; }
+    else g_climbToOn = 0;
+}
+static void ClimbFace(unsigned char *g)
+{
+    if (!g_climbToOn || g[0x2C] != 3) return;
+    float *pp = (float *)(g + 0x3C);
+    float dx = g_climbToX - pp[0], dy = g_climbToY - pp[1];
+    if (dx * dx + dy * dy < 0.0025f) return;   // right on the line: keep what it has
+    unsigned short h = (unsigned short)(int)(atan2((double)dy, (double)dx) * (65536.0 / 6.283185307179586));
+    *(unsigned short *)(g + 0x58) = h; *(short *)(g + 0x56) = 0;   // predicted
+    *(unsigned short *)(g + 0x28) = h; *(short *)(g + 0x26) = 0;   // received
+}
+
+typedef char *(*GhostTagsFn)(unsigned char *, int);
+static GhostTagsFn g_ghostTagsOrig;   // the original picker (its first bytes in our trampoline, then a jump back)
+static volatile unsigned long g_climbPoses;
+
 static ULONG_PTR __cdecl GhostTagsHook(unsigned char *g, int motionDone)
 {
     if ((*(unsigned *)(g + 8) & 3) != 3) {   // an AI's ghost
@@ -1715,6 +2074,22 @@ static ULONG_PTR __cdecl GhostTagsHook(unsigned char *g, int motionDone)
             return 0;
         }
         if (g_avHold && g_avTags[0]) return motionDone ? (ULONG_PTR)g_avTags : 1;
+        // v30: climbing (player mode 3): the original says "stand" or "locomote, climbing"; ours instead
+        if (g[0x2C] == 3) ClimbFace(g);   // v30
+        if (ClimbReady() && g[0x2C] == 3 && g_ghostTagsOrig) {
+            const char *o = g_ghostTagsOrig(g, motionDone);
+            if (!o) return 1;
+            // the game's moving / still flickers while climbing (run crh3: 0.2-0.6 s apart) and every change restarts the
+            // motion with a blend: the loop goes on until half a second without "moving"
+            static ULONGLONG lastMove;
+            ULONGLONG now = GetTickCount64();
+            if (strstr(o, "locomote")) lastMove = now;
+            const char *t = (now - lastMove < 500) ? "tfcclimb" : "tfchang";
+            static const char *last;   // the game asks every frame; the log only when the pose changes
+            if (t != last && ++g_climbPoses <= 200) Log("climb: avatar %d plays '%s' (the game asked '%s')", *(int *)g, t, o);
+            last = t;
+            return (ULONG_PTR)t;
+        }
         return 0;
     }
     if (g[0x7C] == 0x77) return 1;                                    // already fallen: nothing new
@@ -1743,6 +2118,7 @@ static int InstallGhostTagsHook(unsigned char *img)
     *p++ = 0x31; *p++ = 0xC0;                                                       // xor eax,eax (NULL: no new motion)
     *p++ = 0xC3;                                                                    // ret
     *p++ = 0x90; *p++ = 0x90;                                                       // (pad to keep the jz target simple)
+    g_ghostTagsOrig = (GhostTagsFn)p;                                               // v30: the original, callable
     memcpy(p, GTAGS_BYTES, sizeof GTAGS_BYTES); p += sizeof GTAGS_BYTES;            // original: the 5 pushes
     *p++ = 0xFF; *p++ = 0x25; *(int *)p = 0; p += 4;
     *(unsigned long long *)p = (unsigned long long)(ULONG_PTR)(at + sizeof GTAGS_BYTES); p += 8;
@@ -2176,7 +2552,7 @@ static DWORD WINAPI Worker(LPVOID unused)
     if (FlagFile("tfcoop_noloop400.txt")) Log("loop: 0x400 sender disabled by flag file (old hand-copied path)");
     else if (!(g_loop400 = InstallLoopHook(img))) strcat_s(missing, sizeof missing, " network loop,");
     if (FlagFile("tfcoop_nodeathgate.txt")) Log("death: EndMission gate disabled by flag file");
-    else { if (!InstallEndMissionGate(img)) strcat_s(missing, sizeof missing, " mission end,"); InstallGhostTagsHook(img); }
+    else { if (!InstallEndMissionGate(img)) strcat_s(missing, sizeof missing, " mission end,"); InstallGhostTagsHook(img); InstallClimbMotions(img); }
     if (missing[0]) {
         missing[strlen(missing) - 1] = 0;
         Log("start-up: required hooks missing:%s", missing);
@@ -2510,6 +2886,7 @@ static void __cdecl GhostRecvWrap(int obj, int seq, int standOn, void *msg, shor
     unsigned type = *(unsigned *)(g + 8) & 3;
     if (type != 1 && type != 3) return;   // AIs and players (objects bounce and roll: left alone)
     float *recv = (float *)(g + 0x0C), *pp = (float *)(g + 0x3C), *pv = (float *)(g + 0x48);
+    if (type == 3) ClimbFace(g);   // v30: a climbing partner keeps facing the ladder or rope
     if (memcmp(recv, pp, 12) != 0) return;   // an older heartbeat it turned away: the prediction wasn't replaced
     for (int i = 0; i < 3; i++) pp[i] += pv[i] * lead;
     if (++g_recvComp == 1) Log("ghost: first received heartbeat moved on by its age (%.0f ms, obj %d)", lead * 1000.0f, obj);
@@ -3258,7 +3635,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
             OpenLog();
             g_verbose = viaArg || FlagFile("tfcoop_debug.txt");   // v19: before the first lines (the log limit reads it)
             unsigned char *img = (unsigned char *)GetModuleHandleW(NULL);
-            Log("tfcoop proxy v29 loaded (%s), image base %p", viaMod ? "tfcoop mod enabled" : "-multiplayer", img);
+            Log("tfcoop proxy v30 loaded (%s), image base %p", viaMod ? "tfcoop mod enabled" : "-multiplayer", img);
             Log("start-up: Saved Games folder %s", SaveDir());
             int ok = 1;
             // the engine stops at start-up with an error dialog when it mounts a <game>\local that isn't there

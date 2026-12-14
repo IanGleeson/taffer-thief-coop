@@ -130,6 +130,15 @@ enum {
     SIG_RVA_GHOST_LOCAL_HASH,
     SIG_RVA_LAN_STR,
     SIG_RVA_FLOAT_0P2,
+    SIG_RVA_MOTION_SET,
+    SIG_RVA_MOTION_DB,
+    SIG_RVA_TAG_TYPE,
+    SIG_RVA_MP_REGISTER,
+    SIG_RVA_MP_USED,
+    SIG_RVA_MP_CAP,
+    SIG_RVA_INTARRAY_SIZE,
+    SIG_RVA_MOTSET_SETUP,
+    SIG_RVA_MOTSET_BUILDMAP,
     SIG_COUNT
 };
 
@@ -261,6 +270,15 @@ static const TfcSig g_sigDefs[SIG_COUNT] = {
     { "RVA_GHOST_LOCAL_HASH", 0, 1, 0, "48 8D 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B 44 24 28 48 85 C0 74 49 48 39 38", 3, 7, 0, "48 8D 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B 44 24 28 48 85 C0 74 47 48 83 38 00 74 41 8B 5F 58", 3, 7, 0x5890Du, 0x5A228u, 0x19C9200u },
     { "RVA_LAN_STR", 0, 1, 0, "48 8D 3D ?? ?? ?? ?? 48 8B D7 48 8D 0D ?? ?? ?? ??", 3, 7, 0, "48 8D 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B D8 48 8D 50 01 48 3B 94 24 98 00 00 00 76 10 41 B1 01 45 33 C0 48 8D 4C 24 78 E8 ?? ?? ?? ?? 48 8D 15 ?? ?? ?? ?? 4C 8B C3", 3, 7, 0x5B56u, 0x1628C0u, 0xC2C28Cu },
     { "RVA_FLOAT_0P2", 0, 1, 0, "F3 0F 10 05 ?? ?? ?? ?? 0F 28 CE 41 0F 54 CD 0F 2F C1", 4, 8, 0, "F3 44 0F 10 1D ?? ?? ?? ?? 44 0F 29 64 24 60 45 0F 57 E4", 5, 9, 0x16E738u, 0x1915D9u, 0xDAE24Cu },
+    { "RVA_MOTION_SET", 0, 1, 0, "48 83 C4 20 5F 48 FF 60 30 48 8B 0D ?? ?? ?? ??", 12, 16, 0, "48 8B 0D ?? ?? ?? ?? 48 85 C9 74 0A 48 8B 01 BA 01 00 00 00 FF 10 48 8B 0D ?? ?? ?? ?? 33 DB", 3, 7, 0x3F074u, 0x3F1CEu, 0xF71D230u },
+    { "RVA_MOTION_DB", 0, 1, 0, "48 8B 1D ?? ?? ?? ?? 33 F6 48 8B 8B A8 00 00 00", 3, 7, 0, "48 8B 0D ?? ?? ?? ?? 33 DB 48 89 1D ?? ?? ?? ?? 48 85 C9 74 0A", 3, 7, 0x3F092u, 0x3F1E4u, 0xF71D238u },
+    { "RVA_TAG_TYPE", 0, 0, 0, "40 55 41 57 48 83 EC 48 44 8B FA 48 8B E9 4C 8B C1", 0, 0, 0, 0, 0, 0, 0x485A20u, 0, 0x485A20u },
+    { "RVA_MP_REGISTER", 0, 0, 0, "4C 63 05 ?? ?? ?? ?? 44 3B 05 ?? ?? ?? ?? 7D 67", 0, 0, 0, 0, 0, 0, 0x94CC90u, 0, 0x94CC90u },
+    { "RVA_MP_USED", 0, 1, 0, "3B 35 ?? ?? ?? ?? 0F 29 70 E8 0F 28 F2 0F 8F ?? ?? ?? ??", 2, 6, 0, "3B 05 ?? ?? ?? ?? 0F 8D ?? ?? ?? ?? 41 3B C5 0F 84 ?? ?? ?? ??", 2, 6, 0x43B6Du, 0x47F27u, 0xF74C4F8u },
+    { "RVA_MP_CAP", 0, 1, 0, "89 0D ?? ?? ?? ?? 44 0F 29 40 C8 48 C1 E3 07 44 0F 29 48 B8", 2, 6, 0, "3B 05 ?? ?? ?? ?? 7D 67 0F 10 01 48 8B 05 ?? ?? ?? ??", 2, 6, 0x94C6B0u, 0x94CC98u, 0xF74C4C0u },
+    { "RVA_INTARRAY_SIZE", 0, 0, 0, "40 53 48 83 EC 20 8B 41 08 83 C2 03 83 C0 03 83 E2 FC 83 E0 FC 48 8B D9 3B C2 74 3C 48 8B 09 85 D2 74 26 8D 14 95 00 00 00 00", 0, 0, 0, 0, 0, 0, 0x48DD0u, 0, 0x48DD0u },
+    { "RVA_MOTSET_SETUP", 0, 0, 0, "48 89 5C 24 18 48 89 6C 24 20 56 41 54 41 55 41 56", 0, 0, 0, 0, 0, 0, 0x56900u, 0, 0x56900u },
+    { "RVA_MOTSET_BUILDMAP", 0, 0, 0, "40 53 56 57 41 54 41 57 48 83 EC 40 48 63 59 40", 0, 0, 0, 0, 0, 0, 0x56AB0u, 0, 0x56AB0u },
 };
 
 static unsigned g_rva[SIG_COUNT];
@@ -389,3 +407,12 @@ static unsigned g_rva[SIG_COUNT];
 #define RVA_GHOST_LOCAL_HASH (g_rva[SIG_RVA_GHOST_LOCAL_HASH])
 #define RVA_LAN_STR (g_rva[SIG_RVA_LAN_STR])
 #define RVA_FLOAT_0P2 (g_rva[SIG_RVA_FLOAT_0P2])
+#define RVA_MOTION_SET (g_rva[SIG_RVA_MOTION_SET])
+#define RVA_MOTION_DB (g_rva[SIG_RVA_MOTION_DB])
+#define RVA_TAG_TYPE (g_rva[SIG_RVA_TAG_TYPE])
+#define RVA_MP_REGISTER (g_rva[SIG_RVA_MP_REGISTER])
+#define RVA_MP_USED (g_rva[SIG_RVA_MP_USED])
+#define RVA_MP_CAP (g_rva[SIG_RVA_MP_CAP])
+#define RVA_INTARRAY_SIZE (g_rva[SIG_RVA_INTARRAY_SIZE])
+#define RVA_MOTSET_SETUP (g_rva[SIG_RVA_MOTSET_SETUP])
+#define RVA_MOTSET_BUILDMAP (g_rva[SIG_RVA_MOTSET_BUILDMAP])
