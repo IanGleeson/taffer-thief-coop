@@ -3718,6 +3718,55 @@ function TfcUseRealTick(plr)
     if (t == 44) say("done");
 }
 
+// test=usekeyc (v35): the client uses a key on a hosted door (coop_run `menu quiet usekeyc test=usekeyc`).
+//   t8  both: a locked door LK and a key K that fits it (as test=autotool finds them); the client gets its own new key
+//       with K's KeySrc (TfcMarkTools makes it a local tool) and stands 3.4 ft from LK facing it; the host watches
+//   t10 client: key in hand ("keytest: phase 1": the harness clicks Use)
+//   t14 both: LK locked? ("keytest: after key")   t15 client: hand emptied ("phase 2": the harness clicks Use: open)
+//   t19 both: LK open? ("keytest: after open")    t21 "keytest: done"
+function TfcKeyTestTick(plr)
+{
+    local me = TfcMe(), t = ::TfcNet.tick, P = (::TFC_TEST == "usekeyh") ? 1 : 2;   // the key user (usekeyh: the host, as a control)
+    if (!("keytest" in ::TfcNet)) ::TfcNet.keytest <- { LK = 0, K = 0, mine = 0 };
+    local U = ::TfcNet.keytest;
+    local say = function(s) { TfcSlog("keytest: " + s); };
+    local face = function(from, to) { return vector(0, 0, atan2(to.y - from.y, to.x - from.x) * 57.29578); };
+    local doorS = function() { return U.LK ? format("door %d locked %s state %d", U.LK, Property.Get(U.LK, "Locked") + "", Door.GetDoorState(U.LK)) : "no door"; };
+    if (t == 8) {
+        local doors = [];
+        for (local i = 2; i < 12000; i++)
+            if (Object.Exists(i) && Object.InheritsFrom(i, "Door") && Property.Possessed(i, "Locked") && Property.Get(i, "Locked")) doors.append(i);
+        for (local i = 2; i < 12000 && !U.K; i++) {
+            if (!Object.Exists(i) || !Property.Possessed(i, "KeySrc") || Object.InheritsFrom(i, "Creature")) continue;
+            foreach (d in doors) if (Key.TryToUseKey(i, d, eKeyUse.kKeyUseCheck)) { U.K = i; U.LK = d; break; }
+        }
+        if (!U.LK) { say("no key that fits a locked door"); return; }
+        local sz = vector(1, 4, 7);
+        try { sz = Property.Get(U.LK, "PhysDims", "Size"); } catch (e) { TfcQuiet(e, __WHERE__); }
+        local thin = (sz.x <= sz.y) ? vector(1, 0, 0) : vector(0, 1, 0), wide = (sz.x <= sz.y) ? vector(0, 1, 0) : vector(1, 0, 0);
+        local c = Object.Position(U.LK), a = Object.ObjectToWorld(U.LK, thin) - c, w = Object.ObjectToWorld(U.LK, wide) - c;
+        a.z = 0; w.z = 0; a = a / a.Length(); w = w / w.Length();
+        if ((Object.Position(plr) - (c + a)).Length() > (Object.Position(plr) - (c - a)).Length()) a = a * -1.0;
+        local cs = c + a * 3.4 + vector(0, 0, 0.5), hs = c + a * 7.0 + w * 2.5 + vector(0, 0, 0.5);
+        if (me == P) {
+            Object.Teleport(plr, cs, face(cs, c));
+            U.mine = Object.Create(Object.Archetype(U.K));
+            Property.CopyFrom(U.mine, "KeySrc", U.K);
+            Container.Add(U.mine, plr, 0, 1);
+            Object.AddMetaProperty(U.mine, "TFC_MsgProbe");   // every message the key gets, logged
+        } else Object.Teleport(plr, hs, face(hs, cs));
+        say(format("key %d (%s) fits %s; hosted door %s", U.K, Object.GetName(Object.Archetype(U.K)), doorS(), Object.HasMetaProperty(U.LK, "TFC_FrobClaim") + ""));
+    }
+    if (t == 10 && me == P && U.mine) {
+        DarkUI.InvSelect(U.mine);
+        say("phase 1: key in hand " + TfcAtHand() + ", fits " + Key.TryToUseKey(U.mine, U.LK, eKeyUse.kKeyUseCheck) + ", local tool " + Object.HasMetaProperty(U.mine, "TFC_LocalTool"));
+    }
+    if (t == 14) say("after key: " + doorS());
+    if (t == 15) { if (me == P) Debug.Command("clear_item"); say("phase 2"); }
+    if (t == 19) say("after open: " + doorS());
+    if (t == 21) say("done");
+}
+
 function TfcAvAnimTick(plr)
 {
     local me = TfcMe(), t = ::TfcNet.tick;
@@ -4194,7 +4243,7 @@ class ZZCoopNet extends SqRootScript
                         Object.Teleport(self, Object.ObjectToWorld(self, vector(8.0, 0, 0)), Object.Facing(self));
                         TfcSlog("hud test: client stepped 8 ft ahead");
                     } else if (::TFC_TEST == "hud") { ::TfcNet.hudPhase <- 0; ::TfcNet.hudH <- Object.Facing(self).z; }
-                } else if (::TFC_TEST != "econ" && ::TFC_TEST.find("combat") != 0 && ::TFC_TEST.find("extras") != 0 && ::TFC_TEST != "kit" && ::TFC_TEST != "testbed" && ::TFC_TEST.find("modshots") != 0 && ::TFC_TEST.find("carry") != 0 && ::TFC_TEST.find("stats") != 0 && ["avanim", "skins", "swings", "carrylook", "carryfit", "carrypose", "carryshow", "probe17", "probe17b", "probe17c", "probe18", "probe18b", "climbpose", "climbreal", "climbrope", "spread", "twinpick", "carrybow", "carryhead", "usepose", "usereal", "usepickc"].find(::TFC_TEST) == null) TfcPlaceTest(self, ::TFC_TEST);
+                } else if (::TFC_TEST != "econ" && ::TFC_TEST.find("combat") != 0 && ::TFC_TEST.find("extras") != 0 && ::TFC_TEST != "kit" && ::TFC_TEST != "testbed" && ::TFC_TEST.find("modshots") != 0 && ::TFC_TEST.find("carry") != 0 && ::TFC_TEST.find("stats") != 0 && ["avanim", "skins", "swings", "carrylook", "carryfit", "carrypose", "carryshow", "probe17", "probe17b", "probe17c", "probe18", "probe18b", "climbpose", "climbreal", "climbrope", "spread", "twinpick", "carrybow", "carryhead", "usepose", "usereal", "usepickc", "usekeyc", "usekeyh"].find(::TFC_TEST) == null) TfcPlaceTest(self, ::TFC_TEST);
             }
             if (("hudPhase" in ::TfcNet) && ::TfcNet.hudPhase < 4 && ::TfcNet.tick >= 11 + 3 * ::TfcNet.hudPhase) {
                 local ph = ++::TfcNet.hudPhase;
@@ -4213,6 +4262,7 @@ class ZZCoopNet extends SqRootScript
             if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "autotool") try { TfcAutoToolTick(self); } catch (e) { TfcNetLog("ERROR (autotool test): " + e); }
             if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "climbreal") try { TfcClimbRealTick(self); } catch (e) { TfcSlog("climbreal error " + e); }
             if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "climbrope") try { TfcClimbRopeTick(self); } catch (e) { TfcSlog("climbrope error " + e); }
+            if (("TFC_TEST" in getroottable()) && (::TFC_TEST == "usekeyc" || ::TFC_TEST == "usekeyh")) try { TfcKeyTestTick(self); } catch (e) { TfcSlog("keytest error " + e); }   // v35
             if (("TFC_TEST" in getroottable()) && (::TFC_TEST == "usereal" || ::TFC_TEST == "usepickc")) try { TfcUseRealTick(self); } catch (e) { TfcSlog("usereal error " + e); }   // v34
             if (("TFC_TEST" in getroottable()) && ["avanim", "skins", "swings", "carrylook", "carryfit", "carrypose", "carryshow", "probe17", "probe17b", "probe17c", "probe18", "probe18b", "climbpose", "carrybow", "carryhead", "usepose"].find(::TFC_TEST) != null) try { TfcAvAnimTick(self); } catch (e) { TfcSlog("avanim error " + e); }
             if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "testbed" && ::TfcNet.tick == 8) try { TfcTestbed(self); } catch (e) { TfcNetLog("ERROR (testbed): " + e); }

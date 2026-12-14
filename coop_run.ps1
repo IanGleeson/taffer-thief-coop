@@ -449,6 +449,18 @@ try {
       }
     }
     WaitLog $A $markA 'avanim: done' 20 'done'
+  } elseif ($args -contains 'usekeyc' -or $args -contains 'usekeyh') {
+    # v35, with test=usekeyc: the client uses a key on a hosted door (one Use click with the key in hand), then opens it;
+    # test=usekeyh (+ coop_run usekeyh): the host does it (a control: the host owns the door)
+    if ($args -contains 'usekeyh') { $P = $A; $W = $B } else { $P = $B; $W = $A }
+    $markP = tgLogSize "tfcoop_$P.log"
+    WaitLog $P $markP 'keytest: phase 1' 40 'key in hand'
+    Start-Sleep -Milliseconds 600; Shot $P 'uk_user0'; Shot $W 'uk_watch0'
+    $r = TgP $P rdown; Start-Sleep -Milliseconds 700; Shot $P 'uk_user1h'; Start-Sleep -Milliseconds 800; $r = TgP $P rup; Start-Sleep -Milliseconds 700; Shot $P 'uk_user1'; Shot $W 'uk_watch1'   # held 1.5 s (a 150 ms click left the key on the tool cursor, uk1-uk3)
+    WaitLog $P $markP 'keytest: phase 2' 30 'hand emptied'
+    Start-Sleep -Milliseconds 500
+    $r = TgP $P rhold 120; Start-Sleep -Milliseconds 1500; Shot $P 'uk_user2'; Shot $W 'uk_watch2'
+    WaitLog $P $markP 'keytest: done' 30 'done'
   } elseif ($args -contains 'usereal' -or $args -contains 'usepickc') {
     # v34, with test=usereal: the HOST picks a lock (Use held ~5 s twice), opens the door and takes a flash bomb
     # (pictures of the client's view of the host's avatar), then the client swims in Bafford's cellar water (the host's
