@@ -1,4 +1,4 @@
-TAFFER'S CO-OP  0.8.0  (experimental)
+TAFFER'S CO-OP  0.8.1  (experimental)
 =====================================
 
 WHAT IT DOES
@@ -127,8 +127,9 @@ PLAYING
     side. You see and hear their sword swings, blackjack blows and bow
     shots, and see them flinch when they are hurt. When they draw the bow
     they aim it where they look, up or down. A body they carry lies over
-    their shoulder, and on a ladder or rope they climb hand over hand,
-    facing it. In water they tread water or swim. At a lock they crouch and
+    their shoulder, and on a ladder they climb hand over hand, facing it.
+    On a rope or vine they hold on above their head and grip it with their
+    legs. In water they tread water or swim. At a lock they crouch and
     work at it, and you see the lock's handle turn as they pick it. They
     reach out when they open a door, pull a lever or pick something up.
   - Co-op messages (who you're waiting for, the host being in a menu, the

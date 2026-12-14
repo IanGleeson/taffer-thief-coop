@@ -13,6 +13,9 @@ Holding the bow (the archers' own idle holds it sideways past the leg):
 Swimming (v34; the game shows a swimming player as standing or walking):
   tfctread  still in the water: upright, arms sculling, legs pedalling (loops)
   tfcswim   moving: breaststroke, the body tipped forward, head up (loops)
+Climbing a rope (v36; the ladder motions are make_climb.py's):
+  tfcrope   hand over hand up the rope, the legs drawn up and clamping it between the feet (loops)
+  tfcropeh  hanging on: hands one above the other, the rope clamped between the feet (loops)
 Using things (v34):
   tfcpick   picking a lock at waist height (a door): knees bent, leaning in, both hands at the lock (loops)
   tfcpickl  picking a low lock (a chest): kneeling on the right knee (loops)
@@ -263,6 +266,9 @@ def main():
 
     # v34: swimming, picking a lock, reaching for something (functions below the preview section)
     write_swim_use(tmi, comps, base)
+    # v36: climbing a rope (hands on it, the rope between the feet)
+    for name, (fr, ps) in build_rope(base).items():
+        mc.write_motion(name, tmi, comps, fr, ps)
 
 
 # --- preview: stick figures (python make_poses.py preview <out.png>; needs Pillow, so not under -I) ---------------
@@ -606,6 +612,98 @@ def preview_use(out):
     print('preview:', out)
 
 
+# --- v36: climbing a rope ------------------------------------------------------------------------------------------
+# The rope hangs ROPE_X ft in front of the butt (the avatar faces it: tfcoop_climbto). Each hand grips it and slides
+# down as the body rises, then lets go and reaches up past the other hand, a little to the side; the legs inchworm:
+# knees drawn up with the feet off the rope, then the feet clamp it and push down.
+ROPE_X = 0.95
+ROPE_TOP, ROPE_LOW = 2.5, 1.35       # wrist heights: reaching up over the head / gripping at chest height
+
+
+def rope_pose(base, hl, hr, feet_z, drawn, side_l=0.0, side_r=0.0, out_l=0.0, out_r=0.0):
+    """Hands at wrist heights hl / hr (moved off the rope by side / out while they travel up), the feet at feet_z
+    (drawn: 0 legs long, 1 knees up)."""
+    r = dict(base)
+    lean(r, 4.0)
+    neck(r, base, -12.0)   # looking up the rope a little
+    pos = (0.0, 0.0, 0.0)
+    for side, h, sd, out in ((L, hl, side_l, out_l), (R, hr, side_r, out_r)):
+        s = 1 if side == L else -1
+        arm_to(r, pos, side, (ROPE_X - 0.1 - out, s * (0.05 + sd), h), (0.3, s * 0.8, -0.5))
+    for side in (L, R):
+        s = 1 if side == L else -1
+        knee = (1.0, s * (0.3 + 0.4 * drawn), 0.2 + 0.6 * drawn)
+        leg_to(r, pos, side, (ROPE_X - 0.2 - 0.25 * drawn, s * 0.09, feet_z), knee)
+        foot_to(r, side, vnorm((0.35, -s * 0.35, -0.87)))   # toes down and in, round the rope
+    return r
+
+
+def build_rope(base):
+    out = {}
+    # hanging on: left hand up, right hand at the chest, feet clamping; a slow breath
+    fr = []
+    for k in range(60):
+        b = 0.5 - 0.5 * math.cos(2 * math.pi * k / 60)
+        fr.append(rope_pose(base, ROPE_TOP - 0.05 * b, ROPE_LOW + 0.35, -2.25 + 0.03 * b, 0.25))
+    out['tfcropeh'] = (fr, [(0.0, 0.0, 0.0)] * 60)
+    # climbing: one full cycle = a reach with each hand (1.2 s)
+    n = 36
+    fr, ps = [], []
+
+    def hand(ph):   # ph 0..1: grip (slide down) for 0..0.6, reach up for 0.6..1
+        if ph < 0.6:
+            return ROPE_TOP - (ROPE_TOP - ROPE_LOW) * (ph / 0.6), 0.0, 0.0
+        u = ease((ph - 0.6) / 0.4)
+        a = math.sin(math.pi * u)
+        return ROPE_LOW + (ROPE_TOP - ROPE_LOW) * u, 0.18 * a, 0.12 * a
+    for k in range(n):
+        t = k / n
+        hl, sl, ol = hand(t)
+        hr, sr, orr = hand((t + 0.5) % 1.0)
+        # legs: drawn up (feet off) in the first half, clamp and push down in the second
+        if t < 0.5:
+            d = ease(t / 0.5)
+            fz = -2.35 + 0.75 * d
+        else:
+            d = 1 - ease((t - 0.5) / 0.5)
+            fz = -2.35 + 0.75 * d
+        fr.append(rope_pose(base, hl, hr, fz, d, sl, sr, ol, orr))
+        ps.append((0.0, 0.0, 0.05 * math.sin(2 * math.pi * 2 * t)))
+    out['tfcrope'] = (fr, ps)
+    return out
+
+
+def preview_rope(out):
+    """Stick figures of the rope motions (python make_poses.py preview_rope <out.png>; needs Pillow)."""
+    from PIL import Image, ImageDraw
+    with zipfile.ZipFile(os.path.join(mc.GAME, 'thief.kpf')) as z:
+        tmi, comps, idle, _ = frames_of(z, mc.TEMPLATE)
+    base = dict(idle[0]); base[8] = (1.0, 0.0, 0.0, 0.0)
+    mots = build_rope(base)
+    shots = [('tfcropeh', 0), ('tfcrope', 0), ('tfcrope', 9), ('tfcrope', 18), ('tfcrope', 27)]
+    views = (('front', lambda p: (p[1], p[2])), ('right side', lambda p: (p[0], p[2])))
+    cell, sc = 260, 34
+    img = Image.new('RGB', (cell * 2, cell * len(shots)), 'white')
+    d = ImageDraw.Draw(img)
+    col = {'c': (0, 0, 0), 'l': (30, 80, 220), 'r': (220, 40, 40)}
+    for si, (nm, k) in enumerate(shots):
+        fr, ps = mots[nm]
+        P, lines, _ = joints(fr[k], ps[k])
+        for vi, (vn, f) in enumerate(views):
+            ox, oy = vi * cell + cell // 2, si * cell + cell // 2 - 10
+            d.rectangle([vi * cell, si * cell, vi * cell + cell - 1, si * cell + cell - 1], outline=(200, 200, 200))
+            d.text((vi * cell + 4, si * cell + 3), '%s f%d - %s' % (nm, k, vn), fill=(0, 0, 0))
+            x0 = ox + (ROPE_X * sc if vn == 'right side' else 0)   # the rope
+            d.line([x0, si * cell + 15, x0, si * cell + cell - 5], fill=(160, 120, 60), width=2)
+            for a, b, s in lines:
+                (x1, y1), (x2, y2) = f(P[a]), f(P[b])
+                d.line([ox + x1 * sc, oy - y1 * sc, ox + x2 * sc, oy - y2 * sc], fill=col[s], width=2)
+    img.save(out)
+    print('preview:', out)
+
+
+if __name__ == '__main__' and len(sys.argv) > 2 and sys.argv[1] == 'preview_rope':
+    preview_rope(sys.argv[2])
 if __name__ == '__main__' and len(sys.argv) > 2 and sys.argv[1] == 'preview_use':
     preview_use(sys.argv[2])
 if __name__ == '__main__' and len(sys.argv) < 2:

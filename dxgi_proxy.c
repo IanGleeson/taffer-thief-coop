@@ -1798,6 +1798,7 @@ static const AvMot g_avMots[] = {
     { "tfctread", "tfctread", 60 }, { "tfcswim", "tfcswim", 42 },           // v34: swimming: still (treading water), moving
     { "tfcpick", "tfcpick", 48 }, { "tfcpickl", "tfcpickl", 48 },           // v34: picking a lock: waist high (a door), low (a chest)
     { "tfcreach", "tfcreach", 27 }, { "tfcreachl", "tfcreachl", 36 },       // v34: using something: reach out, reach down
+    { "tfcrope", "tfcrope", 36 }, { "tfcropeh", "tfcropeh", 60 },           // v36: on a rope: hand over hand, hanging on
 };
 #define AV_MOTS ((int)(sizeof g_avMots / sizeof g_avMots[0]))
 
@@ -2099,13 +2100,13 @@ static int AvMotReady(void)
 // its headings are set toward it: a ghost state (received +0x0C, predicted +0x3C) has the heading as a 16-bit angle
 // at +0x1C (0 = +x, counter-clockwise) and its turn rate at +0x1A (steering 0x1918D0). Set in GhostTagsHook (each
 // frame, after the steering) and after every received heartbeat (GhostRecvWrap), so the view never shows through.
-static volatile int g_climbToOn;
+static volatile int g_climbToOn, g_climbRope;   // v36: g_climbRope = what it climbs is a rope (or a vine): the rope motions
 static volatile float g_climbToX, g_climbToY;
 static void __cdecl CmdClimbTo(const char *arg)
 {
     float x = 0, y = 0;
-    if (arg && sscanf_s(arg, "%f %f", &x, &y) == 2) { g_climbToX = x; g_climbToY = y; g_climbToOn = 1; }
-    else g_climbToOn = 0;
+    if (arg && sscanf_s(arg, "%f %f", &x, &y) == 2) { g_climbToX = x; g_climbToY = y; g_climbToOn = 1; g_climbRope = strstr(arg, "rope") != NULL; }
+    else { g_climbToOn = 0; g_climbRope = 0; }
 }
 static void ClimbFace(unsigned char *g)
 {
@@ -2164,7 +2165,8 @@ static ULONG_PTR __cdecl GhostTagsHook(unsigned char *g, int motionDone)
             static ULONGLONG lastMove;
             ULONGLONG now = GetTickCount64();
             if (strstr(o, "locomote")) lastMove = now;
-            const char *t = (now - lastMove < 500) ? "tfcclimb" : "tfchang";
+            int rope = g_climbToOn && g_climbRope;   // v36
+            const char *t = (now - lastMove < 500) ? (rope ? "tfcrope" : "tfcclimb") : (rope ? "tfcropeh" : "tfchang");
             static const char *last;   // the game asks every frame; the log only when the pose changes
             g_avStyleCur = NULL;   // v31: off the ladder the style's motion starts afresh
             if (t == last && !motionDone) return 1;   // v31 (review): already playing it - the game's moving/still flicker restarted the loop
@@ -3783,7 +3785,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
             OpenLog();
             g_verbose = viaArg || FlagFile("tfcoop_debug.txt");   // v19: before the first lines (the log limit reads it)
             unsigned char *img = (unsigned char *)GetModuleHandleW(NULL);
-            Log("tfcoop proxy v35 loaded (%s), image base %p", viaMod ? "tfcoop mod enabled" : "-multiplayer", img);
+            Log("tfcoop proxy v36 loaded (%s), image base %p", viaMod ? "tfcoop mod enabled" : "-multiplayer", img);
             Log("start-up: Saved Games folder %s", SaveDir());
             int ok = 1;
             // the engine stops at start-up with an error dialog when it mounts a <game>\local that isn't there

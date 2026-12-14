@@ -449,6 +449,20 @@ try {
       }
     }
     WaitLog $A $markA 'avanim: done' 20 'done'
+  } elseif ($args -contains 'roperun') {
+    # v36, with test=roperun: the client walks into a rope made in the street, looks up and climbs, hangs, turns twice
+    # (45 then 90 deg), climbs again; pictures of the host's view (side on) and the client's
+    $markA = tgLogSize "tfcoop_$A.log"; $markB = tgLogSize "tfcoop_$B.log"
+    WaitLog $B $markB 'roperun: phase 1' 40 'rope made'
+    Start-Sleep -Milliseconds 1200; Shot $A 'rr_host0'; Shot $B 'rr_client0'
+    $r = TgP $B hold 11 1100                                   # walk into the rope
+    $r = TgP $B move 0 -2600; Start-Sleep -Milliseconds 300    # look up (~40 deg)
+    $r = TgP $B down 11; Start-Sleep -Milliseconds 700; Shot $A 'rr_climb1'; Start-Sleep -Milliseconds 500; Shot $A 'rr_climb2'; $r = TgP $B up 11
+    Start-Sleep -Milliseconds 1200; Shot $A 'rr_hang'; Shot $B 'rr_client_hang'
+    $r = TgP $B move 2900 0; Start-Sleep -Milliseconds 1500; Shot $A 'rr_turn45'; Shot $B 'rr_client_turn45'
+    $r = TgP $B move 2900 0; Start-Sleep -Milliseconds 1500; Shot $A 'rr_turn90'; Shot $B 'rr_client_turn90'
+    $r = TgP $B down 11; Start-Sleep -Milliseconds 700; Shot $A 'rr_climb3'; $r = TgP $B up 11
+    Start-Sleep -Milliseconds 1000; Shot $A 'rr_end'
   } elseif ($args -contains 'usekeyc' -or $args -contains 'usekeyh') {
     # v35, with test=usekeyc: the client uses a key on a hosted door (one Use click with the key in hand), then opens it;
     # test=usekeyh (+ coop_run usekeyh): the host does it (a control: the host owns the door)
@@ -795,7 +809,10 @@ try {
     $t0 = Get-Date; $ms = 0
     while (((Get-Date) - $t0).TotalSeconds -lt $limit) {
       if (-not @($A, $B | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue })) { break }
-      if ($args -contains 'shots') { $ms++; Shot $A ('man_{0:D3}' -f $ms) | Out-Null; Start-Sleep -Seconds 3 } else { Start-Sleep -Seconds 2 }   # v30: the host's view every 3 s
+      if ($args -contains 'shots') {   # v30: the host's view every 3 s (v36: never takes focus from the player; a failed picture doesn't end the session)
+        $ms++; try { tgp $A wshotq "$Q\$tag`_$('man_{0:D3}' -f $ms).png" $shotW | Out-Null } catch { "shot $ms failed: $($_.Exception.Message)" }
+        Start-Sleep -Seconds 3
+      } else { Start-Sleep -Seconds 2 }
     }
     "--- manual session ended after $([int]((Get-Date) - $t0).TotalSeconds) s"
     $wait = 0

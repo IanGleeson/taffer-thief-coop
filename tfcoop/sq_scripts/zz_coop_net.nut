@@ -3383,7 +3383,8 @@ function TfcAvAction(data)   // the partner's swing: windup / attack / end (v31:
 // to the partner's view; the proxy (tfcoop_climbto x y) turns it to that point instead while the partner is in climbing
 // mode. Here: the nearest climbable (archetype "climbable": ladders, ropes, vines) to the partner's avatar, within
 // 3.5 ft across the ground. Climbables are found by a rolling scan, 400 ids per quarter second (all 8192 in about
-// 5 s), so ropes from rope arrows join the list soon after they hang.
+// 5 s), so ropes from rope arrows join the list soon after they hang. v36: a rope (archetype Rope: placed ropes, rope
+// arrow ropes, vines) or a pole adds "rope": the proxy then plays the rope motions instead of the ladder ones.
 ::TfcClimb <- { list = [], scanAt = 1, sent = "" };
 function TfcClimbFaceTick()
 {
@@ -3398,13 +3399,13 @@ function TfcClimbFaceTick()
     }
     local av = TfcPartnerAvatar(), s = "-";
     if (av) {
-        local p = Object.Position(av), best = 3.5, found = false, bx = 0.0, by = 0.0;
+        local p = Object.Position(av), best = 3.5, found = 0, bx = 0.0, by = 0.0;
         foreach (o in C.list) {
             if (!Object.Exists(o)) continue;
             local q = Object.Position(o), d = sqrt((q.x - p.x) * (q.x - p.x) + (q.y - p.y) * (q.y - p.y));
-            if (d < best) { best = d; found = true; bx = q.x; by = q.y; }
+            if (d < best) { best = d; found = o; bx = q.x; by = q.y; }
         }
-        if (found) s = format("%.2f %.2f", bx, by);
+        if (found) s = format("%.2f %.2f", bx, by) + ((Object.InheritsFrom(found, "Rope") || Object.InheritsFrom(found, "ParticlePole")) ? " rope" : "");
     }
     if (s != C.sent) {
         C.sent = s; Debug.Command("tfcoop_climbto", s);
@@ -3641,6 +3642,19 @@ function TfcClimbRopeTick(plr)
             TfcSlog(format("climbrope: rope %d (%s) at %s, climbable %s", o, Object.GetName(Object.Archetype(o)), Object.Position(o) + "", (clim && Object.InheritsFrom(o, clim)) + ""));
         }
     }
+    // v36: while the client climbs, where its body is against the rope: does it go round the rope when the player turns?
+    if (me == 2 && t > 10 && C.seen.len()) {
+        local p = Object.Position(plr), best = 1e9, r = null;
+        foreach (o in C.seen) if (Object.Exists(o)) { local q = Object.Position(o), d = (q.x - p.x) * (q.x - p.x) + (q.y - p.y) * (q.y - p.y); if (d < best) { best = d; r = q; } }
+        local cl = 0;
+        try { cl = Physics.GetClimbingObject(plr, object()); } catch (e) { TfcQuiet(e, __WHERE__); }
+        if (r && best < 25.0) {
+            local bear = atan2(r.y - p.y, r.x - p.x) * 57.29578 - Object.Facing(plr).z;
+            while (bear > 180) bear -= 360; while (bear < -180) bear += 360;
+            TfcSlog(format("climbrope: client %.2f ft from the rope across, heading %.0f, rope at %.0f deg off it; climbing %s",
+                sqrt(best), Object.Facing(plr).z, bear, cl ? "yes" : "no"));
+        }
+    }
 }
 
 // test=usereal (v34): the HOST picks a lock, opens a door and takes something while the client watches its avatar,
@@ -3765,6 +3779,39 @@ function TfcKeyTestTick(plr)
     if (t == 15) { if (me == P) Debug.Command("clear_item"); say("phase 2"); }
     if (t == 19) say("after open: " + doorS());
     if (t == 21) say("done");
+}
+
+// test=roperun (v36): the client climbs a rope made in the street (PlacedRope, 30 ft of rope physics hanging from
+// where it is made) while the host watches from the side (coop_run `menu quiet roperun test=roperun`).
+//   t8  both: the rope 11 ft ahead of the client's start, its top 14 ft up; the client 3 ft short of it facing it; the
+//       host 10 ft to the side, facing the rope ("roperun: phase 1": the harness walks the client in, looks up, climbs)
+//   from t9, every second (client): where it is against the rope (distance across the ground, bearing to the rope
+//   against its own heading) - does the body go round the rope when the player turns?
+//   t40 "roperun: done"
+function TfcRopeRunTick(plr)
+{
+    local me = TfcMe(), t = ::TfcNet.tick;
+    if (!("roperun" in ::TfcNet)) ::TfcNet.roperun <- { rope = 0, at = null };
+    local U = ::TfcNet.roperun;
+    local say = function(s) { TfcSlog("roperun: " + s); };
+    if (t == 8) {
+        local h = Object.Facing(plr).z, start = Object.Position(plr);
+        U.at = Object.ObjectToWorld(plr, vector(11.0, 0, 14.0));
+        U.rope = Object.Create(Object.Named("PlacedRope"));
+        Object.Teleport(U.rope, U.at, vector(0, 0, 0));
+        local cs = Object.ObjectToWorld(plr, vector(8.0, 0, 0)), hs = Object.ObjectToWorld(plr, vector(11.0, -10.0, 0));
+        if (me == 2) Object.Teleport(plr, cs, vector(0, 0, h));
+        else Object.Teleport(plr, hs, vector(0, 0, h + 90.0));
+        say(format("phase 1: rope %d at %s (climbable %s)", U.rope, U.at + "", Object.InheritsFrom(U.rope, "climbable") + ""));
+    }
+    if (me == 2 && U.rope && t >= 9 && t < 40) {
+        local p = Object.Position(plr), r = Object.Position(U.rope), dx = r.x - p.x, dy = r.y - p.y;
+        local bear = atan2(dy, dx) * 57.29578 - Object.Facing(plr).z, vh = -Camera.GetFacing().z;
+        while (bear > 180) bear -= 360; while (bear < -180) bear += 360;
+        say(format("client %.2f ft from the rope across, %.1f ft up its top; rope at %.0f deg off our heading; climbing %d",
+            sqrt(dx * dx + dy * dy), r.z - p.z, bear, Physics.GetClimbingObject(plr, object()) ? 1 : 0));
+    }
+    if (t == 40) say("done");
 }
 
 function TfcAvAnimTick(plr)
@@ -4243,7 +4290,7 @@ class ZZCoopNet extends SqRootScript
                         Object.Teleport(self, Object.ObjectToWorld(self, vector(8.0, 0, 0)), Object.Facing(self));
                         TfcSlog("hud test: client stepped 8 ft ahead");
                     } else if (::TFC_TEST == "hud") { ::TfcNet.hudPhase <- 0; ::TfcNet.hudH <- Object.Facing(self).z; }
-                } else if (::TFC_TEST != "econ" && ::TFC_TEST.find("combat") != 0 && ::TFC_TEST.find("extras") != 0 && ::TFC_TEST != "kit" && ::TFC_TEST != "testbed" && ::TFC_TEST.find("modshots") != 0 && ::TFC_TEST.find("carry") != 0 && ::TFC_TEST.find("stats") != 0 && ["avanim", "skins", "swings", "carrylook", "carryfit", "carrypose", "carryshow", "probe17", "probe17b", "probe17c", "probe18", "probe18b", "climbpose", "climbreal", "climbrope", "spread", "twinpick", "carrybow", "carryhead", "usepose", "usereal", "usepickc", "usekeyc", "usekeyh"].find(::TFC_TEST) == null) TfcPlaceTest(self, ::TFC_TEST);
+                } else if (::TFC_TEST != "econ" && ::TFC_TEST.find("combat") != 0 && ::TFC_TEST.find("extras") != 0 && ::TFC_TEST != "kit" && ::TFC_TEST != "testbed" && ::TFC_TEST.find("modshots") != 0 && ::TFC_TEST.find("carry") != 0 && ::TFC_TEST.find("stats") != 0 && ["avanim", "skins", "swings", "carrylook", "carryfit", "carrypose", "carryshow", "probe17", "probe17b", "probe17c", "probe18", "probe18b", "climbpose", "climbreal", "climbrope", "spread", "twinpick", "carrybow", "carryhead", "usepose", "usereal", "usepickc", "usekeyc", "usekeyh", "roperun"].find(::TFC_TEST) == null) TfcPlaceTest(self, ::TFC_TEST);
             }
             if (("hudPhase" in ::TfcNet) && ::TfcNet.hudPhase < 4 && ::TfcNet.tick >= 11 + 3 * ::TfcNet.hudPhase) {
                 local ph = ++::TfcNet.hudPhase;
@@ -4262,6 +4309,7 @@ class ZZCoopNet extends SqRootScript
             if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "autotool") try { TfcAutoToolTick(self); } catch (e) { TfcNetLog("ERROR (autotool test): " + e); }
             if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "climbreal") try { TfcClimbRealTick(self); } catch (e) { TfcSlog("climbreal error " + e); }
             if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "climbrope") try { TfcClimbRopeTick(self); } catch (e) { TfcSlog("climbrope error " + e); }
+            if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "roperun") try { TfcRopeRunTick(self); } catch (e) { TfcSlog("roperun error " + e); }   // v36
             if (("TFC_TEST" in getroottable()) && (::TFC_TEST == "usekeyc" || ::TFC_TEST == "usekeyh")) try { TfcKeyTestTick(self); } catch (e) { TfcSlog("keytest error " + e); }   // v35
             if (("TFC_TEST" in getroottable()) && (::TFC_TEST == "usereal" || ::TFC_TEST == "usepickc")) try { TfcUseRealTick(self); } catch (e) { TfcSlog("usereal error " + e); }   // v34
             if (("TFC_TEST" in getroottable()) && ["avanim", "skins", "swings", "carrylook", "carryfit", "carrypose", "carryshow", "probe17", "probe17b", "probe17c", "probe18", "probe18b", "climbpose", "carrybow", "carryhead", "usepose"].find(::TFC_TEST) != null) try { TfcAvAnimTick(self); } catch (e) { TfcSlog("avanim error " + e); }
