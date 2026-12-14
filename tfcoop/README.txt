@@ -1,4 +1,4 @@
-TAFFER'S CO-OP  0.7.2  (experimental)
+TAFFER'S CO-OP  0.8.0  (experimental)
 =====================================
 
 WHAT IT DOES
@@ -72,8 +72,8 @@ PLAYING
     whoever hit them, and the mission stats count it for that player.
   - Either player can pick up a knocked-out or dead guard, carry him and
     put him down; the body moves in both games. Pickpocketing works for
-    both, and a door one player opens, or unlocks with a key, is open for
-    both.
+    both, and a door one player opens, unlocks with a key or picks is open
+    for both.
   - Both play at the host's difficulty. Each player earns their own
     achievements and stats: being seen by a guard costs only that player
     Ghost and "Detected?".
@@ -128,7 +128,9 @@ PLAYING
     shots, and see them flinch when they are hurt. When they draw the bow
     they aim it where they look, up or down. A body they carry lies over
     their shoulder, and on a ladder or rope they climb hand over hand,
-    facing it.
+    facing it. In water they tread water or swim. At a lock they crouch and
+    work at it, and you see the lock's handle turn as they pick it. They
+    reach out when they open a door, pull a lever or pick something up.
   - Co-op messages (who you're waiting for, the host being in a menu, the
     other player dying) appear in a small panel at the top left.
   - After a mission, View Stats shows both players side by side with a
@@ -166,8 +168,10 @@ KNOWN LIMITATIONS
     Co-op page.
   - The game pauses until both players are in the mission; the panel at
     the top left says who you are waiting for.
-  - Not tested yet: gongs, picking a lock as the other player, and a few
-    mission-specific achievements for the other player.
+  - Not tested yet: gongs, and a few mission-specific achievements for the
+    other player.
+  - If both players trip one of Garrett's spoken lines at the same moment,
+    each may hear it twice.
   - Connecting over the internet hasn't been tested yet either; everything
     else was tested with two copies of the game on one PC.
 
