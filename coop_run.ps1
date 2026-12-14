@@ -86,6 +86,8 @@ Copy-Item "$SRC\mods-src\_coop\dxgi.dll" "$G\dxgi.dll" -Force
 Remove-Item "$SG\tfcoop_*.log" -ErrorAction SilentlyContinue
 Remove-Item "$SG\tfcoop_last.txt", "$SG\tfcoop_recent.txt" -ErrorAction SilentlyContinue   # empty address field: the run types it
 $CFG = "$SG\tp_coop.json"; $CFGB = "$Q\tp_coop.json.$tag.bak"; $hadCfg = Test-Path $CFG; if ($hadCfg) { Copy-Item $CFG $CFGB -Force }   # the Settings page writes it
+# v29 openlist: the host lists its game (open games list); the client's Join page should find it (same account: greyed "your own game")
+if ($args -contains 'openlist') { [System.IO.File]::WriteAllText($CFG, '{ "settings": { "listing": "listed" } }') }
 $TS = "$SG\saves\game0005.sav"; $TSB = "$Q\game0005.sav.$tag.bak"; Copy-Item $TS $TSB -Force; $tsHash = (Get-FileHash $TS).Hash   # the test save (File 6) must never change
 $QS = "$SG\saves\quick.sav"; $QSB = "$Q\quick.sav.$tag.bak"; $hadQs = Test-Path $QS; if ($hadQs) { Copy-Item $QS $QSB -Force; $qsHash = (Get-FileHash $QS).Hash }   # the user's own quick save: put back after the run
 # the tfcoop package (as build.py would put it in the kpf) + the co-op menu
@@ -190,6 +192,12 @@ try {
     "--- client: Co-op > Join > $addr > Connect"
     OpenCoop $B; KeyP $B down 1; KeyP $B enter; Start-Sleep -Milliseconds 500
     Shot $B 'client_form'
+    if ($args -contains 'openlist') {
+      WaitLog $A 0 'game shown in the open games list' 15 'host listed'
+      WaitLog $B 0 'open games search: [1-9]\d* found' 30 'client found a game'
+      Start-Sleep -Milliseconds 800; Shot $B 'client_openlist'
+      $ol = (CoopLog $B) -split "`n" | Select-String 'open games|lobby search'; "  client: $($ol -join ' / ')"
+    }
     TgP $B type $addr | Out-Null
     $markB = tgLogSize "tfcoop_$B.log"; $markA = tgLogSize "tfcoop_$A.log"
     KeyP $B enter                          # v18: Enter in the field connects (Tab landed on a LAN row)

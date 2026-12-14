@@ -4,7 +4,7 @@ TAFFER'S CO-OP  0.5.1  (experimental)
 WHAT IT DOES
   Two players in the same mission, each on their own PC. One player hosts
   and chooses what to play; the other joins through a Steam invite, a short
-  code from the host's page, or the host's address. Both
+  code from the host's page, the open games list, or the host's address. Both
   see each other, the guards chase whoever they notice, and doors, levers,
   pickups, crystals, footlockers and arrows fired by the other player show
   up on both screens.
@@ -22,15 +22,22 @@ PLAYING
   friends list to send an invite, and the page shows a join code such as
   K7M2-QX9 (Copy puts it on the clipboard). The code is new every time the
   host clicks Host. The page also shows the host's address, for players
-  on the same network. Once the other player has joined, choose a save
+  on the same network. "Who can join" on the same page decides whether
+  strangers can find the game: "players you invite or give the code"
+  (the default) keeps it to invites, the code and Steam friends; "anyone,
+  in the open games list" also shows it on every Join page whose player
+  has the same game version and mods, until someone joins. Once the other player has joined, choose a save
   with Load Game or start one with New Game, as usual. The other player's
   game loads the same thing by itself.
 
   The other player either accepts the Steam invite (or uses "Join Game" on
   the host in the Steam friends list), which opens the Co-op page and
   joins by itself, or clicks Join, types the code or the host's address
-  (or picks the host from "Steam friends hosting", "On this network" or
-  "Recent") and presses Enter or Connect. Then they stay on the Co-op page
+  (or picks the host from "Steam friends hosting", "Open games", "On this
+  network" or "Recent") and presses Enter or Connect. Open games come
+  from a Steam search every 10 seconds, from anywhere in the world, with
+  an estimate of the delay to each. A greyed game can't be joined from
+  this PC; click it to see why (usually different mods). Then they stay on the Co-op page
   until the mission loads. The page shows both players, what each is
   doing, the connection's delay, how the two games are linked, and the
   save being played.

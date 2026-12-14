@@ -379,3 +379,46 @@ main_link.first.last {
     padding: 27dp 65dp 27dp 65dp;
     line-height: 58dp;
 }
+
+/* v29: open games on the Join page. A game this PC can't join is greyed; clicking it says why. */
+coop_row.off {
+    color: #6f6650;
+}
+
+coop_row.off coop_rowval {
+    color: #8a8478;
+}
+
+coop_row.off:hover, coop_row.off:focus {
+    color: #9a8f74;
+}
+
+/* six rows show; more scroll */
+coop_openlist {
+    display: block;
+    max-height: 252dp;
+    overflow-y: auto;
+}
+
+coop_openlist scrollbarvertical {
+    width: 8dp;
+    margin-left: 6dp;
+}
+
+coop_openlist slidertrack {
+    width: 8dp;
+    background-color: #1a1610;
+}
+
+coop_openlist sliderbar {
+    width: 8dp;
+    background-color: #6b5a33;
+}
+
+coop_openlist sliderbar:hover {
+    background-color: var(--button-focus-color);
+}
+
+coop_heading coop_link {
+    font-size: 20dp;
+}

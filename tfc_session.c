@@ -102,6 +102,7 @@ static struct {
     char hostSettings[64];   // client: the host's "onDeath|delay|at|gold"
     char upnp[4];            // v18: on / off - the host asks the router to forward port 5069 (UPnP)
     char share[4];           // v28: on / off - the client uses the host's settings files (host's choice)
+    char listing[12];        // v29: listed / unlisted - the host's game shows in everyone's open games list
     char gold[12];           // v11: own / shared / split - whose loot pays for each player's next shop (host's applies)
     int partnerLoot;         // v11: the partner's loot in the last mission (M_LOOT at their mission end)
     int relayReady;          // v11 client: the host's new mission (relay) is stored in slot 20, not loaded yet
@@ -442,17 +443,36 @@ static int ModPathLine(const char *ini, char *out, size_t n)
 }
 
 // --- player name ----------------------------------------------------------------------------------------
+// v29: ISteamFriends. SteamAPI_SteamFriends_v018 gave NULL in a copy started from the exe (D:\ThiefTest,
+// 14 Dec 2026) while the other interfaces came; then Steam is asked for "SteamFriends018" directly.
+static void *SteamFriendsIface(HMODULE st)
+{
+    void *f = NULL;
+    __try {
+        void *(*acc)(void) = (void *(*)(void))GetProcAddress(st, "SteamAPI_SteamFriends_v018");
+        f = acc ? acc() : NULL;
+        if (!f) {
+            int (*user)(void) = (int (*)(void))GetProcAddress(st, "SteamAPI_GetHSteamUser");
+            void *(*find)(int, const char *) = (void *(*)(int, const char *))GetProcAddress(st, "SteamInternal_FindOrCreateUserInterface");
+            int u = user ? user() : 0;
+            if (u && find) f = find(u, "SteamFriends018");
+            static int told;   // before Steam is up both give nothing: only worth a line once there is a user
+            if (u && !told++) Log("steam: SteamFriends_v018 gave nothing; asked Steam directly: %p", f);
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) { f = NULL; }
+    return f;
+}
+
 // The Steam persona name (steam_api64.dll is already loaded by the game); "Player" without Steam.
 static void SteamName(char *out, size_t n)
 {
     strcpy_s(out, n, "Player");
     HMODULE st = GetModuleHandleA("steam_api64.dll");
     if (!st) return;
-    void *(*friends)(void) = (void *(*)(void))GetProcAddress(st, "SteamAPI_SteamFriends_v018");
     const char *(*persona)(void *) = (const char *(*)(void *))GetProcAddress(st, "SteamAPI_ISteamFriends_GetPersonaName");
-    if (!friends || !persona) return;
+    if (!persona) return;
     __try {
-        void *f = friends();
+        void *f = SteamFriendsIface(st);
         const char *name = f ? persona(f) : NULL;
         if (name && *name) { strncpy_s(out, n, name, _TRUNCATE); CleanText(out); }
     } __except (EXCEPTION_EXECUTE_HANDLER) { strcpy_s(out, n, "Player"); }
@@ -501,6 +521,7 @@ static void SettingsLoad(void)   // session thread, at start
     strcpy_s(S.colour, sizeof S.colour, "original");
     strcpy_s(S.upnp, sizeof S.upnp, "on");
     strcpy_s(S.share, sizeof S.share, "on");
+    strcpy_s(S.listing, sizeof S.listing, "unlisted");   // v29: code and invites only, unless the host lists it
     char path[MAX_PATH], *t = NULL; DWORD n = 0; double v;
     SettingsPath(path, sizeof path);
     if (!ReadWholeFile(path, &t, &n)) return;
@@ -517,6 +538,7 @@ static void SettingsLoad(void)   // session thread, at start
     if (JsonStr(t, "colour", s, sizeof s) && SkinOk(s) && strlen(s) < sizeof S.colour) strcpy_s(S.colour, sizeof S.colour, s);
     if (JsonStr(t, "upnp", s, sizeof s) && (!strcmp(s, "on") || !strcmp(s, "off"))) strcpy_s(S.upnp, sizeof S.upnp, s);
     if (JsonStr(t, "shareSettings", s, sizeof s) && (!strcmp(s, "on") || !strcmp(s, "off"))) strcpy_s(S.share, sizeof S.share, s);
+    if (JsonStr(t, "listing", s, sizeof s) && (!strcmp(s, "listed") || !strcmp(s, "unlisted"))) strcpy_s(S.listing, sizeof S.listing, s);
     if (JsonNum(t, "respawnDelay", &v) && v >= 3 && v <= 300) S.respawnDelay = (int)v;   // the range the Settings page offers
     if (JsonNum(t, "watchDistance", &v) && v >= 1 && v <= 50) { S.watchDistance = v; S.haveDistance = 1; }
     if (JsonNum(t, "watchHeight", &v) && v >= -10 && v <= 20) { S.watchHeight = v; S.haveHeight = 1; }
@@ -538,13 +560,13 @@ static void ShareReread(void)   // lock held
 static void SettingsSave(void)   // lock held
 {
     ShareReread();
-    char body[900], path[MAX_PATH], extra[120] = "";
+    char body[960], path[MAX_PATH], extra[120] = "";
     if (S.haveDistance) _snprintf_s(extra, sizeof extra, _TRUNCATE, ",\n    \"watchDistance\": %g", S.watchDistance);
     if (S.haveHeight) { size_t at = strlen(extra); _snprintf_s(extra + at, sizeof extra - at, _TRUNCATE, ",\n    \"watchHeight\": %g", S.watchHeight); }
     _snprintf_s(body, sizeof body, _TRUNCATE,
         "{\n  \"_about\": \"Written by the Co-op page (Settings). Values here are laid over the mod's own config/tp_coop.json.\",\n"
-        "  \"settings\": {\n    \"onDeath\": \"%s\",\n    \"respawnDelay\": %d,\n    \"respawnAt\": \"%s\",\n    \"watchView\": \"%s\",\n    \"gold\": \"%s\",\n    \"shop\": \"%s\",\n    \"partnerMarker\": \"%s\",\n    \"partnerDistance\": \"%s\",\n    \"skin\": \"%s\",\n    \"colour\": \"%s\",\n    \"upnp\": \"%s\",\n    \"shareSettings\": \"%s\"%s\n  }\n}\n",
-        S.onDeath, S.respawnDelay, S.respawnAt, S.watchView, S.gold, S.shop, S.marker, S.dist, S.skin, S.colour, S.upnp, S.share, extra);
+        "  \"settings\": {\n    \"onDeath\": \"%s\",\n    \"respawnDelay\": %d,\n    \"respawnAt\": \"%s\",\n    \"watchView\": \"%s\",\n    \"gold\": \"%s\",\n    \"shop\": \"%s\",\n    \"partnerMarker\": \"%s\",\n    \"partnerDistance\": \"%s\",\n    \"skin\": \"%s\",\n    \"colour\": \"%s\",\n    \"upnp\": \"%s\",\n    \"listing\": \"%s\",\n    \"shareSettings\": \"%s\"%s\n  }\n}\n",
+        S.onDeath, S.respawnDelay, S.respawnAt, S.watchView, S.gold, S.shop, S.marker, S.dist, S.skin, S.colour, S.upnp, S.listing, S.share, extra);
     SettingsPath(path, sizeof path);
     if (!WriteWholeFile(path, body, (DWORD)strlen(body))) Log("settings: could not write %s", path);
     else Log("settings: %s %d %s %s, gold %s, shop %s", S.onDeath, S.respawnDelay, S.respawnAt, S.watchView, S.gold, S.shop);
@@ -596,10 +618,16 @@ static void RecentAdd(const char *addr, const char *name)   // lock held
 
 // --- handshake --------------------------------------------------------------------------------------
 // "proto=2\nexe=<stamp>-<size>\nmods=name:bytes,name:bytes\nname=<player>\n"
-static void BuildHello(char *out, size_t n)
+// the game build as the hello gives it ("6B1C7F6F-0F8C8000": exe time stamp, image size); v29: also in the lobby data
+static void ExeStamp(char *out, size_t n)
 {
     unsigned char *img = (unsigned char *)GetModuleHandleW(NULL);
     IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(img + ((IMAGE_DOS_HEADER *)img)->e_lfanew);
+    _snprintf_s(out, n, _TRUNCATE, "%08lX-%08lX", (unsigned long)nt->FileHeader.TimeDateStamp, (unsigned long)nt->OptionalHeader.SizeOfImage);
+}
+
+static void BuildHello(char *out, size_t n)
+{
     static char mods[TFC_MODS_MAX], line[TFC_MODPATH_MAX];
     char ini[MAX_PATH];
     mods[0] = line[0] = 0;
@@ -628,8 +656,8 @@ static void BuildHello(char *out, size_t n)
         if (GetEnvironmentVariableA("TFCOOP_NAME", nm, sizeof nm)) strcpy_s(S.myName, sizeof S.myName, nm);
     }
     strcpy_s(S.modsMine, sizeof S.modsMine, mods);
-    _snprintf_s(out, n, _TRUNCATE, "proto=%d\nexe=%08lX-%08lX\nmods=%s\nname=%s\n", TFC_PROTO,
-                (unsigned long)nt->FileHeader.TimeDateStamp, (unsigned long)nt->OptionalHeader.SizeOfImage, mods, S.myName);
+    char exe[24]; ExeStamp(exe, sizeof exe);
+    _snprintf_s(out, n, _TRUNCATE, "proto=%d\nexe=%s\nmods=%s\nname=%s\n", TFC_PROTO, exe, mods, S.myName);
 }
 
 static void HelloField(const char *hello, const char *key, char *out, size_t n)
@@ -999,7 +1027,7 @@ static void PutStr(char *b, size_t n, const char *key, const char *val)
 
 static void WriteState(void)   // session thread; takes the lock itself
 {
-    static char body[48000];   // v19: was 12000 - a full shop log plus stats and mod lists could cut the Lua table off
+    static char body[72000];   // v19: was 12000 - a full shop log plus stats and mod lists could cut the Lua table off
     char key[40];
     body[0] = 0;
     SesLock();
@@ -1027,7 +1055,19 @@ static void WriteState(void)   // session thread; takes the lock itself
             Put(body, sizeof body, "{ "); PutStr(body, sizeof body, "n", fn[i]); PutStr(body, sizeof body, "a", a); PutStr(body, sizeof body, "p", fp[i]); Put(body, sizeof body, "}, ");
         }
         Put(body, sizeof body, "}, ");
+        // v29: open games (hosts that let anyone find them)
+        static TunOpenGame og[TUN_OPEN_MAX];
+        int ostate, no = TunOpenGames(og, TUN_OPEN_MAX, &ostate);
+        Put(body, sizeof body, "opensearch = %d, open = { ", ostate);
+        for (int i = 0; i < no; i++) {
+            char a[40]; _snprintf_s(a, sizeof a, _TRUNCATE, "steam:%llu", (unsigned long long)og[i].lobby);
+            Put(body, sizeof body, "{ "); PutStr(body, sizeof body, "n", og[i].name); PutStr(body, sizeof body, "a", a);
+            PutStr(body, sizeof body, "i", og[i].info); PutStr(body, sizeof body, "why", og[i].why);
+            Put(body, sizeof body, "ping = %d, own = %s }, ", og[i].ping, og[i].own ? "true" : "false");
+        }
+        Put(body, sizeof body, "}, ");
     }
+    PutStr(body, sizeof body, "listing", S.listing);
     PutStr(body, sizeof body, "last", S.nRecent ? S.recent[0].addr : "");
     Put(body, sizeof body, "peer = %s, ping = %d, players = %d, ingame = %s, ", S.peer ? "true" : "false", S.pingMs, S.players, S.ingame ? "true" : "false");
     Put(body, sizeof body, "pstate = %d, ppage = %s, ", S.partnerState, S.partnerPage ? "true" : "false");
@@ -1905,6 +1945,7 @@ static void __cdecl CmdFinal(const char *arg)
 }
 static void __cdecl CmdScan(const char *arg)
 {
+    if (arg && arg[0] == 'r') { TunRefreshOpen(); return; }   // v29: tfcoop_scan r = search the open games again now
     int on = arg && arg[0] == '1';
     SesLock(); S.scanning = on; S.dirty = 1; SesUnlock();
     TunScanFriends(on);   // v18: Steam friends hosting
@@ -1930,6 +1971,7 @@ static void __cdecl CmdSet(const char *arg)   // key=value, checked
         strcpy_s(S.upnp, sizeof S.upnp, v);
         if (S.role == R_HOST) UpnpRun(v[1] == 'n');   // hosting now: open / close straight away
     }
+    else if (!strcmp(k, "listing") && (!strcmp(v, "listed") || !strcmp(v, "unlisted"))) strcpy_s(S.listing, sizeof S.listing, v);   // v29: the lobby follows within a second
     else ok = 0;
     if (ok) { SettingsSave(); S.reqSettings = 1; S.dirty = 1; }
     SesUnlock();

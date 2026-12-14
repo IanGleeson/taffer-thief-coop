@@ -17,6 +17,7 @@ coop.joined_net = false
 coop.scanning = false
 coop.toast = nil
 coop.toast_until = 0
+coop.open_ping = {}   -- v29: the ping shown for each open game
 
 local DIFFS = { [0] = "Normal", [1] = "Hard", [2] = "Expert" }
 
@@ -241,6 +242,21 @@ function coop.take_invite(st, target)
     kex.execute("tfcoop_join " .. target)
 end
 
+-- v29: the open games list: search again now
+function coop.refresh_open()
+    kex.execute("tfcoop_scan r")
+end
+
+-- v29: a greyed open game: say why it can't be joined from here
+function coop.open_why(i)
+    local st = tfcoop.state
+    local g = st ~= nil and st.open ~= nil and st.open[i] or nil
+    if g ~= nil then
+        tfcoop.notice = g.n .. ": " .. g.why
+        coop.refresh()
+    end
+end
+
 -- a join code ("K7M2-QX9") or a Steam lobby, not an address
 local function is_code(addr)
     addr = addr or ""
@@ -275,6 +291,7 @@ local CHOICES = {
     gold = { { "own", "what they stole themselves" }, { "shared", "everything both players stole" }, { "split", "half of what both players stole" } },
     shop = { { "separate", "each player has their own" }, { "shared", "shared: what one buys is gone for the other" } },
     upnp = { { "on", "yes, while hosting (UPnP)" }, { "off", "no" } },
+    listing = { { "unlisted", "players you invite or give the code" }, { "listed", "anyone, in the open games list" } },   -- v29
     partnerMarker = { { "both", "name over them and an arrow" }, { "tag", "their name over them" }, { "arrow", "an arrow pointing their way" }, { "none", "nothing" } },
     partnerDistance = { { "on", "yes, in metres" }, { "off", "no" } },
     -- skins (written by make_skins.py)
@@ -709,6 +726,60 @@ local function notice_html()
     return html
 end
 
+-- v29: games anyone can join (the host listed them), found by a Steam search every 10 s while the Join page
+-- is open. Friends' games are already listed above, so they are left out here. A game this PC can't join
+-- (other mods, game version or co-op release) is greyed; clicking it says why.
+local function open_games_html(st)
+    local state = st.opensearch or 0
+    if state < 0 then   -- this Steam has no lobby search
+        return ""
+    end
+    local friends = {}
+    for _, f in ipairs(st.friends or {}) do
+        friends[f.a] = true
+    end
+    local rows = ""
+    for i, g in ipairs(st.open or {}) do
+        if not friends[g.a] then
+            local what = g.i ~= "" and g.i or "choosing a mission"
+            -- the estimate moves a little with every search; a redraw blinks, so it changes only by 30 ms or more
+            local ping = ""
+            local ms = g.ping or -1
+            local shown = coop.open_ping[g.a]
+            if ms >= 0 and (shown == nil or math.abs(ms - shown) >= 30) then
+                coop.open_ping[g.a] = ms
+                shown = ms
+            end
+            if ms >= 0 and shown ~= nil then
+                local cls = shown < 100 and "good" or (shown < 250 and "fair" or "poor")
+                ping = ' <span class="' .. cls .. '">' .. tostring(shown) .. ' ms</span>'
+            end
+            if g.why == "" then
+                rows = rows .. '<coop_row onclick="coop.join_to(\'' .. esc(g.a) .. '\')">' .. esc(g.n)
+                    .. '<coop_rowval>' .. esc(what) .. ping .. '</coop_rowval></coop_row>'
+            else
+                local note = g.own and "your own game" or "can't join"
+                rows = rows .. '<coop_row class="off" onclick="coop.open_why(' .. tostring(i) .. ')">' .. esc(g.n)
+                    .. '<coop_rowval>' .. esc(what) .. ', ' .. note .. '</coop_rowval></coop_row>'
+            end
+        end
+    end
+    local head = '<coop_heading>Open games<coop_link onclick="coop.refresh_open()">Refresh</coop_link></coop_heading>'
+    if rows ~= "" then
+        return head .. '<coop_openlist>' .. rows .. '</coop_openlist>'
+    end
+    -- nothing to show: say where the search is (a page without Steam stops saying "Looking" after a while)
+    coop.scan_since = coop.scan_since or coop.ticks
+    if state == 1 or (state == 0 and coop.ticks - coop.scan_since < 40) then
+        return head .. "<coop_help>Looking for open games...</coop_help>"
+    elseif state == 2 then
+        return head .. "<coop_help>No open games right now. A game shows here when its host lets anyone join.</coop_help>"
+    elseif state == 3 then
+        return head .. "<coop_help>Steam didn't answer the search. It tries again every 10 seconds.</coop_help>"
+    end
+    return ""
+end
+
 -- Main refresh ------------------------------------------------------------------------------------------
 
 function coop.refresh()
@@ -766,6 +837,7 @@ function coop.refresh()
     local want_scan = coop.mode == "join" and st.role ~= 2 or (coop.mode == "join" and (st.phase == "failed" or st.phase == "mismatch" or st.phase == "left"))
     if want_scan ~= coop.scanning then
         coop.scanning = want_scan
+        coop.scan_since = nil   -- v29: the open games list says "Looking..." again
         kex.execute("tfcoop_scan " .. (want_scan and "1" or "0"))
     end
 
@@ -777,7 +849,7 @@ function coop.refresh()
     if coop.mode == "choose" then
         set_html(doc, "coop_status", "Play a mission with a second player.")
         set_html(doc, "coop_players", "")
-        set_html(doc, "coop_info", "One player hosts and picks a save or mission. The other joins by Steam invite, the host's code or their address. Both need the same game version and mods." .. notice_html())
+        set_html(doc, "coop_info", "One player hosts and picks a save or mission. The other joins by Steam invite, the host's code or their address, or finds the game in the open games list if the host allows it. Both need the same game version and mods." .. notice_html())
         set_html(doc, "coop_lists", "")
         set_html(doc, "coop_extra", "")
         show(doc, "coop_join", false)
@@ -855,7 +927,22 @@ function coop.refresh()
         end
         extra = extra .. '<coop_help>' .. esc(settings_summary(st.onDeath, st.respawnDelay, st.respawnAt)) .. ' '
             .. esc(gold_summary(st.gold, st.shop)) .. ' Change it in Settings.</coop_help>'
-        set_html(doc, "coop_lists", "")
+        -- v29: who can find the game. The code and invites always work; listed, it is also in other players'
+        -- open games list until someone joins.
+        local lists = ""
+        if not st.peer and have_code then
+            lists = '<coop_row id="coop_row_listing" onclick="coop.cycle(\'listing\')">Who can join<coop_rowval>'
+                .. esc(choice_label("listing", st.listing or "unlisted")) .. '</coop_rowval></coop_row>'
+            if st.listing == "listed" then
+                lists = lists .. "<coop_help>Players with the same game version and mods see this game on their Join page until someone joins.</coop_help>"
+            else
+                lists = lists .. "<coop_help>Your Steam friends see this game on their Join page either way.</coop_help>"
+            end
+        end
+        if set_html(doc, "coop_lists", lists) and coop.cycled == "listing" then   -- the redraw lost the focus
+            local el = doc:GetElementById("coop_row_listing")
+            if el ~= nil then el:Focus() end
+        end
         set_html(doc, "coop_extra", extra)
         if st.peer and st.players >= 2 and st.phase == "ready" then
             set_buttons(doc, {
@@ -917,7 +1004,7 @@ function coop.refresh()
                 info = info .. "<br/>" .. NETWAIT_HELP
             end
         elseif st.role ~= 2 then
-            info = "Enter the host's code or address, then Connect. A Steam invite joins by itself."
+            info = "Enter the host's code or address, then Connect, or pick a game below. A Steam invite joins by itself."
         end
         set_html(doc, "coop_info", info .. notice_html())
         now_playing(doc, st)
@@ -932,6 +1019,7 @@ function coop.refresh()
                         .. '<coop_rowval>Steam</coop_rowval></coop_row>'
                 end
             end
+            lists = lists .. open_games_html(st)   -- v29
             if st.lan ~= nil and #st.lan > 0 then
                 lists = lists .. '<coop_heading>On this network</coop_heading>'
                 for _, h in ipairs(st.lan) do

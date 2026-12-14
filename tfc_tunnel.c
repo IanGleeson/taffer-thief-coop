@@ -32,6 +32,17 @@
 #define TUN_MAX_QUEUED  (256 * 1024)  // control bytes waiting for the link before we stop reading the session's
 #define TUN_TEST_CODE   "TEST-123"
 #define TUN_FRIENDS_MAX 16
+#define TUN_OPEN_MAX    24            // v29: open games kept from one search
+#define TUN_OPEN_EVERY  10000         // v29: ms between searches while the Join page is open
+
+// v29: one open game from the lobby search, as the Join page shows it
+typedef struct {
+    uint64_t lobby;
+    char name[64], info[200];
+    char why[200];   // empty = can join; otherwise why not (different mods, game version, ...)
+    int ping;        // estimated round trip in ms, -1 unknown
+    int own;         // a game hosted by this Steam account (two copies on one PC)
+} TunOpenGame;
 
 enum { TK_NONE = 0, TK_STEAM = 1, TK_TEST = 2 };
 
@@ -73,13 +84,26 @@ static struct {
     unsigned char (*FriendGame)(void *, uint64_t, TunFriendGame *);
     const char *(*FriendName)(void *, uint64_t);
     void (*InitRelay)(void *);
+    // v29: the open games list (optional: without them there is no list, the rest works)
+    uint64_t (*ListRequest)(void *);
+    void (*ListStr)(void *, const char *, const char *, int);
+    void (*ListSlots)(void *, int);
+    void (*ListDist)(void *, int);
+    void (*ListCount)(void *, int);
+    uint64_t (*LobbyAt)(void *, int);
+    // v29: ping estimates (the host's location in its lobby data)
+    float (*PingLoc)(void *, void *);
+    void (*PingLocStr)(void *, const void *, char *, int);
+    unsigned char (*PingLocParse)(void *, const char *, void *);
+    int (*PingEst)(void *, const void *);
+    int haveList, havePing;
 } ST;
 
 static int SteamLoad(void)   // tunnel thread; retried until Steam is up
 {
     if (ST.ok) return 1;
     HMODULE m = GetModuleHandleA("steam_api64.dll");
-    if (!m) return 0;
+    if (!m) { static int told; if (!told++) Log("tunnel: steam_api64.dll isn't loaded"); return 0; }
 #define SP(field, name) *(FARPROC *)&ST.field = GetProcAddress(m, name); if (!ST.field) { Log("tunnel: steam_api64 lacks %s", name); return 0; }
     void *(*acc)(void);
     __try {
@@ -87,15 +111,19 @@ static int SteamLoad(void)   // tunnel thread; retried until Steam is up
         acc = (void *(*)(void))GetProcAddress(m, "SteamAPI_SteamNetworkingMessages_SteamAPI_v002"); ST.nm = acc ? acc() : NULL;
         acc = (void *(*)(void))GetProcAddress(m, "SteamAPI_SteamNetworkingUtils_SteamAPI_v004"); ST.nu = acc ? acc() : NULL;
         acc = (void *(*)(void))GetProcAddress(m, "SteamAPI_SteamUtils_v010"); ST.ut = acc ? acc() : NULL;
-        acc = (void *(*)(void))GetProcAddress(m, "SteamAPI_SteamFriends_v018"); ST.fr = acc ? acc() : NULL;
+        ST.fr = SteamFriendsIface(m);   // v29: may be NULL: then no invites, rich presence or friends list, the rest works
         acc = (void *(*)(void))GetProcAddress(m, "SteamAPI_SteamUser_v023"); void *us = acc ? acc() : NULL;
-        if (!ST.mm || !ST.nm || !ST.nu || !ST.ut || !ST.fr || !us) return 0;
+        static int told;   // v29: say once why Steam isn't usable (it was silent)
+        if (!ST.mm || !ST.nm || !ST.nu || !ST.ut || !us) {
+            if (!told++) Log("tunnel: Steam interfaces missing: matchmaking %p, messages %p, utils %p/%p, friends %p, user %p", ST.mm, ST.nm, ST.nu, ST.ut, ST.fr, us);
+            return 0;
+        }
         uint64_t (*sid)(void *) = (uint64_t (*)(void *))GetProcAddress(m, "SteamAPI_ISteamUser_GetSteamID");
         unsigned (*app)(void *) = (unsigned (*)(void *))GetProcAddress(m, "SteamAPI_ISteamUtils_GetAppID");
-        if (!sid || !app) return 0;
+        if (!sid || !app) { if (!told++) Log("tunnel: steam_api64 lacks GetSteamID / GetAppID"); return 0; }
         ST.me = sid(us); ST.appid = app(ST.ut);
-        if (!ST.me) return 0;
-    } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+        if (!ST.me) { if (!told++) Log("tunnel: Steam has no user yet"); return 0; }
+    } __except (EXCEPTION_EXECUTE_HANDLER) { Log("tunnel: Steam start faulted"); return 0; }
     SP(CreateLobby, "SteamAPI_ISteamMatchmaking_CreateLobby");
     SP(JoinLobby, "SteamAPI_ISteamMatchmaking_JoinLobby");
     SP(LeaveLobby, "SteamAPI_ISteamMatchmaking_LeaveLobby");
@@ -123,6 +151,21 @@ static int SteamLoad(void)   // tunnel thread; retried until Steam is up
     SP(FriendName, "SteamAPI_ISteamFriends_GetFriendPersonaName");
     SP(InitRelay, "SteamAPI_ISteamNetworkingUtils_InitRelayNetworkAccess");
 #undef SP
+#define SPO(field, name) *(FARPROC *)&ST.field = GetProcAddress(m, name)
+    SPO(ListRequest, "SteamAPI_ISteamMatchmaking_RequestLobbyList");
+    SPO(ListStr, "SteamAPI_ISteamMatchmaking_AddRequestLobbyListStringFilter");
+    SPO(ListSlots, "SteamAPI_ISteamMatchmaking_AddRequestLobbyListFilterSlotsAvailable");
+    SPO(ListDist, "SteamAPI_ISteamMatchmaking_AddRequestLobbyListDistanceFilter");
+    SPO(ListCount, "SteamAPI_ISteamMatchmaking_AddRequestLobbyListResultCountFilter");
+    SPO(LobbyAt, "SteamAPI_ISteamMatchmaking_GetLobbyByIndex");
+    SPO(PingLoc, "SteamAPI_ISteamNetworkingUtils_GetLocalPingLocation");
+    SPO(PingLocStr, "SteamAPI_ISteamNetworkingUtils_ConvertPingLocationToString");
+    SPO(PingLocParse, "SteamAPI_ISteamNetworkingUtils_ParsePingLocationString");
+    SPO(PingEst, "SteamAPI_ISteamNetworkingUtils_EstimatePingTimeFromLocalHost");
+#undef SPO
+    ST.haveList = ST.ListRequest && ST.ListStr && ST.ListSlots && ST.ListDist && ST.ListCount && ST.LobbyAt;
+    ST.havePing = ST.PingLoc && ST.PingLocStr && ST.PingLocParse && ST.PingEst;
+    if (!ST.haveList) Log("tunnel: steam_api64 has no lobby search - no open games list");
     __try {
         ST.InitRelay(ST.nu);
         // Steam's default send rate is low for a 2.5 MB save: 256 KB/s at least, up to 4 MB/s; 2 MB send buffer
@@ -133,7 +176,7 @@ static int SteamLoad(void)   // tunnel thread; retried until Steam is up
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) { }
     ST.ok = 1;
-    Log("tunnel: Steam ready (me %llu, app %u)", (unsigned long long)ST.me, ST.appid);
+    Log("tunnel: Steam ready (me %llu, app %u, friends %s)", (unsigned long long)ST.me, ST.appid, ST.fr ? "yes" : "NO - no invites or friends list");
     return 1;
 }
 
@@ -240,12 +283,20 @@ static struct {
     int scanFriends; double lastFriendScan;
     struct { char name[64]; uint64_t lobby; char proto[8]; } friends[TUN_FRIENDS_MAX];
     int nFriends;
+    // v29: open games (hosts that let anyone find them), searched while the Join page is open
+    int openState;         // 0 not searched yet, 1 searching, 2 have a list, 3 the search failed
+    uint64_t openCall; double openAsked, lastOpenScan;
+    TunOpenGame open[TUN_OPEN_MAX];
+    int nOpen;
     int relayed;           // -1 unknown, 0 direct, 1 through a Valve relay
     int broken;            // Steam: the session to the partner failed (checked by the tunnel loop)
     int serial;            // counts links (the reliable-sequence probe starts again with each)
     // requests (session thread)
     int reqHost, reqJoin, reqStop, reqInvite;
 } T;
+
+// v29: the lobby data last published (HostLobbyPublish)
+static struct { char list[2], sid[24], exe[24], info[200], mods[TFC_MODS_MAX]; int loc; double last, lastLoc; } g_pub;
 
 static void TunLock(void) { EnterCriticalSection(&g_tunCs); }
 static void TunUnlock(void) { LeaveCriticalSection(&g_tunCs); }
@@ -522,7 +573,7 @@ static void HostStop(void)
     if (T.kind == TK_STEAM && ST.ok) {
         __try {
             if (T.lobby) ST.LeaveLobby(ST.mm, T.lobby);
-            ST.ClearRP(ST.fr);
+            if (ST.fr) ST.ClearRP(ST.fr);
         } __except (EXCEPTION_EXECUTE_HANDLER) { }
     }
     CloseSock(&T.tl); CloseSock(&T.tu);
@@ -553,7 +604,7 @@ static void HostStart(void)
     if (!SteamLoad()) { T.kind = TK_NONE; TunLock(); T.lobbyState = 3; TunUnlock(); Log("tunnel: Steam not available - LAN / address only"); return; }
     T.kind = TK_STEAM;
     uint64_t call = 0;
-    __try { call = ST.CreateLobby(ST.mm, 2 /* public: the code works for anyone; we never list lobbies */, 2); } __except (EXCEPTION_EXECUTE_HANDLER) { call = 0; }
+    __try { call = ST.CreateLobby(ST.mm, 2 /* public: the code works for anyone; the open games list shows it only with tfc_list "1" (v29) */, 2); } __except (EXCEPTION_EXECUTE_HANDLER) { call = 0; }
     TunLock(); T.lobbyCall = call; T.lobbyState = call ? 1 : 3; TunUnlock();
     T.lobbySince = NowMs();
     Log("tunnel: creating the Steam lobby (call %llu)", (unsigned long long)call);
@@ -591,11 +642,60 @@ static void HostLobbyPoll(void)   // Steam: the lobby's creation result
     __try {
         ST.SetLobbyData(ST.mm, r.lobby, "tfcoop", proto);
         ST.SetLobbyData(ST.mm, r.lobby, "host", name);
-        ST.SetRP(ST.fr, "connect", conn);        // friends list "Join Game" -> +connect_lobby
-        ST.SetRP(ST.fr, "status", "Hosting a co-op game");
+        if (ST.fr) {
+            ST.SetRP(ST.fr, "connect", conn);        // friends list "Join Game" -> +connect_lobby
+            ST.SetRP(ST.fr, "status", "Hosting a co-op game");
+        }
     } __except (EXCEPTION_EXECUTE_HANDLER) { }
     TunLock(); T.lobby = r.lobby; T.lobbyState = 2; strcpy_s(T.code, sizeof T.code, code); TunUnlock();
+    memset(&g_pub, 0, sizeof g_pub);   // v29: everything else is published by HostLobbyPublish
     Log("tunnel: Steam lobby %llu ready, code %s", (unsigned long long)r.lobby, code);
+}
+
+// v29: what the open games list shows about this game, kept in the lobby's data (tunnel thread, once a second).
+// Keys: tfc_list "1" = listed (the search asks for it), sid (owner), exe (game build), mods (name:bytes,...,
+// compared as the handshake does), info (what is being played), loc (Steam ping location, for an estimate).
+// A game is listed only while the host's setting says so and nobody is connected; tfc_list goes last, so a
+// search never finds a listed game with half its data.
+static void PubSet(const char *key, char *have, size_t n, const char *want)
+{
+    if (!strcmp(have, want)) return;
+    unsigned char ok = 0;
+    __try { ok = ST.SetLobbyData(ST.mm, T.lobby, key, want); } __except (EXCEPTION_EXECUTE_HANDLER) { ok = 0; }
+    if (ok) strncpy_s(have, n, want, _TRUNCATE);
+}
+static void HostLobbyPublish(void)
+{
+    if (T.role != 1 || T.kind != TK_STEAM || T.lobbyState != 2 || !T.lobby) return;
+    double now = NowMs();
+    if (now - g_pub.last < 1000) return;
+    g_pub.last = now;
+    static char mods[TFC_MODS_MAX];
+    char info[200], exe[24], sid[24];
+    int listed;
+    SesLock();
+    listed = strcmp(S.listing, "listed") == 0 && !S.peer;
+    strcpy_s(info, sizeof info, S.info);
+    strcpy_s(mods, sizeof mods, S.modsMine);
+    SesUnlock();
+    listed = listed && !g_sesBusy && !T.up;
+    ExeStamp(exe, sizeof exe);
+    _snprintf_s(sid, sizeof sid, _TRUNCATE, "%llu", (unsigned long long)ST.me);
+    PubSet("sid", g_pub.sid, sizeof g_pub.sid, sid);
+    PubSet("exe", g_pub.exe, sizeof g_pub.exe, exe);
+    PubSet("mods", g_pub.mods, sizeof g_pub.mods, mods);
+    PubSet("info", g_pub.info, sizeof g_pub.info, info);
+    if (!g_pub.loc && ST.havePing && now - g_pub.lastLoc > 2000) {   // Steam needs a few seconds to measure it
+        g_pub.lastLoc = now;
+        unsigned char loc[512]; char s[1024] = "";   // SteamNetworkPingLocation_t; k_cchMaxSteamNetworkingPingLocationString
+        __try { if (ST.PingLoc(ST.nu, loc) >= 0) { ST.PingLocStr(ST.nu, loc, s, (int)sizeof s); if (s[0] && ST.SetLobbyData(ST.mm, T.lobby, "loc", s)) g_pub.loc = 1; } }
+        __except (EXCEPTION_EXECUTE_HANDLER) { g_pub.loc = 1; }
+    }
+    char want[2] = { listed ? '1' : '0', 0 };
+    if (strcmp(g_pub.list, want)) {
+        PubSet("tfc_list", g_pub.list, sizeof g_pub.list, want);
+        Log("tunnel: game %s the open games list", listed ? "shown in" : "not in");
+    }
 }
 
 static int IsLobbyMember(uint64_t who)
@@ -823,7 +923,7 @@ static void ClientStop(void)
 // --- friends hosting (Join page) -------------------------------------------------------------------------------
 static void FriendScan(void)
 {
-    if (!SteamLoad()) return;
+    if (!SteamLoad() || !ST.fr) return;
     int n = 0;
     struct { char name[64]; uint64_t lobby; char proto[8]; } found[TUN_FRIENDS_MAX];
     __try {
@@ -849,6 +949,143 @@ static void FriendScan(void)
     T.nFriends = n;
     TunUnlock();
     SesLock(); S.dirty = 1; SesUnlock();
+}
+
+// --- open games (Join page; v29) ---------------------------------------------------------------------------------
+// "name:bytes,..." -> names and sizes (up to 64)
+typedef struct { char name[48]; unsigned long long bytes; } TunMod;
+static int ModsParse(const char *s, TunMod *out, int max)
+{
+    int n = 0;
+    while (s && *s && n < max) {
+        const char *e = strchr(s, ','), *c;
+        size_t len = e ? (size_t)(e - s) : strlen(s);
+        c = (const char *)memchr(s, ':', len);
+        if (c) {
+            size_t k = (size_t)(c - s); if (k >= sizeof out[n].name) k = sizeof out[n].name - 1;
+            memcpy(out[n].name, s, k); out[n].name[k] = 0;
+            out[n].bytes = _strtoui64(c + 1, NULL, 10);
+            n++;
+        }
+        s = e ? e + 1 : NULL;
+    }
+    return n;
+}
+// up to three names, upper case like the Mods menu ("TFMAPS, TFVIS and 2 more")
+static void ModNames(char *out, size_t n, const char *const *names, int count)
+{
+    out[0] = 0;
+    for (int i = 0; i < count && i < 3; i++) {
+        char up[48]; strncpy_s(up, sizeof up, names[i], _TRUNCATE); _strupr_s(up, sizeof up);
+        size_t at = strlen(out);
+        _snprintf_s(out + at, n - at, _TRUNCATE, "%s%s", i == 0 ? "" : (i == count - 1 && count <= 3) ? " and " : ", ", up);
+    }
+    if (count > 3) { size_t at = strlen(out); _snprintf_s(out + at, n - at, _TRUNCATE, " and %d more", count - 3); }
+}
+// Why two mod lists don't match, in a line (the handshake compares the whole text, order included)
+static void ModDiff(const char *mine, const char *theirs, char *out, size_t n)
+{
+    static TunMod a[64], b[64];   // tunnel thread only
+    const char *onlyThem[64], *onlyMe[64], *other[64];
+    int na = ModsParse(mine, a, 64), nb = ModsParse(theirs, b, 64), nt = 0, nm = 0, no = 0;
+    for (int i = 0; i < nb; i++) {
+        int j; for (j = 0; j < na && _stricmp(a[j].name, b[i].name); j++) {}
+        if (j == na) onlyThem[nt++] = b[i].name; else if (a[j].bytes != b[i].bytes) other[no++] = b[i].name;
+    }
+    for (int i = 0; i < na; i++) {
+        int j; for (j = 0; j < nb && _stricmp(b[j].name, a[i].name); j++) {}
+        if (j == nb) onlyMe[nm++] = a[i].name;
+    }
+    char t[120];
+    out[0] = 0;
+    if (nt) { ModNames(t, sizeof t, onlyThem, nt); _snprintf_s(out, n, _TRUNCATE, "The host has %s, which you don't.", t); }
+    if (nm) { size_t at = strlen(out); ModNames(t, sizeof t, onlyMe, nm); _snprintf_s(out + at, n - at, _TRUNCATE, "%sYou have %s, which the host doesn't.", at ? " " : "", t); }
+    if (no) { size_t at = strlen(out); ModNames(t, sizeof t, other, no); _snprintf_s(out + at, n - at, _TRUNCATE, "%sA different version of %s.", at ? " " : "", t); }
+    if (!out[0]) strcpy_s(out, n, "The same mods in a different order (Extras > Mods).");
+}
+
+static void OpenAsk(void)
+{
+    uint64_t call = 0;
+    __try {
+        ST.ListStr(ST.mm, "tfc_list", "1", 0 /* k_ELobbyComparisonEqual */);
+        ST.ListDist(ST.mm, 3 /* k_ELobbyDistanceFilterWorldwide: the default only looks nearby */);
+        ST.ListSlots(ST.mm, 1);
+        ST.ListCount(ST.mm, 50);
+        call = ST.ListRequest(ST.mm);
+    } __except (EXCEPTION_EXECUTE_HANDLER) { call = 0; }
+    T.openCall = call; T.openAsked = NowMs();
+    TunLock(); T.openState = call ? 1 : 3; TunUnlock();
+    SesLock(); S.dirty = 1; SesUnlock();
+}
+
+static void OpenResult(int count)
+{
+    static char mine[TFC_MODS_MAX];
+    static TunOpenGame got[TUN_OPEN_MAX];
+    char myExe[24], myProto[8];
+    int n = 0;
+    SesLock(); strcpy_s(mine, sizeof mine, S.modsMine); SesUnlock();
+    ExeStamp(myExe, sizeof myExe);
+    _snprintf_s(myProto, sizeof myProto, _TRUNCATE, "%d", TFC_PROTO);
+    __try {
+        for (int i = 0; i < count && n < TUN_OPEN_MAX; i++) {
+            uint64_t id = ST.LobbyAt(ST.mm, i);
+            if (!id) continue;
+            TunOpenGame *g = &got[n];
+            memset(g, 0, sizeof *g);
+            g->lobby = id; g->ping = -1;
+            const char *v;
+            char proto[16] = "", exe[24] = "";
+            v = ST.GetLobbyData(ST.mm, id, "tfcoop"); if (v) strncpy_s(proto, sizeof proto, v, _TRUNCATE);
+            if (!proto[0]) continue;   // not one of ours
+            v = ST.GetLobbyData(ST.mm, id, "host"); strncpy_s(g->name, sizeof g->name, v && v[0] ? v : "?", _TRUNCATE); CleanText(g->name);
+            v = ST.GetLobbyData(ST.mm, id, "info"); if (v) { strncpy_s(g->info, sizeof g->info, v, _TRUNCATE); CleanText(g->info); }
+            v = ST.GetLobbyData(ST.mm, id, "sid"); g->own = v && _strtoui64(v, NULL, 10) == ST.me;
+            v = ST.GetLobbyData(ST.mm, id, "exe"); if (v) strncpy_s(exe, sizeof exe, v, _TRUNCATE);
+            if (ST.havePing) {
+                v = ST.GetLobbyData(ST.mm, id, "loc");
+                unsigned char loc[512];
+                if (v && v[0] && ST.PingLocParse(ST.nu, v, loc)) { int ms = ST.PingEst(ST.nu, loc); g->ping = ms >= 0 ? ms : -1; }
+            }
+            if (g->own) strcpy_s(g->why, sizeof g->why, "Your own game: this Steam account is hosting it.");
+            else if (strcmp(proto, myProto)) _snprintf_s(g->why, sizeof g->why, _TRUNCATE, "A different co-op version (the host's %s, yours %s). Both players need the same tfcoop release.", proto, myProto);
+            else if (strcmp(exe, myExe)) strcpy_s(g->why, sizeof g->why, "A different game version. Both players need the same Thief update.");
+            else {
+                v = ST.GetLobbyData(ST.mm, id, "mods");
+                if (!v || strcmp(v, mine)) ModDiff(mine, v ? v : "", g->why, sizeof g->why);
+            }
+            n++;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) { Log("tunnel: reading the open games faulted"); }
+    TunLock(); memcpy(T.open, got, sizeof(TunOpenGame) * (size_t)n); T.nOpen = n; T.openState = 2; TunUnlock();
+    static int logged = -1;
+    if (logged != n) { logged = n; Log("tunnel: open games search: %d found (%d matched)", n, count); }
+    SesLock(); S.dirty = 1; SesUnlock();
+}
+
+static void OpenScan(void)   // tunnel thread, while the Join page searches
+{
+    if (!SteamLoad() || !ST.haveList) return;
+    double now = NowMs();
+    if (T.openState == 1) {
+        unsigned char failed = 0, done = 0;
+        struct { unsigned matching; } r = {0};   // LobbyMatchList_t (510)
+        __try {
+            done = ST.CallDone(ST.ut, T.openCall, &failed);
+            if (done && !failed) done = ST.CallResult(ST.ut, T.openCall, &r, sizeof r, 510, &failed) ? 1 : 0;
+        } __except (EXCEPTION_EXECUTE_HANDLER) { failed = 1; done = 1; }
+        if (!done) {
+            if (now - T.openAsked > 15000) { Log("tunnel: open games search: no answer from Steam"); TunLock(); T.openState = 3; TunUnlock(); SesLock(); S.dirty = 1; SesUnlock(); }
+            return;
+        }
+        if (failed) { Log("tunnel: open games search failed"); TunLock(); T.openState = 3; TunUnlock(); SesLock(); S.dirty = 1; SesUnlock(); return; }
+        OpenResult((int)r.matching);
+        return;
+    }
+    if (now - T.lastOpenScan < TUN_OPEN_EVERY) return;
+    T.lastOpenScan = now;
+    OpenAsk();
 }
 
 // --- invites (Steam callbacks run on the game thread) ---------------------------------------------------------
@@ -1015,16 +1252,17 @@ static DWORD WINAPI TunnelThread(LPVOID unused)
         if (join) JoinStart(jl);
         if (invite && T.role == 1 && T.kind == TK_STEAM && T.lobby) {
             int on = 0;
-            __try { on = ST.OverlayOn(ST.ut); if (on) ST.InviteDialog(ST.fr, T.lobby); } __except (EXCEPTION_EXECUTE_HANDLER) { on = 0; }
+            __try { on = ST.fr && ST.OverlayOn(ST.ut); if (on) ST.InviteDialog(ST.fr, T.lobby); } __except (EXCEPTION_EXECUTE_HANDLER) { on = 0; }
             Log("tunnel: invite dialog %s", on ? "opened" : "not available (Steam overlay off)");
             if (!on) { SesLock(); SesSet(NULL, "The Steam overlay is off, so Steam can't show the invite list. Give your friend the code instead."); SesUnlock(); }
         }
         { int seq, written; TunLock(); seq = T.inviteSeq; written = T.inviteWritten; TunUnlock(); if (seq != written) InviteFileWrite(); }
         if (scan && NowMs() - T.lastFriendScan > 3000) { T.lastFriendScan = NowMs(); FriendScan(); }
+        if (scan) OpenScan();   // v29
 
         if (T.role == 0) { Sleep(50); continue; }
         if (T.kind == TK_STEAM) {
-            if (T.role == 1) HostLobbyPoll();
+            if (T.role == 1) { HostLobbyPoll(); HostLobbyPublish(); }
             SteamReceive();
             RelayCheck();
         } else if (T.kind == TK_TEST) TestReceive();
@@ -1063,7 +1301,17 @@ static void TunHost(void) { TunStartThread(); TunLock(); T.reqHost = 1; TunUnloc
 static void TunStop(void) { if (!g_tunInit) return; TunLock(); T.reqStop = 1; TunUnlock(); }
 static void TunJoin(uint64_t lobby) { TunStartThread(); TunLock(); T.joinLobby = lobby; T.joinState = 1; T.why[0] = 0; T.reqJoin = 1; TunUnlock(); }
 static void TunOpenInvite(void) { if (!g_tunInit) return; TunLock(); T.reqInvite = 1; TunUnlock(); }
-static void TunScanFriends(int on) { if (on) TunStartThread(); if (!g_tunInit) return; TunLock(); T.scanFriends = on; if (!on) T.nFriends = 0; TunUnlock(); }
+static void TunScanFriends(int on)   // v29: the open games search too; a fresh start searches at once
+{
+    if (on) TunStartThread();
+    if (!g_tunInit) return;
+    TunLock();
+    if (on && !T.scanFriends) T.lastOpenScan = 0;
+    T.scanFriends = on;
+    if (!on) { T.nFriends = 0; T.nOpen = 0; if (T.openState != 1) T.openState = 0; }
+    TunUnlock();
+}
+static void TunRefreshOpen(void) { if (!g_tunInit) return; TunLock(); if (T.openState != 1) T.lastOpenScan = 0; TunUnlock(); }   // the page's Refresh
 // client: 0 still joining (step = progress text), 1 linked (*s = session socket), -1 failed (why)
 static int TunJoinPoll(SOCKET *s, char *why, size_t wn, char *step, size_t sn)
 {
@@ -1096,6 +1344,18 @@ static void TunGetView(TunView *v)
     v->inviteSeq = T.inviteSeq; v->inviteLobby = T.inviteLobby; v->lag = T.lag; v->loss = T.loss;
     strcpy_s(v->code, sizeof v->code, T.code);
     TunUnlock();
+}
+// v29: the open games found (state: 0 not searched yet, 1 searching, 2 have a list, 3 failed; -1 no Steam lobby search)
+static int TunOpenGames(TunOpenGame *out, int max, int *state)
+{
+    int n = 0;
+    *state = 0;
+    if (!g_tunInit) return 0;
+    TunLock();
+    *state = ST.ok && !ST.haveList ? -1 : T.openState;
+    for (int i = 0; i < T.nOpen && i < max; i++) out[n++] = T.open[i];
+    TunUnlock();
+    return n;
 }
 static int TunFriends(char names[][64], uint64_t *lobbies, char protos[][8], int max)
 {
