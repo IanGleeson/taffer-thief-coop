@@ -449,6 +449,29 @@ try {
       }
     }
     WaitLog $A $markA 'avanim: done' 20 'done'
+  } elseif ($args -contains 'usereal') {
+    # v34, with test=usereal: the HOST picks a lock (Use held ~5 s), opens the door and takes a flash bomb (pictures of
+    # the client's view of the host's avatar), then the client swims in Bafford's cellar water (the host's view).
+    $markA = tgLogSize "tfcoop_$A.log"; $markB = tgLogSize "tfcoop_$B.log"
+    WaitLog $A $markA 'usereal: phase 1' 40 'lockpick in hand'
+    Start-Sleep -Milliseconds 800; Shot $B 'ur_p1_0'; Shot $A 'ur_p1_picker'
+    $r = TgP $A rdown
+    foreach ($k in 1..4) { Start-Sleep -Milliseconds 1200; Shot $B "ur_p1_$k" }
+    $r = TgP $A rup; Start-Sleep -Milliseconds 300; Shot $B 'ur_p1_gap'; Start-Sleep -Milliseconds 300   # some locks take several goes
+    $r = TgP $A rdown
+    foreach ($k in 5..8) { Start-Sleep -Milliseconds 1200; Shot $B "ur_p1_$k" }
+    $r = TgP $A rup; Start-Sleep -Milliseconds 2200; Shot $B 'ur_p1_after'
+    WaitLog $A $markA 'usereal: phase 2' 30 'hand emptied'
+    Start-Sleep -Milliseconds 500
+    $r = TgP $A rhold 120; Start-Sleep -Milliseconds 250; Shot $B 'ur_p2_a'; Start-Sleep -Milliseconds 350; Shot $B 'ur_p2_b'
+    WaitLog $A $markA 'usereal: phase 3' 30 'flash bomb taken'
+    Start-Sleep -Milliseconds 350; Shot $B 'ur_p3_a'; Start-Sleep -Milliseconds 450; Shot $B 'ur_p3_b'
+    WaitLog $B $markB 'usereal: phase 4' 30 'client in the water'
+    WaitLog $A $markA 'usereal: phase 4' 30 'host in the water'
+    Start-Sleep -Milliseconds 2500; Shot $A 'ur_p4_still'; Shot $B 'ur_p4_client'
+    $r = TgP $B down 11; Start-Sleep -Milliseconds 600; Shot $A 'ur_p4_swim1'; Start-Sleep -Milliseconds 500; Shot $A 'ur_p4_swim2'
+    $r = TgP $B up 11; Start-Sleep -Milliseconds 1500; Shot $A 'ur_p4_after'
+    WaitLog $B $markB 'usereal: done' 30 'done'
   } elseif ($args -contains 'avanim') {
     # with test=avanim (v17 research): the host faces the client's avatar and tries one thing every 3 s on it
     # (see TfcAvAnimTick); phase 1 = the client's own sword swings. Two pictures of the host's view per phase.

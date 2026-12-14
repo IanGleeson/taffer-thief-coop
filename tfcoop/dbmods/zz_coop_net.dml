@@ -64,3 +64,25 @@ CreateArch "MetaProperty" "TFC_FrobClaim"
 		"Don't Inherit" FALSE
 	}
 }
+
+// v34: levers, buttons and locked things that have no frob claim: TfcUseWatch tells the partner's copy of the
+// frobber's avatar to reach for it or pick its lock (doors, footlockers and crystals do it from TfcFrobClaim).
+// Added per object by TfcMarkWorld, only to objects without Scripts of their own (a script of the archetype stays).
+CreateArch "MetaProperty" "TFC_UseWatch"
+{
+	+ObjProp "Scripts"
+	{
+		"Script 0" "TfcUseWatch"
+		"Don't Inherit" FALSE
+	}
+}
+
+// v34, tests only (test=usemsgs): logs every message a lock gets while it is used
+CreateArch "MetaProperty" "TFC_MsgProbe"
+{
+	+ObjProp "Scripts"
+	{
+		"Script 0" "TfcMsgProbe"
+		"Don't Inherit" FALSE
+	}
+}

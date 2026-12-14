@@ -1,4 +1,4 @@
-"""The partner avatar's carry and bow motions (tfcoop/motions/), next to the climbing ones (make_climb.py).
+"""The partner avatar's carry, bow, swim and use motions (tfcoop/motions/), next to the climbing ones (make_climb.py).
 
 Carrying a body (the game has no third-person carry):
   tfccbody  the carried body, folded at the waist (played once on the local stand-in riding on the avatar)
@@ -10,6 +10,14 @@ Holding the bow (the archers' own idle holds it sideways past the leg):
   tfcbdraw  the archers' draw (a copy of BH313001: turns side-on, draws, aims along the view)
   tfcaim0..tfcaim6  the drawn bow held, aimed 60 deg down (0) to 60 deg up (6), 20 deg apart (3 = level = the
             draw's last frame)
+Swimming (v34; the game shows a swimming player as standing or walking):
+  tfctread  still in the water: upright, arms sculling, legs pedalling (loops)
+  tfcswim   moving: breaststroke, the body tipped forward, head up (loops)
+Using things (v34):
+  tfcpick   picking a lock at waist height (a door): knees bent, leaning in, both hands at the lock (loops)
+  tfcpickl  picking a low lock (a chest): kneeling on the right knee (loops)
+  tfcreach  the right hand reaches out at chest height and comes back (once)
+  tfcreachl the same, bending down to the floor (once)
 
 Skeleton (from the skins' .cal): torso 0 = the butt (8) with the hips (6, 7) and the abdomen (18); torso 1 = the
 abdomen with the neck (9) and the shoulders (10, 11). Rotation facts, file layout and helpers: make_climb.py.
@@ -253,9 +261,8 @@ def main():
         p = pitched(aim, (i - 3) * 20.0)
         mc.write_motion('tfcaim%d' % i, tmi, comps, [p] * 10, [dpos[-1]] * 10)
 
-
-if __name__ == '__main__' and len(sys.argv) < 2:
-    main()
+    # v34: swimming, picking a lock, reaching for something (functions below the preview section)
+    write_swim_use(tmi, comps, base)
 
 
 # --- preview: stick figures (python make_poses.py preview <out.png>; needs Pillow, so not under -I) ---------------
@@ -360,3 +367,246 @@ def preview(out):
 
 if __name__ == '__main__' and len(sys.argv) > 2 and sys.argv[1] == 'preview':
     preview(sys.argv[2])
+
+
+# --- v34: swimming, picking a lock, reaching (written by main through write_swim_use) -----------------------------
+# Hands and feet are placed by a two-bone solver (ik2) on the skeleton above (joints()); limbs that move are blended
+# by direction (mc.mix), as in the climb. The butt's turn (rot[8]) is a track of its own (the native layout has
+# rotations for joints 2-15, the butt included), so the swimmer tips the whole body forward there.
+ARM_LEN = (SEG[10][1], SEG[12][1])   # upper arm, forearm (to the wrist)
+LEG_LEN = (SEG[6][1], SEG[4][1])     # thigh, shin (to the ankle)
+SWIM_PITCH = 62.0    # the swimmer's body, tipped forward from upright
+SWIM_Z = 0.6         # and raised, so the head stays near the surface (to check in game)
+
+
+def vadd(a, b): return tuple(x + y for x, y in zip(a, b))
+def vsub(a, b): return tuple(x - y for x, y in zip(a, b))
+def vscale(a, k): return tuple(x * k for x in a)
+def vdot(a, b): return sum(x * y for x, y in zip(a, b))
+def vlen(a): return math.sqrt(vdot(a, a))
+
+
+def ik2(A, T, l1, l2, pole):
+    """Directions of the two bones from A that put the far end at T (or as near as they reach), bending toward pole."""
+    d = vsub(T, A)
+    dist = min(max(vlen(d), abs(l1 - l2) + 1e-3), l1 + l2 - 1e-3)
+    u = vnorm(d)
+    v = vnorm(vsub(pole, vscale(u, vdot(pole, u))))
+    ca = (l1 * l1 + dist * dist - l2 * l2) / (2 * l1 * dist)
+    b1 = vnorm(vadd(vscale(u, ca), vscale(v, math.sqrt(max(0.0, 1 - ca * ca)))))
+    E = vadd(A, vscale(b1, l1))
+    return b1, vnorm(vsub(vadd(A, vscale(u, dist)), E))
+
+
+def arm_to(rot, pos, side, wrist, pole):
+    P = joints(rot, pos)[0]
+    return set_arm(rot, side, *ik2(P[SHOULDER[side]], wrist, ARM_LEN[0], ARM_LEN[1], pole))
+
+
+def leg_to(rot, pos, side, ankle, pole):
+    P = joints(rot, pos)[0]
+    set_leg(rot, side, *ik2(P[HIP[side]], ankle, LEG_LEN[0], LEG_LEN[1], pole))
+
+
+def foot_to(rot, side, fdir):
+    """Turn the foot (ankle joint) so it points along fdir (avatar frame)."""
+    ank, knee = mc.ANKLE[side], KNEE[side]
+    W = joints(rot)[2]
+    cur = qrot(W[ank], SEG[ank][0])
+    rot[ank] = qmul(qconj(W[knee]), qmul(arc(cur, fdir), W[ank]))
+
+
+def neck(rot, base, deg):
+    """Head down (positive) or up (negative), from the template's neck."""
+    rot[9] = qmul(axis(Y, deg), base[9])
+
+
+def twist_wrist(rot, side, deg):
+    """Turn the hand about the forearm."""
+    W = joints(rot)[2]
+    fore = qrot(W[ELBOW[side]], SEG[ELBOW[side]][0])
+    rot[WRIST[side]] = qmul(qconj(W[ELBOW[side]]), qmul(axis(fore, deg), W[WRIST[side]]))
+
+
+def limb_dirs(rot, side, arm=True):
+    """The (upper, lower) world directions of an arm or leg as posed."""
+    W = joints(rot)[2]
+    a, b = (SHOULDER[side], ELBOW[side]) if arm else (HIP[side], KNEE[side])
+    return qrot(W[a], SEG[a][0]), qrot(W[b], SEG[b][0])
+
+
+def build_swim_use(base):
+    """name -> (frames, butt positions) for the v34 motions."""
+    out = {}
+    P0 = joints(base)[0]
+    ank0 = {L: P0[2], R: P0[3]}
+    ground = min(P0[2][2], P0[3][2])
+    m = lambda v, side: v if side == L else mc.mirror(v)
+    loop = lambda n: [k / n for k in range(n)]
+
+    # --- picking a lock at waist height (a door's lock, ~3 ft up): knees bent, leaning in, hands together -----------
+    fr, ps = [], []
+    for t in loop(48):
+        pos = (0.0, 0.0, -0.5)
+        r = dict(base)
+        lean(r, 24.0 + 1.0 * math.sin(2 * math.pi * t))
+        neck(r, base, 16.0)
+        leg_to(r, pos, L, (ank0[L][0] + 0.25, ank0[L][1], ground), (1.0, 0.0, 0.0))
+        leg_to(r, pos, R, (ank0[R][0] - 0.15, ank0[R][1], ground), (1.0, 0.0, 0.0))
+        for side in (L, R):
+            foot_to(r, side, m((1.0, 0.05, -0.12), side))
+        w = 2 * math.pi * 3 * t   # three small turns of the pick per loop
+        arm_to(r, pos, L, (1.40, 0.10, -0.12), (-0.2, 0.8, -0.6))
+        arm_to(r, pos, R, (1.48, -0.10 + 0.03 * math.sin(w), -0.20 + 0.04 * math.cos(w)), (-0.2, -0.8, -0.6))
+        twist_wrist(r, R, 18.0 * math.sin(w))
+        fr.append(r); ps.append(pos)
+    out['tfcpick'] = (fr, ps)
+
+    # --- picking a low lock (a chest): kneeling on the right knee, the left foot forward ---------------------------
+    fr, ps = [], []
+    for t in loop(48):
+        pos = (0.0, 0.0, -1.45)
+        r = dict(base)
+        lean(r, 34.0 + 1.0 * math.sin(2 * math.pi * t))
+        neck(r, base, 18.0)
+        leg_to(r, pos, L, (1.30, 0.42, ground), (1.0, 0.0, 0.3))
+        leg_to(r, pos, R, (-1.00, -0.36, ground + 0.22), (1.0, 0.0, -0.2))
+        foot_to(r, L, (1.0, 0.05, -0.12))
+        foot_to(r, R, vnorm((-0.30, 0.0, -0.95)))   # on its toes behind
+        w = 2 * math.pi * 3 * t
+        arm_to(r, pos, L, (1.45, 0.12, -1.55), (-0.2, 0.8, -0.6))
+        arm_to(r, pos, R, (1.52, -0.12 + 0.03 * math.sin(w), -1.62 + 0.04 * math.cos(w)), (-0.2, -0.8, -0.6))
+        twist_wrist(r, R, 18.0 * math.sin(w))
+        fr.append(r); ps.append(pos)
+    out['tfcpickl'] = (fr, ps)
+
+    # --- reaching out at chest height (a door, a lever, a pickup on a table), once -----------------------------------
+    rest = limb_dirs(base, R)
+    fr, ps = [], []
+    n = 27
+    for k in range(n):
+        t = k / (n - 1)
+        u = ease(t / 0.4) if t < 0.4 else 1.0 if t < 0.55 else 1 - ease((t - 0.55) / 0.45)
+        pos = (0.0, 0.0, 0.0)
+        r = dict(base)
+        lean(r, 6.0 * u)
+        peak = dict(r)
+        arm_to(peak, pos, R, (1.55, -0.40, 0.85), (-0.3, -0.6, -0.7))
+        up, lo = mc.mix(rest, limb_dirs(peak, R), u)
+        set_arm(r, R, up, lo)
+        fr.append(r); ps.append(pos)
+    out['tfcreach'] = (fr, ps)
+
+    # --- reaching down to the floor, once: bend at the waist and knees, the left hand on the left knee ---------------
+    fr, ps = [], []
+    n = 36
+    restl = limb_dirs(base, L)
+    for k in range(n):
+        t = k / (n - 1)
+        u = ease(t / 0.42) if t < 0.42 else 1.0 if t < 0.58 else 1 - ease((t - 0.58) / 0.42)
+        pos = (0.0, 0.0, -1.1 * u)
+        r = dict(base)
+        lean(r, 55.0 * u)
+        neck(r, base, -12.0 * u)   # the head comes up a little to look at it
+        leg_to(r, pos, L, (ank0[L][0] + 0.3 * u, ank0[L][1], ground), (1.0, 0.0, 0.0))
+        leg_to(r, pos, R, (ank0[R][0] - 0.2 * u, ank0[R][1], ground), (1.0, 0.0, 0.0))
+        for side in (L, R):
+            foot_to(r, side, m((1.0, 0.05, -0.12), side))
+        peak = dict(r)
+        arm_to(peak, pos, R, (1.75, -0.35, -2.45), (0.0, -0.6, -0.4))
+        Pk = joints(r, pos)[0]
+        arm_to(peak, pos, L, vadd(Pk[4], (0.25, 0.05, 0.15)), (-0.2, 0.8, -0.3))   # the left knee
+        set_arm(r, R, *mc.mix(rest, limb_dirs(peak, R), u))
+        set_arm(r, L, *mc.mix(restl, limb_dirs(peak, L), u))
+        fr.append(r); ps.append(pos)
+    out['tfcreachl'] = (fr, ps)
+
+    # --- treading water: upright, arms sculling, legs pedalling --------------------------------------------------------
+    fr, ps = [], []
+    for t in loop(60):
+        r = dict(base)
+        lean(r, 8.0)
+        s = 0.5 - 0.5 * math.cos(2 * math.pi * 2 * t)   # two sculls a loop
+        for side in (L, R):
+            up = vnorm((0.35, 0.80, -0.48))
+            lo = mc.mix(((0.85, 0.45, -0.25),), ((0.75, -0.35, -0.30),), s)[0]
+            set_arm(r, side, m(up, side), m(lo, side))
+            c = 0.5 + 0.5 * math.cos(2 * math.pi * t + (0.0 if side == L else math.pi))
+            th, sh = mc.mix(((0.55, 0.10, -0.83), (-0.45, 0.05, -0.89)), ((0.05, 0.08, -1.0), (0.0, 0.04, -1.0)), c)
+            set_leg(r, side, m(th, side), m(sh, side))
+            foot_to(r, side, m(vnorm((0.35, 0.05, -0.94)), side))
+        fr.append(r); ps.append((0.0, 0.0, 0.05 * math.sin(2 * math.pi * 2 * t)))
+    out['tfctread'] = (fr, ps)
+
+    # --- swimming: breaststroke, the body tipped forward, head up ------------------------------------------------------
+    # limb directions in the BODY's frame (z along the spine to the head, x out of the chest, y left), left side
+    EXT = ((0.12, 0.15, 0.98), (0.05, 0.08, 0.99))     # arms ahead (overhead in the body's frame): the glide
+    OUT = ((0.05, 0.75, 0.66), (0.25, 0.55, 0.80))     # swept wide
+    IN = ((0.45, 0.35, -0.82), (0.50, -0.35, 0.79))    # elbows in by the ribs, hands together under the chin
+    STR = ((0.0, 0.06, -1.0), (0.0, 0.04, -1.0))       # legs straight behind
+    DRAW = ((0.55, 0.35, -0.76), (-0.55, 0.25, -0.80))  # knees drawn up and out, heels toward the seat
+    KICK = ((0.15, 0.55, -0.82), (0.0, 0.45, -0.89))   # kicked out wide
+    def seq(keys, t):
+        for (t0, a), (t1, b) in zip(keys, keys[1:]):
+            if t0 <= t <= t1:
+                return mc.mix(a, b, ease((t - t0) / (t1 - t0)) if t1 > t0 else 1.0)
+        return keys[-1][1]
+    arms = [(0.0, EXT), (0.2, EXT), (0.4, OUT), (0.55, IN), (0.75, EXT), (1.0, EXT)]
+    legs = [(0.0, STR), (0.45, STR), (0.65, DRAW), (0.78, KICK), (0.92, STR), (1.0, STR)]
+    body = axis(Y, SWIM_PITCH)
+    fr, ps = [], []
+    for t in loop(42):
+        r = dict(base)
+        r[8] = body
+        neck(r, base, -SWIM_PITCH * 0.75)
+        a, g = seq(arms, t), seq(legs, t)
+        for side in (L, R):
+            set_arm(r, side, qrot(body, m(a[0], side)), qrot(body, m(a[1], side)))
+            set_leg(r, side, qrot(body, m(g[0], side)), qrot(body, m(g[1], side)))
+            foot_to(r, side, qrot(body, m(vnorm((-0.25, 0.05, -0.97)), side)))   # toes pointed
+        fr.append(r); ps.append((0.0, 0.0, SWIM_Z + 0.08 * math.sin(2 * math.pi * (t - 0.3))))
+    out['tfcswim'] = (fr, ps)
+    return out
+
+
+def write_swim_use(tmi, comps, base):
+    for name, (fr, ps) in build_swim_use(base).items():
+        mc.write_motion(name, tmi, comps, fr, ps)
+
+
+def preview_use(out):
+    """Stick figures of the v34 motions (python make_poses.py preview_use <out.png>; needs Pillow)."""
+    from PIL import Image, ImageDraw
+    with zipfile.ZipFile(os.path.join(mc.GAME, 'thief.kpf')) as z:
+        tmi, comps, idle, _ = frames_of(z, mc.TEMPLATE)
+    base = dict(idle[0]); base[8] = (1.0, 0.0, 0.0, 0.0)
+    mots = build_swim_use(base)
+    shots = [('tfcpick', 0), ('tfcpick', 8), ('tfcpickl', 0), ('tfcreach', 13), ('tfcreachl', 17),
+             ('tfctread', 0), ('tfctread', 15), ('tfcswim', 0), ('tfcswim', 14), ('tfcswim', 22), ('tfcswim', 30)]
+    ground = min(joints(base)[0][2][2], joints(base)[0][3][2])
+    views = (('front', lambda p: (p[1], p[2])), ('right side', lambda p: (p[0], p[2])), ('top', lambda p: (-p[1], p[0])))
+    cell, sc = 230, 30
+    img = Image.new('RGB', (cell * 3, cell * len(shots)), 'white')
+    d = ImageDraw.Draw(img)
+    col = {'c': (0, 0, 0), 'l': (30, 80, 220), 'r': (220, 40, 40)}
+    for si, (nm, k) in enumerate(shots):
+        fr, ps = mots[nm]
+        P, lines, _ = joints(fr[k], ps[k])
+        for vi, (vn, f) in enumerate(views):
+            ox, oy = vi * cell + cell // 2, si * cell + cell // 2 - (0 if vn == 'top' else 20)
+            d.rectangle([vi * cell, si * cell, vi * cell + cell - 1, si * cell + cell - 1], outline=(200, 200, 200))
+            d.text((vi * cell + 4, si * cell + 3), '%s f%d - %s' % (nm, k, vn), fill=(0, 0, 0))
+            if vn != 'top':
+                d.line([vi * cell, oy - ground * sc, vi * cell + cell, oy - ground * sc], fill=(170, 200, 170))
+                d.line([vi * cell, oy, vi * cell + 8, oy], fill=(170, 170, 170))   # the avatar's origin height
+            for a, b, s in lines:
+                (x1, y1), (x2, y2) = f(P[a]), f(P[b])
+                d.line([ox + x1 * sc, oy - y1 * sc, ox + x2 * sc, oy - y2 * sc], fill=col[s], width=2)
+    img.save(out)
+    print('preview:', out)
+
+
+if __name__ == '__main__' and len(sys.argv) > 2 and sys.argv[1] == 'preview_use':
+    preview_use(sys.argv[2])
+if __name__ == '__main__' and len(sys.argv) < 2:
+    main()

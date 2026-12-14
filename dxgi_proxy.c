@@ -1782,6 +1782,9 @@ static const AvMot g_avMots[] = {
     { "tfcbdraw", "tfcbdraw", 76 },                                         // the draw (the archers' own)
     { "tfcaim0", "tfcaim0", 10 }, { "tfcaim1", "tfcaim1", 10 }, { "tfcaim2", "tfcaim2", 10 }, { "tfcaim3", "tfcaim3", 10 },
     { "tfcaim4", "tfcaim4", 10 }, { "tfcaim5", "tfcaim5", 10 }, { "tfcaim6", "tfcaim6", 10 },   // aimed 60 deg down .. 60 up
+    { "tfctread", "tfctread", 60 }, { "tfcswim", "tfcswim", 42 },           // v34: swimming: still (treading water), moving
+    { "tfcpick", "tfcpick", 48 }, { "tfcpickl", "tfcpickl", 48 },           // v34: picking a lock: waist high (a door), low (a chest)
+    { "tfcreach", "tfcreach", 27 }, { "tfcreachl", "tfcreachl", 36 },       // v34: using something: reach out, reach down
 };
 #define AV_MOTS ((int)(sizeof g_avMots / sizeof g_avMots[0]))
 
@@ -2118,7 +2121,10 @@ static ULONG_PTR __cdecl GhostTagsHook(unsigned char *g, int motionDone)
         return (ULONG_PTR)g_deadTags;
     }
     if (g[0x2C] != 7) {   // not a dead player ghost: the original, unless a motion test runs
-        if (g_avNew) {
+        // v34: swimming or climbing, the water's / ladder's motions win over the script's (the sword's ready stance
+        // would stand the swimmer upright); what the script holds comes back on land
+        if ((g[0x2C] == 2 || g[0x2C] == 3) && AvMotReady()) { g_avNew = 0; g_avOnce = 0; g_avNext[0] = 0; }
+        else if (g_avNew) {
             g_avNew = 0;
             if (++g_avPlayed <= 200) Log("avatar: %d plays '%s' (motion done %d)", *(int *)g, g_avTags, motionDone);
             g_avOnce = !g_avHold;
@@ -2134,7 +2140,7 @@ static ULONG_PTR __cdecl GhostTagsHook(unsigned char *g, int motionDone)
             }
             motionDone = 1;   // v31: the game (or the style) picks now
         }
-        if (g_avHold && g_avTags[0]) return motionDone ? (ULONG_PTR)g_avTags : 1;
+        if (g_avHold && g_avTags[0] && g[0x2C] != 2 && g[0x2C] != 3) return motionDone ? (ULONG_PTR)g_avTags : 1;
         // v30: climbing (player mode 3): the original says "stand" or "locomote, climbing"; ours instead
         if (g[0x2C] == 3) ClimbFace(g);   // v30
         if (AvMotReady() && g[0x2C] == 3 && g_ghostTagsOrig) {
@@ -2151,6 +2157,23 @@ static ULONG_PTR __cdecl GhostTagsHook(unsigned char *g, int motionDone)
             if (t == last && !motionDone) return 1;   // v31 (review): already playing it - the game's moving/still flicker restarted the loop
             if (t != last && ++g_climbPoses <= 200) Log("climb: avatar %d plays '%s' (the game asked '%s')", *(int *)g, t, o);
             last = t;
+            return (ULONG_PTR)t;
+        }
+        // v34: swimming (player mode 2): the original says "stand" or "locomote" as on land; ours instead: treading water
+        // still, the breaststroke moving. The moving / still flicker is held over as for climbing.
+        static const char *swimLast;   // what the swimmer plays; forgotten out of the water, so the next swim starts at once
+        if (g[0x2C] != 2) swimLast = NULL;
+        if (AvMotReady() && g[0x2C] == 2 && g_ghostTagsOrig) {
+            const char *o = g_ghostTagsOrig(g, motionDone);
+            if (!o) return 1;
+            static ULONGLONG lastMove;
+            ULONGLONG now = GetTickCount64();
+            if (strstr(o, "locomote")) lastMove = now;
+            const char *t = (now - lastMove < 500) ? "tfcswim" : "tfctread";
+            g_avStyleCur = NULL;   // out of the water the style's motion starts afresh
+            if (t == swimLast && !motionDone) return 1;
+            if (t != swimLast && ++g_climbPoses <= 200) Log("swim: avatar %d plays '%s' (the game asked '%s')", *(int *)g, t, o);
+            swimLast = t;
             return (ULONG_PTR)t;
         }
         // v31: a style (carrying a body, the bow at rest): the game's stand / walk become ours. A held motion that was
@@ -3717,7 +3740,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
             OpenLog();
             g_verbose = viaArg || FlagFile("tfcoop_debug.txt");   // v19: before the first lines (the log limit reads it)
             unsigned char *img = (unsigned char *)GetModuleHandleW(NULL);
-            Log("tfcoop proxy v33 loaded (%s), image base %p", viaMod ? "tfcoop mod enabled" : "-multiplayer", img);
+            Log("tfcoop proxy v34 loaded (%s), image base %p", viaMod ? "tfcoop mod enabled" : "-multiplayer", img);
             Log("start-up: Saved Games folder %s", SaveDir());
             int ok = 1;
             // the engine stops at start-up with an error dialog when it mounts a <game>\local that isn't there
