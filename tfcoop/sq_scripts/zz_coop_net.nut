@@ -3823,6 +3823,103 @@ function TfcRopeRunTick(plr)
     if (t == 40) say("done");
 }
 
+// test=bannershot (GitHub banner, make_banner.py): pictures of the client's thief from the host's fixed camera, for a
+// composite with two thieves. The host stays at the start looking down the street (the Mods-menu picture's view),
+// name tag and arrow off.
+//   t9  client behind the host's camera: "bannershot: plate" (the empty street)
+//   t13 client: hooded thief in midnight blue, 6 ft ahead and 2 ft to the left, facing the camera, a little turned:
+//       "bannershot: B" (the harness draws the sword: the ready stance)
+//   t21 client: Garrett, 11 ft ahead and 2.5 ft to the right, facing down the street at a guard and drawing the bow:
+//       "bannershot: A". The guard: on the host, a stand-in (TFC_BodyStandIn, the City watch's model, no AI) 17 ft
+//       down the street (run bn5: 24 ft is inside the house at the end), facing the camera, posed running
+//       (tfcoop_pose), a sword in his right hand
+// (Runs bn2, bn3: the client died on the teleport to B. The plate spot 4 ft behind the start is off the floor; falling
+// there for 4 s and keeping the speed through the teleport killed it on landing. Now 1 ft behind the camera, and every
+// teleport stops the player.)
+//   t30 "bannershot: done"
+// Down the street from the host's start (hp, heading hh): rays every 2 deg over the right half of the view, 40 ft at
+// eye height; the longest clear ones are the street. The guard's spot: one step in from the band's left edge (the
+// middle of the street on screen; run bn12: the band's middle put him behind Garrett), 4 ft short of what the ray hit
+// (24 ft at most), on the floor there. A free creature's origin sits higher than a player's: 1.4 ft up (bn11/bn12:
+// at the player's height he was in the ground to the knees).
+function TfcBannerStreet(hp, hh)
+{
+    local eye = hp + vector(0, 0, 1.0), hit = vector(), ds = [], best = 0.0;
+    for (local a = -40; a <= 0; a += 2) {
+        local r = (hh + a) / 57.29578, to = eye + vector(cos(r) * 40.0, sin(r) * 40.0, 0), d = 40.0;
+        if (Engine.PortalRaycast(eye, to, hit)) d = (hit - eye).Length();
+        ds.append([a, d]); if (d > best) best = d;
+    }
+    local top = []; foreach (x in ds) if (x[1] >= best - 1.0) top.append(x[0]);
+    local ang = top[top.len() > 1 ? top.len() - 2 : 0], dist = best - 4.0;
+    if (dist > 24.0) dist = 24.0;
+    local r = (hh + ang) / 57.29578, spot = eye + vector(cos(r) * dist, sin(r) * dist, 0);
+    local floorAt = function(p) { return Engine.PortalRaycast(p, p - vector(0, 0, 12.0), hit) ? hit.z : null; };
+    local f0 = floorAt(eye), f1 = floorAt(spot);
+    spot.z = ((f0 != null && f1 != null) ? f1 + (hp.z - f0) : hp.z) + 1.4;
+    return { p = spot, ang = ang, free = best, rays = ds };
+}
+
+function TfcBannerTick(plr)
+{
+    local me = TfcMe(), t = ::TfcNet.tick;
+    if (!("banner" in ::TfcNet)) ::TfcNet.banner <- { p = null, h = 0.0 };
+    local U = ::TfcNet.banner;
+    local say = function(s) { TfcSlog("bannershot: " + s); };
+    local put = function(pos, h) { Object.Teleport(plr, pos, vector(0, 0, h)); Physics.SetVelocity(plr, vector(0, 0, 0)); };
+    local at = function(fwd, left) {
+        local r = U.h / 57.29578;
+        return U.p + vector(cos(r) * fwd - sin(r) * left, sin(r) * fwd + cos(r) * left, 0);
+    };
+    // Garrett on the right, the guard in the middle of the street running at him, Garrett facing him down the street.
+    // The two machines start at different spots (bn10: spots from each one's own start didn't line up), so the guard's
+    // spot is from the HOST's start (hat: the client takes it from the host's avatar at t8); Garrett's and the hooded
+    // thief's stay client-relative (those spots are known to be clear).
+    local garP = U.p ? at(10.0, -3.2) : null, grdP = ("street" in U) ? U.street.p : null;
+    local toward = function(from, to) { return atan2(to.y - from.y, to.x - from.x) * 57.29578; };
+    if (t == 8) {
+        U.p = Object.Position(plr); U.h = Object.Facing(plr).z;
+        local hav = (me == 2) ? TfcPartnerAvatar() : 0;
+        U.hp <- hav ? Object.Position(hav) : U.p; U.hh <- hav ? Object.Facing(hav).z : U.h;
+        say(format("start %s heading %.0f; host's start %s heading %.0f", U.p + "", U.h, U.hp + "", U.hh));
+        U.street <- TfcBannerStreet(U.hp, U.hh);
+        garP = at(10.0, -3.2); grdP = U.street.p;
+        local rs = ""; foreach (x in U.street.rays) rs += format(" %d:%.0f", x[0], x[1]);
+        say(format("street: %d deg off the view, %.0f ft clear; guard at %s; rays%s", U.street.ang, U.street.free, grdP + "", rs));
+        if (me == 1) { ::TfcHud.marker = "none"; Object.Teleport(plr, at(0.0, 0.0), vector(0, 0, U.h)); }
+    }
+    if (me == 1 && t == 20) {   // the guard, before Garrett's pictures
+        local g = TfcTempMake(Object.Named("TFC_BodyStandIn"));
+        Object.Teleport(g, grdP, vector(0, 0, toward(grdP, garP)));   // with his physics: on the floor (bn7:
+        // without it, as the carried-body stand-in has, he fell through the street)
+        Debug.Command("tfcoop_pose", g + " locomote, locourgent, withsword");
+        local w = TfcTempMake(Object.Named("Marker"));
+        Property.SetSimple(w, "ModelName", "swordsbr"); Property.SetSimple(w, "RenderType", 0);
+        LinkTools.LinkSetData(Link.Create("CreatureAttachment", g, w), "Joint", 10);
+        say("guard " + g + " at " + Object.Position(g));
+        U.guard <- g;
+    }
+    if (me == 1 && t > 20 && t < 27 && ("guard" in U) && Object.Exists(U.guard)) {
+        Debug.Command("tfcoop_pose", U.guard + " locomote, locourgent, withsword");   // again each second: caught mid-run
+        local gp = Object.Position(U.guard);
+        if (fabs(gp.z - grdP.z) > 3.0 || (gp - grdP).Length() > 4.0) { Object.Teleport(U.guard, grdP, vector(0, 0, toward(grdP, garP))); Physics.SetVelocity(U.guard, vector(0, 0, 0)); }
+        say(format("guard at %s, model %s, render %s", Object.Position(U.guard) + "", Property.Get(U.guard, "ModelName") + "", Property.Get(U.guard, "RenderType") + ""));
+    }
+    if (me != 2) { if (t == 9 || t == 13 || t == 21 || t == 30) say(t == 9 ? "plate" : t == 13 ? "B" : t == 21 ? "A" : "done"); return; }
+    if (t == 9) { put(at(-1.0, 0.0), U.h); say("plate"); }
+    if (t == 13) {
+        ::TfcAv.skin = "thief"; ::TfcAv.colour = "blue";
+        put(at(6.0, 2.0), U.h + 180.0 - 25.0);
+        say("B");
+    }
+    if (t == 21) {
+        ::TfcAv.skin = "garrett"; ::TfcAv.colour = "original";
+        put(garP, toward(garP, grdP));   // facing the guard down the street
+        say("A");
+    }
+    if (t == 30) say("done");
+}
+
 function TfcAvAnimTick(plr)
 {
     local me = TfcMe(), t = ::TfcNet.tick;
@@ -4299,7 +4396,7 @@ class ZZCoopNet extends SqRootScript
                         Object.Teleport(self, Object.ObjectToWorld(self, vector(8.0, 0, 0)), Object.Facing(self));
                         TfcSlog("hud test: client stepped 8 ft ahead");
                     } else if (::TFC_TEST == "hud") { ::TfcNet.hudPhase <- 0; ::TfcNet.hudH <- Object.Facing(self).z; }
-                } else if (::TFC_TEST != "econ" && ::TFC_TEST.find("combat") != 0 && ::TFC_TEST.find("extras") != 0 && ::TFC_TEST != "kit" && ::TFC_TEST != "testbed" && ::TFC_TEST.find("modshots") != 0 && ::TFC_TEST.find("carry") != 0 && ::TFC_TEST.find("stats") != 0 && ["avanim", "skins", "swings", "carrylook", "carryfit", "carrypose", "carryshow", "probe17", "probe17b", "probe17c", "probe18", "probe18b", "climbpose", "climbreal", "climbrope", "spread", "twinpick", "carrybow", "carryhead", "usepose", "usereal", "usepickc", "usekeyc", "usekeyh", "roperun"].find(::TFC_TEST) == null) TfcPlaceTest(self, ::TFC_TEST);
+                } else if (::TFC_TEST != "econ" && ::TFC_TEST.find("combat") != 0 && ::TFC_TEST.find("extras") != 0 && ::TFC_TEST != "kit" && ::TFC_TEST != "testbed" && ::TFC_TEST.find("modshots") != 0 && ::TFC_TEST.find("carry") != 0 && ::TFC_TEST.find("stats") != 0 && ["avanim", "skins", "swings", "carrylook", "carryfit", "carrypose", "carryshow", "probe17", "probe17b", "probe17c", "probe18", "probe18b", "climbpose", "climbreal", "climbrope", "spread", "twinpick", "carrybow", "carryhead", "usepose", "usereal", "usepickc", "usekeyc", "usekeyh", "roperun", "bannershot"].find(::TFC_TEST) == null) TfcPlaceTest(self, ::TFC_TEST);
             }
             if (("hudPhase" in ::TfcNet) && ::TfcNet.hudPhase < 4 && ::TfcNet.tick >= 11 + 3 * ::TfcNet.hudPhase) {
                 local ph = ++::TfcNet.hudPhase;
@@ -4318,6 +4415,7 @@ class ZZCoopNet extends SqRootScript
             if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "autotool") try { TfcAutoToolTick(self); } catch (e) { TfcNetLog("ERROR (autotool test): " + e); }
             if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "climbreal") try { TfcClimbRealTick(self); } catch (e) { TfcSlog("climbreal error " + e); }
             if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "climbrope") try { TfcClimbRopeTick(self); } catch (e) { TfcSlog("climbrope error " + e); }
+            if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "bannershot") try { TfcBannerTick(self); } catch (e) { TfcSlog("bannershot error " + e); }
             if (("TFC_TEST" in getroottable()) && ::TFC_TEST == "roperun") try { TfcRopeRunTick(self); } catch (e) { TfcSlog("roperun error " + e); }   // v36
             if (("TFC_TEST" in getroottable()) && (::TFC_TEST == "usekeyc" || ::TFC_TEST == "usekeyh")) try { TfcKeyTestTick(self); } catch (e) { TfcSlog("keytest error " + e); }   // v35
             if (("TFC_TEST" in getroottable()) && (::TFC_TEST == "usereal" || ::TFC_TEST == "usepickc")) try { TfcUseRealTick(self); } catch (e) { TfcSlog("usereal error " + e); }   // v34

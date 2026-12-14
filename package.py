@@ -41,7 +41,7 @@ def main():
     info = json.load(open(os.path.join(ROOT, 'modinfo.json'), encoding='utf-8'))
     dll = os.path.join(HERE, 'dxgi.dll')
     if not os.path.exists(dll):
-        sys.exit('dxgi.dll missing: build it first (README.md, Files)')
+        sys.exit('dxgi.dll missing: build it first (README.md, Building)')
     out_dir = os.path.join(HERE, 'dist')
     os.makedirs(out_dir, exist_ok=True)
     out = os.path.join(out_dir, f"tfcoop-{info['version']}.zip")

@@ -88,7 +88,7 @@ Rough size: steps 1 and 2 are a few sessions, step 3 one or two, step 4 two or t
 
 ## Progress (9 December 2026, same day)
 
-Steps 0 to 4 are built and tested with two copies on one PC (runs c1-c27, k1-k3; details in `../README.md`).
+Steps 0 to 4 are built and tested with two copies on one PC (runs c1-c27, k1-k3; details in `../docs/devlog.md`).
 
 | Step | State |
 |---|---|

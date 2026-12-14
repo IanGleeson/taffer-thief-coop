@@ -449,6 +449,19 @@ try {
       }
     }
     WaitLog $A $markA 'avanim: done' 20 'done'
+  } elseif ($args -contains 'bannershot') {
+    # with test=bannershot: the host's fixed view - the empty street, the hooded thief with the sword ready, Garrett
+    # drawing the bow (make_banner.py composites them); three pictures of each
+    $markA = tgLogSize "tfcoop_$A.log"; $markB = tgLogSize "tfcoop_$B.log"
+    WaitLog $B $markB 'bannershot: plate' 40 'plate'
+    Start-Sleep -Milliseconds 1500; foreach ($k in 1..3) { Shot $A "bn_plate$k"; Start-Sleep -Milliseconds 300 }
+    WaitLog $B $markB 'bannershot: B' 30 'thief B'
+    KeyP $B '02'; Start-Sleep -Milliseconds 3500; foreach ($k in 1..3) { Shot $A "bn_B$k"; Start-Sleep -Milliseconds 400 }
+    WaitLog $B $markB 'bannershot: A' 30 'thief A'
+    KeyP $B '04'; Start-Sleep -Milliseconds 2200; $r = TgP $B ldown; Start-Sleep -Milliseconds 2600
+    foreach ($k in 1..3) { Shot $A "bn_A$k"; Start-Sleep -Milliseconds 300 }
+    $r = TgP $B lup
+    WaitLog $B $markB 'bannershot: done' 30 'done'
   } elseif ($args -contains 'roperun') {
     # v36, with test=roperun: the client walks into a rope made in the street, looks up and climbs, hangs, turns twice
     # (45 then 90 deg), climbs again; pictures of the host's view (side on) and the client's
