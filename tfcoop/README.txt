@@ -1,4 +1,4 @@
-TAFFER'S CO-OP  0.2.0  (experimental)
+TAFFER'S CO-OP  0.5.1  (experimental)
 =====================================
 
 WHAT IT DOES
@@ -54,8 +54,11 @@ PLAYING
   - The host's settings files for the other mods (tp_shop.json,
     tp_tools.json and the rest, in Saved Games) are used by both players,
     so prices, stock and what items do are the same in both games. Each
-    player keeps their own Weapon Wheel+, Night Skies, Smoke and Mist and
-    co-op settings. Back in single player, your own files apply again.
+    player keeps their own Weapon Wheel+, Night Skies, Smoke and Mist,
+    Item Looks and co-op settings. Back in single player, your own files
+    apply again. The host can turn this off with "shareSettings": "off"
+    in its tp_coop.json; then each player uses their own files. A change
+    counts from the next time the partner joins or a mission starts.
   - Both players can knock out and fight the guards. The guards turn on
     whoever hit them, and the mission stats count it for that player.
   - Arrows, flash bombs and mines thrown by one player work in the other

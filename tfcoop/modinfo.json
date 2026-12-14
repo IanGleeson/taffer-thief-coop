@@ -1,6 +1,6 @@
 {
 	"title": "Taffer's Co-op",
 	"author": "Taffer",
-	"version": "0.5.0",
+	"version": "0.5.1",
 	"description": "Two players in the same mission. One player hosts from main menu > Co-op and picks a save or a new mission. The other joins by Steam invite, the host's code or their address. Both need the same game version and mods. Needs dxgi.dll from the download in the game folder; without it this package does nothing. Experimental."
 }

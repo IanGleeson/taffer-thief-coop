@@ -41,7 +41,7 @@
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "user32.lib")
 
-#define TFC_PROTO        3   // v27: M_CFG (an older proxy would drop it without a word)
+#define TFC_PROTO        4   // v27: M_CFG (an older proxy would drop it without a word); v28: its 0xFFFF "not shared" count
 #define TFC_PORT         5069
 #define TFC_LAN_PORT     5070
 #define TFC_COOP_SLOT    20
@@ -101,6 +101,7 @@ static struct {
     double watchDistance, watchHeight; int haveDistance, haveHeight;
     char hostSettings[64];   // client: the host's "onDeath|delay|at|gold"
     char upnp[4];            // v18: on / off - the host asks the router to forward port 5069 (UPnP)
+    char share[4];           // v28: on / off - the client uses the host's settings files (host's choice)
     char gold[12];           // v11: own / shared / split - whose loot pays for each player's next shop (host's applies)
     int partnerLoot;         // v11: the partner's loot in the last mission (M_LOOT at their mission end)
     int relayReady;          // v11 client: the host's new mission (relay) is stored in slot 20, not loaded yet
@@ -300,9 +301,17 @@ static void CfgWriteList(void)   // client: the list with the current time (also
 
 static int SendMsg(int type, const void *data, unsigned len);
 static int ReadWholeFile(const char *path, char **data, DWORD *size);
+static void ShareReread(void);
 static void CfgSend(void)   // host
 {
     if (!g_savedGames[0]) return;
+    char share[4]; SesLock(); ShareReread(); strcpy_s(share, sizeof share, S.share); SesUnlock();
+    if (strcmp(share, "off") == 0) {   // the host keeps them to itself: count 0xFFFF = "use your own"
+        unsigned short none = 0xFFFF;
+        SendMsg(M_CFG, &none, 2);
+        Log("session: our settings files are not shared (shareSettings off)");
+        return;
+    }
     char *buf = (char *)malloc(CFG_MAX_TOTAL + 4096);
     if (!buf) return;
     unsigned pos = 2, count = 0;
@@ -338,6 +347,7 @@ static void CfgReceive(const char *p, unsigned len)   // client
 {
     if (len < 2) return;
     unsigned short count; memcpy(&count, p, 2);
+    if (count == 0xFFFF) { CfgClear(); Log("session: the host doesn't share its settings files: ours apply"); return; }
     unsigned pos = 2;
     g_cfgNames[0] = 0;   // the new set: its files are written over the old ones, then the list, then the rest go
     for (unsigned i = 0; i < count && i < CFG_MAX_FILES; i++) {
@@ -490,6 +500,7 @@ static void SettingsLoad(void)   // session thread, at start
     strcpy_s(S.skin, sizeof S.skin, "garrett");
     strcpy_s(S.colour, sizeof S.colour, "original");
     strcpy_s(S.upnp, sizeof S.upnp, "on");
+    strcpy_s(S.share, sizeof S.share, "on");
     char path[MAX_PATH], *t = NULL; DWORD n = 0; double v;
     SettingsPath(path, sizeof path);
     if (!ReadWholeFile(path, &t, &n)) return;
@@ -505,21 +516,35 @@ static void SettingsLoad(void)   // session thread, at start
     if (JsonStr(t, "skin", s, sizeof s) && SkinOk(s)) strcpy_s(S.skin, sizeof S.skin, s);
     if (JsonStr(t, "colour", s, sizeof s) && SkinOk(s) && strlen(s) < sizeof S.colour) strcpy_s(S.colour, sizeof S.colour, s);
     if (JsonStr(t, "upnp", s, sizeof s) && (!strcmp(s, "on") || !strcmp(s, "off"))) strcpy_s(S.upnp, sizeof S.upnp, s);
+    if (JsonStr(t, "shareSettings", s, sizeof s) && (!strcmp(s, "on") || !strcmp(s, "off"))) strcpy_s(S.share, sizeof S.share, s);
     if (JsonNum(t, "respawnDelay", &v) && v >= 3 && v <= 300) S.respawnDelay = (int)v;   // the range the Settings page offers
     if (JsonNum(t, "watchDistance", &v) && v >= 1 && v <= 50) { S.watchDistance = v; S.haveDistance = 1; }
     if (JsonNum(t, "watchHeight", &v) && v >= -10 && v <= 20) { S.watchHeight = v; S.haveHeight = 1; }
     free(t);
 }
 
+// shareSettings isn't on the Co-op page: it is set in the file by hand, so it is read again where it's
+// used (a change counts from the next start or join) and before the page writes the file (kept, not lost).
+static void ShareReread(void)   // lock held
+{
+    char path[MAX_PATH], *t = NULL, s[24] = "on"; DWORD n = 0;
+    SettingsPath(path, sizeof path);
+    if (!ReadWholeFile(path, &t, &n)) return;
+    if (!JsonStr(t, "shareSettings", s, sizeof s) || (strcmp(s, "on") && strcmp(s, "off"))) strcpy_s(s, sizeof s, "on");
+    strcpy_s(S.share, sizeof S.share, s);
+    free(t);
+}
+
 static void SettingsSave(void)   // lock held
 {
+    ShareReread();
     char body[900], path[MAX_PATH], extra[120] = "";
     if (S.haveDistance) _snprintf_s(extra, sizeof extra, _TRUNCATE, ",\n    \"watchDistance\": %g", S.watchDistance);
     if (S.haveHeight) { size_t at = strlen(extra); _snprintf_s(extra + at, sizeof extra - at, _TRUNCATE, ",\n    \"watchHeight\": %g", S.watchHeight); }
     _snprintf_s(body, sizeof body, _TRUNCATE,
         "{\n  \"_about\": \"Written by the Co-op page (Settings). Values here are laid over the mod's own config/tp_coop.json.\",\n"
-        "  \"settings\": {\n    \"onDeath\": \"%s\",\n    \"respawnDelay\": %d,\n    \"respawnAt\": \"%s\",\n    \"watchView\": \"%s\",\n    \"gold\": \"%s\",\n    \"shop\": \"%s\",\n    \"partnerMarker\": \"%s\",\n    \"partnerDistance\": \"%s\",\n    \"skin\": \"%s\",\n    \"colour\": \"%s\",\n    \"upnp\": \"%s\"%s\n  }\n}\n",
-        S.onDeath, S.respawnDelay, S.respawnAt, S.watchView, S.gold, S.shop, S.marker, S.dist, S.skin, S.colour, S.upnp, extra);
+        "  \"settings\": {\n    \"onDeath\": \"%s\",\n    \"respawnDelay\": %d,\n    \"respawnAt\": \"%s\",\n    \"watchView\": \"%s\",\n    \"gold\": \"%s\",\n    \"shop\": \"%s\",\n    \"partnerMarker\": \"%s\",\n    \"partnerDistance\": \"%s\",\n    \"skin\": \"%s\",\n    \"colour\": \"%s\",\n    \"upnp\": \"%s\",\n    \"shareSettings\": \"%s\"%s\n  }\n}\n",
+        S.onDeath, S.respawnDelay, S.respawnAt, S.watchView, S.gold, S.shop, S.marker, S.dist, S.skin, S.colour, S.upnp, S.share, extra);
     SettingsPath(path, sizeof path);
     if (!WriteWholeFile(path, body, (DWORD)strlen(body))) Log("settings: could not write %s", path);
     else Log("settings: %s %d %s %s, gold %s, shop %s", S.onDeath, S.respawnDelay, S.respawnAt, S.watchView, S.gold, S.shop);

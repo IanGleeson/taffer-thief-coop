@@ -934,7 +934,7 @@ function TfcDeathApply(st, from)
             if (typeof v == "string") ::TfcAv[k] = v;
             else TfcNetLog("settings (" + from + "): " + k + " must be a name - ignored");
         }
-        else if (k == "gold" || k == "shop") {}                         // the proxy reads these
+        else if (k == "gold" || k == "shop" || k == "upnp" || k == "shareSettings") {}   // the proxy reads these
         else TfcNetLog("settings (" + from + "): unknown setting \"" + k + "\" - ignored");
     }
 }
