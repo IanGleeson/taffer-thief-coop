@@ -2122,6 +2122,7 @@ static void ClimbFace(unsigned char *g)
 typedef char *(*GhostTagsFn)(unsigned char *, int);
 static GhostTagsFn g_ghostTagsOrig;   // the original picker (its first bytes in our trampoline, then a jump back)
 static volatile unsigned long g_climbPoses;
+static const char *g_climbLast, *g_swimLast;   // the climb / swim pose playing now (the game asks every frame; NULL outside the mode)
 
 static ULONG_PTR __cdecl GhostTagsHook(unsigned char *g, int motionDone)
 {
@@ -2135,6 +2136,13 @@ static ULONG_PTR __cdecl GhostTagsHook(unsigned char *g, int motionDone)
         return (ULONG_PTR)g_deadTags;
     }
     if (g[0x2C] != 7) {   // not a dead player ghost: the original, unless a motion test runs
+        // v36 (review): leaving the water or a ladder / rope asks the game for a fresh pick at once (it asks for the same
+        // "stand" / "locomote" there as on land, so the stroke or the climb went on for up to 2 s), and each of the two
+        // pickers forgets its last pose outside its own mode (water -> ladder -> water kept the old pose)
+        static unsigned char prevMode;
+        if (g[0x2C] != prevMode) { if (prevMode == 2 || prevMode == 3) g_avKick = 1; prevMode = g[0x2C]; }
+        if (g[0x2C] != 3) g_climbLast = NULL;
+        if (g[0x2C] != 2) g_swimLast = NULL;
         // v34: swimming or climbing, the water's / ladder's motions win over the script's (the sword's ready stance
         // would stand the swimmer upright); what the script holds comes back on land
         if ((g[0x2C] == 2 || g[0x2C] == 3) && AvMotReady()) { g_avNew = 0; g_avOnce = 0; g_avNext[0] = 0; }
@@ -2167,17 +2175,14 @@ static ULONG_PTR __cdecl GhostTagsHook(unsigned char *g, int motionDone)
             if (strstr(o, "locomote")) lastMove = now;
             int rope = g_climbToOn && g_climbRope;   // v36
             const char *t = (now - lastMove < 500) ? (rope ? "tfcrope" : "tfcclimb") : (rope ? "tfcropeh" : "tfchang");
-            static const char *last;   // the game asks every frame; the log only when the pose changes
             g_avStyleCur = NULL;   // v31: off the ladder the style's motion starts afresh
-            if (t == last && !motionDone) return 1;   // v31 (review): already playing it - the game's moving/still flicker restarted the loop
-            if (t != last && ++g_climbPoses <= 200) Log("climb: avatar %d plays '%s' (the game asked '%s')", *(int *)g, t, o);
-            last = t;
+            if (t == g_climbLast && !motionDone) return 1;   // v31 (review): already playing it - the game's moving/still flicker restarted the loop
+            if (t != g_climbLast && ++g_climbPoses <= 200) Log("climb: avatar %d plays '%s' (the game asked '%s')", *(int *)g, t, o);
+            g_climbLast = t;
             return (ULONG_PTR)t;
         }
         // v34: swimming (player mode 2): the original says "stand" or "locomote" as on land; ours instead: treading water
         // still, the breaststroke moving. The moving / still flicker is held over as for climbing.
-        static const char *swimLast;   // what the swimmer plays; forgotten out of the water, so the next swim starts at once
-        if (g[0x2C] != 2) swimLast = NULL;
         if (AvMotReady() && g[0x2C] == 2 && g_ghostTagsOrig) {
             const char *o = g_ghostTagsOrig(g, motionDone);
             if (!o) return 1;
@@ -2186,9 +2191,9 @@ static ULONG_PTR __cdecl GhostTagsHook(unsigned char *g, int motionDone)
             if (strstr(o, "locomote")) lastMove = now;
             const char *t = (now - lastMove < 500) ? "tfcswim" : "tfctread";
             g_avStyleCur = NULL;   // out of the water the style's motion starts afresh
-            if (t == swimLast && !motionDone) return 1;
-            if (t != swimLast && ++g_climbPoses <= 200) Log("swim: avatar %d plays '%s' (the game asked '%s')", *(int *)g, t, o);
-            swimLast = t;
+            if (t == g_swimLast && !motionDone) return 1;
+            if (t != g_swimLast && ++g_climbPoses <= 200) Log("swim: avatar %d plays '%s' (the game asked '%s')", *(int *)g, t, o);
+            g_swimLast = t;
             return (ULONG_PTR)t;
         }
         // v31: a style (carrying a body, the bow at rest): the game's stand / walk become ours. A held motion that was
@@ -3436,13 +3441,18 @@ static volatile int g_knobFromCmd;
 static void __cdecl LockKnobEnter(int lock, float frac)
 {
     if (g_knobFromCmd || !NetActive() || !(frac >= 0.0f && frac <= 1.5f)) return;   // the partner's angle (tfcoop_knob) isn't sent back
+    // v36 (review): the knob function has a second caller besides the pick code (old build 0x466FCD region: a lock's
+    // state changing, e.g. the door and lock sync unlocking our copy) that sets exactly 0 or 1; the pick code adds a
+    // random jitter on nearly every frame. Exact 0 / 1 are not our picking (at most the first and last angle of a pick
+    // are lost).
+    if (frac == 0.0f || frac == 1.0f) return;
     g_knobObj = lock; g_knobPermille = (int)(frac * 1000.0f + 0.5f); g_knobAt = GetTickCount64();
 }
 // tfcoop_knob <lock> <permille> (mission script): the partner's knob angle on our copy of the lock
 static void __cdecl CmdKnob(const char *arg)
 {
     int lock = 0, pm = 0;
-    if (!arg || sscanf_s(arg, "%d %d", &lock, &pm) != 2 || lock <= 0 || pm < 0 || pm > 1500) return;
+    if (!RVA_LOCK_KNOB || !arg || sscanf_s(arg, "%d %d", &lock, &pm) != 2 || lock <= 0 || pm < 0 || pm > 1500) return;
     g_knobFromCmd = 1;
     __try { ((unsigned long long (*)(int, float))(g_img + RVA_LOCK_KNOB))(lock, (float)pm / 1000.0f); }
     __except (EXCEPTION_EXECUTE_HANDLER) { Log("lock knob: setting %d failed", lock); }
@@ -3451,6 +3461,7 @@ static void __cdecl CmdKnob(const char *arg)
 static void InstallLockKnobs(unsigned char *img)
 {
     static const unsigned char bKnob[6] = { 0x40, 0x56, 0x48, 0x83, 0xEC, 0x40 };        // push rsi / sub rsp,40h
+    if (!RVA_LOCK_KNOB) { Log("lock knob: the knob function wasn't found in this game version - the partner won't see lock knobs turn"); return; }
     if (!EntryDetourLen(img + RVA_LOCK_KNOB, bKnob, 6, (void *)LockKnobEnter, 0, 0x10, "lock knob (angle)"))
         Log("lock knob: no hook - the partner won't see lock knobs turn");
 }

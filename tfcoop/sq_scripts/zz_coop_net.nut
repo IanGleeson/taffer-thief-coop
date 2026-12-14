@@ -3405,7 +3405,8 @@ function TfcClimbFaceTick()
             local q = Object.Position(o), d = sqrt((q.x - p.x) * (q.x - p.x) + (q.y - p.y) * (q.y - p.y));
             if (d < best) { best = d; found = o; bx = q.x; by = q.y; }
         }
-        if (found) s = format("%.2f %.2f", bx, by) + ((Object.InheritsFrom(found, "Rope") || Object.InheritsFrom(found, "ParticlePole")) ? " rope" : "");
+        local rope = Object.Named("Rope"), pole = Object.Named("ParticlePole");   // v36 (review): looked up, as "climbable" is
+        if (found) s = format("%.2f %.2f", bx, by) + (((rope && Object.InheritsFrom(found, rope)) || (pole && Object.InheritsFrom(found, pole))) ? " rope" : "");
     }
     if (s != C.sent) {
         C.sent = s; Debug.Command("tfcoop_climbto", s);
@@ -3422,8 +3423,10 @@ function TfcClimbFaceTick()
 // frobber's avatar (a hosted object frobbed by the client runs on the host), that machine plays it itself. A reach
 // right after another one (a footlocker's contents) is not played again.
 // Picking: the lock gets no FrobTool messages (run ur2), but a stream of TweqComplete while it is worked on (bursts
-// every ~0.25 s; only on the host's copy) and its knob turns (the proxy's tp_coop_knobobj, both copies); with a
-// lockpick in our hand within 8 ft, that is our player picking it. Neither for 1.5 s: stopped
+// every ~0.25 s; only on the host's copy) and its knob turns. v36 (review): only the knob counts - our own knob angles
+// from the pick code (the proxy's tp_coop_knobobj, both copies); TweqComplete also came from levers, footlocker lids
+// and the partner's relayed knob. With a lockpick in our hand within 8 ft, that is our player picking it. No knob
+// angle for 1.5 s: stopped
 // (some locks take several goes, Use let go and pressed again between them: the avatar stays at the lock).
 ::TFC_USE_LOW <- -2.0;   // dz below this: the low motions (a first guess, to check against run ur1's log)
 ::TfcUse <- { mine = null, reachAt = -100000, sentAt = -100000 };
@@ -3445,13 +3448,13 @@ function TfcUseMsg(o, kind)
     TfcUseSay(format("%s on %d by %d (%s), tool %d", kind, o, f, ours ? "our player" : (av && f == av) ? "the partner's avatar" : "other", tool));
     if (!ours && (!av || f != av)) return;
     local pick = kind != "world" && tool && Object.Exists(tool) && Property.Possessed(tool, "PickSrc");
-    if (kind == "toole" || pick) return;   // picking is told by the lock's tweqs (TfcUseTweq)
+    if (kind == "toole" || pick) return;   // picking is told by the lock's knob (TfcUsePicking)
     local act = format("reach %.2f", TfcUseDz(o, f));
     if (!ours) { TfcAvAction(act); return; }
     TfcUseSend(act);
 }
 
-function TfcUseTweq(o)   // a TweqComplete on a lock: are we picking it?
+function TfcUsePicking(o)   // our knob turned on lock o (the pick code): are we picking it?
 {
     if (!Networking.IsMultiplayer() || Networking.NumPlayers() < 2 || !::TfcNet.player) return;
     local plr = ::TfcNet.player, it = DarkUI.InvItem(), now = Engine.SimTime(), U = ::TfcUse;
@@ -3489,7 +3492,7 @@ function TfcUsePoll(plr)   // every 0.25 s: while we pick a lock, tell the partn
     }
     // the knob turning is also how the client knows it picks: its copy of a hosted lock sends its scripts no
     // TweqComplete (run pc6), the host's own lock does
-    if (ko) try { TfcUseTweq(ko); } catch (e) { TfcQuiet(e, __WHERE__); }
+    if (ko) try { TfcUsePicking(ko); } catch (e) { TfcQuiet(e, __WHERE__); }
     if (!U.mine) return;
     local now = Engine.SimTime();
     if (!Object.Exists(U.mine.o) || now - U.mine.at > 1500 || (Object.Position(plr) - U.mine.from).Length() > 1.5) {
@@ -3502,6 +3505,13 @@ function TfcAvUse(kind, dz)   // the partner picks a lock / stopped / reaches fo
 {
     local A = ::TfcAv, now = Engine.SimTime();
     if (!("using" in A)) { A.using <- false; A.useAt <- 0; A.useTag <- ""; }
+    if (kind == "unpick") {   // v36 (review): before the checks below, or a partner killed at a lock kept picking
+        if (!A.using) return;
+        Debug.Command("tfcoop_avtags", "off");
+        A.using = false; A.actAt <- now;
+        TfcUseSay("partner stopped picking");
+        return;
+    }
     if (TfcPartnerAway() || ::TfcDeath.partnerDead || A.carryObj) return;
     local low = dz < ::TFC_USE_LOW;
     if (kind == "pick") {
@@ -3512,13 +3522,6 @@ function TfcAvUse(kind, dz)   // the partner picks a lock / stopped / reaches fo
             A.using = true; A.useTag = t; A.stance <- false;
             TfcUseSay(format("partner picks a lock (dz %.2f): %s", dz, t));
         }
-        return;
-    }
-    if (kind == "unpick") {
-        if (!A.using) return;
-        Debug.Command("tfcoop_avtags", "off");
-        A.using = false; A.actAt <- now;
-        TfcUseSay("partner stopped picking");
         return;
     }
     if (A.using || (("holding" in A) && A.holding) || now - ::TfcUse.reachAt < 1500) return;
@@ -3565,7 +3568,13 @@ function TfcPickStates()
 }
 
 // levers, buttons and gongs (hosted devices) and locked things without a frob claim get TfcUseWatch. Not on an
-// object with Scripts of its own: a second Scripts value on the object would hide that one.
+// object with Scripts of its own, or with a metaproperty that has Scripts (a mission's or another mod's): a second
+// Scripts value on the object would hide that one.
+function TfcMetaScripts(o)
+{
+    foreach (l in Link.GetAll("MetaProp", o)) { local m = sLink(l).dest; if (Property.PossessedSimple(m, "Scripts")) return true; }
+    return false;
+}
 function TfcMarkUse()
 {
     local n = 0, cand = {};
@@ -3573,7 +3582,7 @@ function TfcMarkUse()
     foreach (o, v in ::TfcNet.watch) if (Object.Exists(o) && TfcHasScript(o, ::TfcNet.hostScripts)) cand[o] <- true;
     foreach (o, v in cand) {
         if (!Object.Exists(o) || Object.InheritsFrom(o, "Door") || Object.InheritsFrom(o, "Creature")) continue;
-        if (Object.HasMetaProperty(o, "TFC_FrobClaim") || Object.HasMetaProperty(o, "TFC_UseWatch") || Property.PossessedSimple(o, "Scripts")) continue;
+        if (Object.HasMetaProperty(o, "TFC_FrobClaim") || Object.HasMetaProperty(o, "TFC_UseWatch") || Property.PossessedSimple(o, "Scripts") || TfcMetaScripts(o)) continue;
         Object.AddMetaProperty(o, "TFC_UseWatch");
         n++;
     }
@@ -4541,7 +4550,6 @@ class TfcFrobClaim extends SqRootScript
         return f == ::TfcNet.player;
     }
     function OnFrobToolBegin() { TfcUseMsg(self, "toolb"); }   // v34
-    function OnTweqComplete() { TfcUseTweq(self); }   // v34: a lockpick at work
     function OnFrobWorldBegin()
     {
         TfcUseMsg(self, "world");   // v34
@@ -4564,7 +4572,6 @@ class TfcUseWatch extends SqRootScript
 {
     function OnFrobWorldBegin() { TfcUseMsg(self, "world"); }
     function OnFrobToolBegin() { TfcUseMsg(self, "toolb"); }
-    function OnTweqComplete() { TfcUseTweq(self); }
 }
 
 // v34, test=usereal: a door's frob claim with every other message logged (metaproperty TFC_MsgProbe)

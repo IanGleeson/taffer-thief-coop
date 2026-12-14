@@ -58,7 +58,11 @@ static unsigned SigData(unsigned char *base, int kind, unsigned at, int dispOff,
     return kind == 2 ? (unsigned)disp + (unsigned)addend : (unsigned)((long long)at + end + disp + addend);
 }
 
-static int g_sigsOk;   // 1 when every exe entry was found
+static int g_sigsOk;   // 1 when every exe entry was found (optional ones aside)
+
+// v36 (review): entries co-op works without (cosmetic): when one isn't found it stays 0 and is logged, but co-op isn't
+// switched off for it; the code using it checks for 0
+static int SigOptional(const char *name) { return strcmp(name, "RVA_LOCK_KNOB") == 0; }
 
 // Resolves every entry of module mod (0 exe, 1 miss05) loaded at base. Returns the number not found.
 static int SigResolve(unsigned char *base, int mod)
@@ -115,12 +119,12 @@ static int SigResolve(unsigned char *base, int mod)
     for (int i = 0; i < SIG_COUNT; i++) {
         const TfcSig *d = &g_sigDefs[i];
         if (d->mod != mod) continue;
-        if (count[i][0] != 1) { Log("sigs: %s: found %d times", d->name, count[i][0]); missing++; continue; }
+        if (count[i][0] != 1) { Log("sigs: %s: found %d times%s", d->name, count[i][0], SigOptional(d->name) ? " (optional: co-op goes on without it)" : ""); if (!SigOptional(d->name)) missing++; continue; }
         unsigned v = d->kind == 0 ? found[i][0] + d->off : SigData(base, d->kind, found[i][0], d->dispOff, d->end, d->addend);
-        if (v >= isize) { Log("sigs: %s: %X is outside the module", d->name, v); missing++; continue; }
+        if (v >= isize) { Log("sigs: %s: %X is outside the module", d->name, v); if (!SigOptional(d->name)) missing++; continue; }
         if (d->pat2 && count[i][1] == 1) {   // a second reference, if it is still there, has to agree
             unsigned v2 = SigData(base, d->kind, found[i][1], d->dispOff2, d->end2, d->addend);
-            if (v2 != v) { Log("sigs: %s: references disagree (%X / %X)", d->name, v, v2); missing++; continue; }
+            if (v2 != v) { Log("sigs: %s: references disagree (%X / %X)", d->name, v, v2); if (!SigOptional(d->name)) missing++; continue; }
         }
         g_rva[i] = v;
         if (v != d->hint) Log("sigs: %s at %X (was %X in the checked build)", d->name, v, d->hint);
