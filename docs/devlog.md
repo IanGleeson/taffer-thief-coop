@@ -13,7 +13,7 @@ New `mpn_run.ps1` options (menu sessions): `<setting>=<value>` (tp_coop.json for
 - b4 onDeath watch, watchView firstPerson: player 2 died, watched player 3; player 3's game killed: player 2's copy hid player 3 and moved to player 1: OK. b5b respawn (5 s): player 2 watched player 3, came back (deathSpot: nobody else had moved, so no trail): OK.
 - b6 doorsync: all three copies the same at every check, the race included (both clients act as "the client" in that test): OK.
 - b7 eyes3 (the review fix): the host kept 2 stand-ins with the same ids at t16/t20/t24: OK.
-- b8 modshots2 with the branch's tools: Vine Arrow + vine, Decoy Bell the same on all three; Glass Eye stand-in on the host. Sleep / Marking Dart: no hit on the shooter's copy (no TPDartHit sent; the 2-player p1f run hit) - not checked, likely aim with player 3 near the line.
+- b8 modshots2 with the branch's tools: Vine Arrow + vine, Decoy Bell the same on all three; Glass Eye stand-in on the host. Sleep / Marking Dart: the guard wasn't in front of player 2 (user) - the test's client steps ran on both clients (TfcMe is 2 on every client), so player 3's aim moved the guard. Test fixed (only engine player 2 shoots); b8b: the Sleep Dart knocked guard 570 out on the host (NetHit by shooter), the Marking Dart marked 587 on all three copies.
 - b9b econ + next, gold split: each client took 400 (the test's client step ran on both), every copy's share 800 / 3 = 266; debriefs, both clients' own shops, all three synched in the next mission: OK.
 
 ### Four players: second subagent review and fixes (15 December 2026)

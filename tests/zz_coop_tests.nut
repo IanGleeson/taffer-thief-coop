@@ -1308,6 +1308,7 @@ function TfcEyes3Tick(plr)
 function TfcModShots2Tick(plr)
 {
     local t = ::TfcNet.tick, me = TfcMe();
+    if (me == 2 && Networking.MyPlayerNum() != 2) me = 3;   // 4-player batch: only engine player 2 shoots (TfcMe is 2 on every client: its aim moved the guard, run b8)
     if (me == 2) {
         if (t == 5) foreach (a in ["TP_DecoyBell", "TP_SleepDart", "TP_MarkDart", "TP_VineArrow", "TP_GlassEye"]) {
             local arch = Object.Named(a);
