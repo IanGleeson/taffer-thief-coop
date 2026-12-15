@@ -568,14 +568,16 @@ coop_pmark {
 }
 
 coop_pmark.s1 { background-color: #c9a85a; }
-coop_pmark.s2 { background-color: #f0b040; }
-coop_pmark.s3 { background-color: #6fa8e8; }
-coop_pmark.s4 { background-color: #c58ae0; }
+coop_pmark.s2 { background-color: #6fa8e8; }
+coop_pmark.s3 { background-color: #e07a5f; }
+coop_pmark.s4 { background-color: #b58ad8; }
 coop_pmark.none { border: 1dp #949694; }
 
 coop_pname {
     display: block;
+    flex: 0 1 auto;
     overflow: hidden;
+    white-space: nowrap;
 }
 
 coop_ptag {
@@ -593,7 +595,10 @@ coop_ptag {
 
 coop_pstate {
     display: block;
+    flex: 0 0 auto;
     margin-left: auto;
+    padding-left: 12dp;
+    white-space: nowrap;
     font-family: var(--alt-font-family);
     font-size: 20dp;
     text-align: right;

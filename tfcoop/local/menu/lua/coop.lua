@@ -1530,9 +1530,11 @@ local function lobby_players(st)
     for _, r in ipairs(st.roster or {}) do
         n = n + 1
         if r.seat == 1 then
+            -- where the host is, unless in the lobby (the row says Host already), then the round trip
             local state = host ~= nil and state_text(st, host.st, host.pg) or ""
+            if state == "In the lobby" or state == "In the menus" then state = "" end
             local ping = host ~= nil and ping_html(r.n, host.ping) or ""
-            if ping ~= "" then state = state .. " · " .. ping end
+            if ping ~= "" then state = state ~= "" and (state .. " · " .. ping) or ping end
             html = html .. player_html(1, r.n, "Host", state, nil)
         elseif r.seat == st.seat then
             html = html .. player_html(r.seat, r.n, nil, join_state(rm[r.seat]), "me")
@@ -1646,7 +1648,7 @@ local function lobby_view(doc, st, netwait_long, no_steam)
         rules = rules .. '<coop_rrow><coop_rkey>' .. esc(r[1]) .. '</coop_rkey><coop_rval>' .. esc(r[2]) .. '</coop_rval></coop_rrow>'
     end
     if st.peer and st.phase ~= "mismatch" then
-        rules = rules .. '<coop_rrow><coop_rkey>Mods</coop_rkey><coop_rval><span class="good">Same for everyone (' .. tostring(st.modcount or 0) .. ')</span></coop_rval></coop_rrow>'
+        rules = rules .. '<coop_rrow><coop_rkey>Mods</coop_rkey><coop_rval><span class="good">Same for everyone</span></coop_rval></coop_rrow>'
     end
     set_html(doc, "coop_rules", rules)
 

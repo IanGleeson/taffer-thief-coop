@@ -2014,9 +2014,9 @@ static int MsgAllowed(int type, int peer, int role)
     if (!peer) return 0;
     switch (type) {
     case M_START_SAVE: case M_NOTE: case M_INFO: case M_SETTINGS: case M_FRESH:
-    case M_GEARLOAD: case M_END: case M_CFG: case M_RELOAD: case M_NETGO: case M_SEAT: case M_ROSTER: case M_PSTATS: case M_LJOPEN:
+    case M_GEARLOAD: case M_END: case M_CFG: case M_RELOAD: case M_NETGO: case M_SEAT: case M_ROSTER: case M_PSTATS: case M_LJOPEN: case M_READYALL:
         return role == R_CLIENT;   // from the host
-    case M_READY: case M_GEAR: case M_LOADFAIL: case M_ME:
+    case M_READY: case M_GEAR: case M_LOADFAIL: case M_ME: case M_READYME:
         return role == R_HOST;     // from the client
     case M_BYE: case M_STATE: case M_LOOT: case M_LOOTLIVE: case M_SHOP: case M_STATS: case M_STIM: case M_CREDIT:
         return 1;                  // both ways
