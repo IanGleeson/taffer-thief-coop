@@ -41,6 +41,7 @@
 typedef struct {
     uint64_t lobby;
     char name[64], info[200];
+    char pl[8];      // v43: "<players>/<max>" (absent: "")
     char why[200];   // empty = can join; otherwise why not (different mods, game version, ...)
     char camp[130];  // campaign check: the host's campaign for the row (FmShort: "" = the original one)
     int campDiff;    // ... and it isn't the one loaded here: joining says so and offers what fixes it (tfc_fmget.c)
@@ -343,7 +344,7 @@ static struct {
     uint64_t inviteLobby; int inviteSeq, inviteWritten; char inviteKey[8];
     // Steam friends hosting a co-op game (join page)
     int scanFriends; double lastFriendScan;
-    struct { char name[64]; uint64_t lobby; char proto[8]; } friends[TUN_FRIENDS_MAX];
+    struct { char name[64]; uint64_t lobby; char proto[8]; char info[200]; char pl[8]; } friends[TUN_FRIENDS_MAX];   // v43 info, pl: from the lobby data
     int nFriends;
     // v29: open games (hosts that let anyone find them), searched while the Join page is open
     int openState;         // 0 not searched yet, 1 searching, 2 have a list, 3 the search failed
@@ -356,7 +357,7 @@ static struct {
 } T;
 
 // v29: the lobby data last published (HostLobbyPublish)
-static struct { char list[2], sid[24], exe[24], info[200], mods[TFC_MODS_MAX], fm[300]; int loc; double last, lastLoc; } g_pub;
+static struct { char list[2], sid[24], exe[24], info[200], pl[8], mods[TFC_MODS_MAX], fm[300]; int loc; double last, lastLoc; } g_pub;   // v43 pl
 
 static int g_tl;   // phase 3: the link being dealt with (TL)
 #define TL (T.k[g_tl])
@@ -789,11 +790,12 @@ static void HostLobbyPublish(void)
     if (now - g_pub.last < 1000) return;
     g_pub.last = now;
     static char mods[TFC_MODS_MAX];
-    char info[200], exe[24], sid[24], fm[300];
+    char info[200], exe[24], sid[24], fm[300], pl[8];
     int listed;
     SesLock();
     listed = strcmp(S.listing, "listed") == 0;   // review: while there is room (it went once anyone was linked)
     strcpy_s(info, sizeof info, S.info);
+    strcpy_s(pl, sizeof pl, S.pl);   // v43: how full (WriteState keeps it)
     strcpy_s(mods, sizeof mods, S.modsMine);
     SesUnlock();
     listed = listed && AcceptRefusal() == NULL;
@@ -805,6 +807,7 @@ static void HostLobbyPublish(void)
     PubSet("mods", g_pub.mods, sizeof g_pub.mods, mods);
     PubSet("fm", g_pub.fm, sizeof g_pub.fm, fm);
     PubSet("info", g_pub.info, sizeof g_pub.info, info);
+    PubSet("pl", g_pub.pl, sizeof g_pub.pl, pl);
     if (!g_pub.loc && ST.havePing && now - g_pub.lastLoc > 2000) {   // Steam needs a few seconds to measure it
         g_pub.lastLoc = now;
         unsigned char loc[512]; char s[1024] = "";   // SteamNetworkPingLocation_t; k_cchMaxSteamNetworkingPingLocationString
@@ -1131,7 +1134,7 @@ static void FriendScan(void)
 {
     if (!SteamLoad() || !StFriends()) return;
     int n = 0;
-    struct { char name[64]; uint64_t lobby; char proto[8]; } found[TUN_FRIENDS_MAX];
+    struct { char name[64]; uint64_t lobby; char proto[8]; char info[200]; char pl[8]; } found[TUN_FRIENDS_MAX];
     __try {
         int count = ST.FriendCount(ST.fr, 4 /* k_EFriendFlagImmediate */);
         for (int i = 0; i < count && i < 500 && n < TUN_FRIENDS_MAX; i++) {
@@ -1145,13 +1148,16 @@ static void FriendScan(void)
             const char *v = ST.GetLobbyData(ST.mm, g.lobby, "tfcoop");
             strncpy_s(found[n].proto, sizeof found[n].proto, v ? v : "", _TRUNCATE);
             if (!found[n].proto[0]) ST.RequestLobbyData(ST.mm, g.lobby);   // read again next scan
+            v = ST.GetLobbyData(ST.mm, g.lobby, "info"); strncpy_s(found[n].info, sizeof found[n].info, v ? v : "", _TRUNCATE); CleanText(found[n].info);   // v43
+            v = ST.GetLobbyData(ST.mm, g.lobby, "pl"); strncpy_s(found[n].pl, sizeof found[n].pl, v ? v : "", _TRUNCATE); CleanText(found[n].pl);
             n++;
         }
         static int logged = -1;
         if (logged != count) { logged = count; Log("tunnel: %d Steam friends, %d hosting", count, n); }
     } __except (EXCEPTION_EXECUTE_HANDLER) { n = 0; }
     TunLock();
-    for (int i = 0; i < n; i++) { strcpy_s(T.friends[i].name, sizeof T.friends[i].name, found[i].name); T.friends[i].lobby = found[i].lobby; strcpy_s(T.friends[i].proto, sizeof T.friends[i].proto, found[i].proto); }
+    for (int i = 0; i < n; i++) { strcpy_s(T.friends[i].name, sizeof T.friends[i].name, found[i].name); T.friends[i].lobby = found[i].lobby; strcpy_s(T.friends[i].proto, sizeof T.friends[i].proto, found[i].proto);
+                                  strcpy_s(T.friends[i].info, sizeof T.friends[i].info, found[i].info); strcpy_s(T.friends[i].pl, sizeof T.friends[i].pl, found[i].pl); }
     T.nFriends = n;
     TunUnlock();
     SesLock(); S.dirty = 1; SesUnlock();
@@ -1248,6 +1254,7 @@ static void OpenResult(int count)
             if (!proto[0]) continue;   // not one of ours
             v = ST.GetLobbyData(ST.mm, id, "host"); strncpy_s(g->name, sizeof g->name, v && v[0] ? v : "?", _TRUNCATE); CleanText(g->name);
             v = ST.GetLobbyData(ST.mm, id, "info"); if (v) { strncpy_s(g->info, sizeof g->info, v, _TRUNCATE); CleanText(g->info); }
+            v = ST.GetLobbyData(ST.mm, id, "pl"); if (v) { strncpy_s(g->pl, sizeof g->pl, v, _TRUNCATE); CleanText(g->pl); }   // v43
             v = ST.GetLobbyData(ST.mm, id, "sid"); g->own = v && _strtoui64(v, NULL, 10) == ST.me;
             v = ST.GetLobbyData(ST.mm, id, "exe"); if (v) strncpy_s(exe, sizeof exe, v, _TRUNCATE);
             if (ST.havePing) {
@@ -1642,12 +1649,12 @@ static int TunOpenGames(TunOpenGame *out, int max, int *state)
     TunUnlock();
     return n;
 }
-static int TunFriends(char names[][64], uint64_t *lobbies, char protos[][8], int max)
+static int TunFriends(char names[][64], uint64_t *lobbies, char protos[][8], char infos[][200], char pls[][8], int max)
 {
     int n = 0;
     if (!g_tunInit) return 0;
     TunLock();
-    for (int i = 0; i < T.nFriends && i < max; i++) { strcpy_s(names[i], 64, T.friends[i].name); lobbies[i] = T.friends[i].lobby; strcpy_s(protos[i], 8, T.friends[i].proto); n++; }
+    for (int i = 0; i < T.nFriends && i < max; i++) { strcpy_s(names[i], 64, T.friends[i].name); lobbies[i] = T.friends[i].lobby; strcpy_s(protos[i], 8, T.friends[i].proto); strcpy_s(infos[i], 200, T.friends[i].info); strcpy_s(pls[i], 8, T.friends[i].pl); n++; }
     TunUnlock();
     return n;
 }

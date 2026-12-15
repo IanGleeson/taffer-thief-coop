@@ -43,7 +43,7 @@
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "user32.lib")
 
-#define TFC_PROTO        8   // phase 2 (4 players): M_SEAT, M_ME, M_ROSTER, M_LOOT with a count; v27: M_CFG; v28: its 0xFFFF "not shared" count; v37: M_RELOAD; v40: the join key (hello, tunnel HELLO, codes, LAN answer); v42: M_NETGO (joining a running mission)
+#define TFC_PROTO        9   // v43: M_READYME/M_READYALL (lobby ready check), the LAN answer's players + info fields; phase 2 (4 players): M_SEAT, M_ME, M_ROSTER, M_LOOT with a count; v27: M_CFG; v28: its 0xFFFF "not shared" count; v37: M_RELOAD; v40: the join key (hello, tunnel HELLO, codes, LAN answer); v42: M_NETGO (joining a running mission)
 #define TFC_PORT         5069
 #define TFC_LAN_PORT     5070
 #define TFC_COOP_SLOT    20
@@ -71,9 +71,13 @@ enum { M_HELLO = 1, M_START_SAVE = 2, /* 3 was M_START_MISSION, never sent (v40:
        M_FMINFO = 32,     // fan mission download (tfc_fmget.c), host -> client: "<bytes>\n<file>\n"
        M_FMDATA = 33,     // host -> client: the next piece of the file
        M_FMEND = 34,      // host -> client: uint32 CRC-32 of the whole file
-       M_FMACK = 35 };    // client -> host: uint64 bytes written so far   // 4-player batch, host -> the clients already in the game: a player joins our running mission -
+       M_FMACK = 35,      // client -> host: uint64 bytes written so far
+       M_READYME = 36,    // v43 client -> host: int 1 = ready in the lobby, 0 = not
+       M_READYALL = 37 }; // v43 host -> clients: "<seat>:<0|1>," per client (S.ready); the host itself needs no flag
+       // M_LJOPEN: 4-player batch, host -> the clients already in the game: a player joins our running mission -
                           // their game lets new players in too (each copy's synch closed it, net+1C8; otherwise a client's
-                          // game ignores the newcomer and the reloaded mission's synch waits for them for good, run b1)   // phase 2b host -> clients: another client's mission stats, "<seat>\n<name>\n<stats>" (the stats page)
+                          // game ignores the newcomer and the reloaded mission's synch waits for them for good, run b1)
+                          // M_PSTATS: phase 2b host -> clients: another client's mission stats, "<seat>\n<name>\n<stats>" (the stats page)
 #define TFC_MAX_PEERS    3   // phase 2: clients on the host (4 players); a client has one peer, the host
 enum { R_NONE = 0, R_HOST = 1, R_CLIENT = 2 };
 #define TFC_PRE_HELLO_MAX  16384   // v19: before the handshake passes, nothing bigger than a hello is taken
@@ -164,7 +168,7 @@ static struct {
     char partnerFile[96];                 // v13: what tfcoop_partner_p<N>.txt last said
     struct { char addr[128]; char name[64]; } recent[TFC_RECENT];
     int nRecent;
-    struct { char addr[64]; char name[64]; char camp[130]; int port, busy, open, campDiff; ULONGLONG seen; } lan[TFC_LAN_MAX];   // v40 open: listed, no code needed; camp, campDiff: as in the open games list
+    struct { char addr[64]; char name[64]; char camp[130]; char pl[8]; char info[200]; int port, busy, open, campDiff; ULONGLONG seen; } lan[TFC_LAN_MAX];   // v40 open: listed, no code needed; camp, campDiff: as in the open games list; v43 pl ("2/4"), info (what is played)
     int nLan, scanning;
     int stateSeq;
     // requests from the game thread (console commands)
@@ -179,6 +183,10 @@ static struct {
     unsigned long long fmBytes;
     int fmOfferSeq, fmDoneSeq;
     int fmWs;   // the download under way comes from the Steam Workshop
+    // v43 lobby: ready = "<seat>:<0|1>," per client (host: built from its peers; client: the host's M_READYALL);
+    // pl = "<players>/<max>" (host, for the open games list and the LAN answer); readyReq/readyWant: tfcoop_ready
+    char ready[64], pl[8];
+    int readyReq, readyWant;
     int dirty;
 } S;
 
@@ -1046,6 +1054,7 @@ typedef struct {
     ULONGLONG lastRx, connAt, waitReadyAt;   // waitReadyAt: a save went out to it at this time (0: no READY awaited)
     int sendFailed;
     int hello;                // its hello passed
+    int ready;                // v43 host: it pressed Ready in the lobby (cleared by ReadyResetAll)
     int num, seat;            // its engine player number (M_ME; 0 = not known yet); the host: the seat we gave it
     char name[64], addr[64], via[8];
     int pingMs, pingLow[3];   // -1 unknown; the last three round trips + 1
@@ -1147,6 +1156,27 @@ static void RosterSend(void)
     }
     SesLock(); if (strcmp(S.roster, t)) { strcpy_s(S.roster, sizeof S.roster, t); S.dirty = 1; } SesUnlock();
     SendAllMsg(M_ROSTER, t, (unsigned)strlen(t));
+}
+// v43 host: the lobby's ready flags, "<seat>:<0|1>," per client, to our own page (S.ready) and to every client
+static void ReadySend(void)
+{
+    char t[64] = "";
+    for (int i = 0; i < TFC_MAX_PEERS; i++) {
+        const Peer *p = &g_peers[i];
+        if (p->s == INVALID_SOCKET || !p->hello) continue;
+        size_t at = strlen(t);
+        _snprintf_s(t + at, sizeof t - at, _TRUNCATE, "%d:%d,", p->seat, p->ready ? 1 : 0);
+    }
+    SesLock(); if (strcmp(S.ready, t)) { strcpy_s(S.ready, sizeof S.ready, t); S.dirty = 1; } SesUnlock();
+    SendAllMsg(M_READYALL, t, (unsigned)strlen(t));
+}
+// v43 host: everyone not ready again (another save chosen, a player came or went, a start went out)
+static void ReadyResetAll(const char *why)
+{
+    int any = 0;
+    for (int i = 0; i < TFC_MAX_PEERS; i++) { if (g_peers[i].ready) any = 1; g_peers[i].ready = 0; }
+    if (any) Log("lobby: ready flags cleared (%s)", why);
+    ReadySend();
 }
 // phase 2 host: the loot of the mission that ended. Each client gets everyone else's added up (ours and the other
 // clients'), with how many they are (shared / split gold); ours is the clients' added up.
@@ -1473,11 +1503,12 @@ static void LanAnswer(void)   // host: someone asked "TFCOOP?"
         if (told++ < 5) { char ip[64]; inet_ntop(AF_INET, &from.sin_addr, ip, sizeof ip); Log("session: LAN search from %s (not this network) - not answered", ip); }
         return;
     }
-    char reply[512], fm[300]; int busy = AcceptRefusal() != NULL, open;   // phase 2: full, or another player is joining
+    char reply[800], fm[300]; int busy = AcceptRefusal() != NULL, open;   // phase 2: full, or another player is joining
     FmField(fm, sizeof fm);   // campaign check: the asker's list names it
     SesLock(); open = strcmp(S.listing, "listed") == 0;
-    // v40: open = listed (joins without the code); the key itself is never in the answer
-    _snprintf_s(reply, sizeof reply, _TRUNCATE, "TFCOOP!%d\t%s\t%d\t%d\t%d\t%s", TFC_PROTO, S.myName, TFC_PORT, busy, open, fm);
+    // v40: open = listed (joins without the code); the key itself is never in the answer. v43: then how full it is and
+    // what is being played (CleanText keeps tabs out of both)
+    _snprintf_s(reply, sizeof reply, _TRUNCATE, "TFCOOP!%d\t%s\t%d\t%d\t%d\t%s\t%s\t%s", TFC_PROTO, S.myName, TFC_PORT, busy, open, fm, S.pl, S.info);
     SesUnlock();
     sendto(g_lanHost, reply, (int)strlen(reply), 0, (struct sockaddr *)&from, fl);
 }
@@ -1501,14 +1532,14 @@ static void LanScanSend(void)   // client on the join form: ask the network ever
 
 static void LanScanRecv(void)
 {
-    char buf[600]; struct sockaddr_in from; int fl = sizeof from;
+    char buf[900]; struct sockaddr_in from; int fl = sizeof from;
     int k = recvfrom(g_lanScan, buf, sizeof buf - 1, 0, (struct sockaddr *)&from, &fl);
     if (k <= 0) return;
     buf[k] = 0;
     if (strncmp(buf, "TFCOOP!", 7) != 0) return;
-    char *f[6] = { buf + 7, NULL, NULL, NULL, NULL, NULL };
-    for (int i = 1; i < 6; i++) { f[i] = f[i - 1] ? strchr(f[i - 1], '\t') : NULL; if (f[i]) *f[i]++ = 0; }
-    if (!f[1] || !f[2] || !f[3] || !f[4] || !f[5] || atoi(f[0]) != TFC_PROTO) return;   // v40: another co-op version can't be joined
+    char *f[8] = { buf + 7, NULL, NULL, NULL, NULL, NULL, NULL, NULL };
+    for (int i = 1; i < 8; i++) { f[i] = f[i - 1] ? strchr(f[i - 1], '\t') : NULL; if (f[i]) *f[i]++ = 0; }
+    if (!f[1] || !f[2] || !f[3] || !f[4] || !f[5] || !f[6] || !f[7] || atoi(f[0]) != TFC_PROTO) return;   // v40: another co-op version can't be joined
     char fm[300], myFm[300], camp[130], scratch[400];   // campaign check: the host's campaign, and whether it is ours
     strncpy_s(fm, sizeof fm, f[5], _TRUNCATE); CleanText(fm);
     FmField(myFm, sizeof myFm);
@@ -1528,6 +1559,8 @@ static void LanScanRecv(void)
         strncpy_s(S.lan[at].name, sizeof S.lan[at].name, f[1], _TRUNCATE); CleanText(S.lan[at].name);
         S.lan[at].port = atoi(f[2]); S.lan[at].busy = atoi(f[3]); S.lan[at].open = atoi(f[4]); S.lan[at].seen = GetTickCount64();
         strcpy_s(S.lan[at].camp, sizeof S.lan[at].camp, camp); S.lan[at].campDiff = campDiff;
+        strncpy_s(S.lan[at].pl, sizeof S.lan[at].pl, f[6], _TRUNCATE); CleanText(S.lan[at].pl);       // v43
+        strncpy_s(S.lan[at].info, sizeof S.lan[at].info, f[7], _TRUNCATE); CleanText(S.lan[at].info);
         S.dirty = 1;
     }
     SesUnlock();
@@ -1577,6 +1610,13 @@ static void WriteState(void)   // session thread; takes the lock itself
     SesLock();
     strcpy_s(key, sizeof key, S.key);
     S.stateSeq++;
+    if (S.role == R_HOST) {   // v43: how full the game is, for the open games list and the LAN answer
+        int n = 1;
+        for (int i = 0; i < TFC_MAX_PEERS; i++) if (g_peers[i].s != INVALID_SOCKET && g_peers[i].hello) n++;
+        _snprintf_s(S.pl, sizeof S.pl, _TRUNCATE, "%d/%d", n, S.maxPlayers);
+    } else {
+        S.pl[0] = 0;
+    }
     Put(body, sizeof body, "tfc_state = { v = 2, seq = %d, role = %d, ", S.stateSeq, S.role);
     PutStr(body, sizeof body, "phase", S.phase); PutStr(body, sizeof body, "msg", S.msg);
     PutStr(body, sizeof body, "addrs", S.addrs);
@@ -1591,12 +1631,12 @@ static void WriteState(void)   // session thread; takes the lock itself
         char il[48]; _snprintf_s(il, sizeof il, _TRUNCATE, "steam:%llu%s%s", (unsigned long long)tv.inviteLobby, tv.inviteKey[0] ? " " : "", tv.inviteKey);   // v40: with the key
         PutStr(body, sizeof body, "invite", tv.inviteSeq ? il : "");
         Put(body, sizeof body, "simlag = %d, simloss = %d, ", tv.up ? tv.lag : 0, tv.up ? tv.loss : 0);
-        char fn[TUN_FRIENDS_MAX][64], fp[TUN_FRIENDS_MAX][8]; uint64_t fl[TUN_FRIENDS_MAX];
-        int nf = TunFriends(fn, fl, fp, TUN_FRIENDS_MAX);
+        static char fi[TUN_FRIENDS_MAX][200]; char fn[TUN_FRIENDS_MAX][64], fp[TUN_FRIENDS_MAX][8], fpl[TUN_FRIENDS_MAX][8]; uint64_t fl[TUN_FRIENDS_MAX];
+        int nf = TunFriends(fn, fl, fp, fi, fpl, TUN_FRIENDS_MAX);
         Put(body, sizeof body, "friends = { ");
         for (int i = 0; i < nf; i++) {
             char a[40]; _snprintf_s(a, sizeof a, _TRUNCATE, "steam:%llu", (unsigned long long)fl[i]);
-            Put(body, sizeof body, "{ "); PutStr(body, sizeof body, "n", fn[i]); PutStr(body, sizeof body, "a", a); PutStr(body, sizeof body, "p", fp[i]); Put(body, sizeof body, "}, ");
+            Put(body, sizeof body, "{ "); PutStr(body, sizeof body, "n", fn[i]); PutStr(body, sizeof body, "a", a); PutStr(body, sizeof body, "p", fp[i]); PutStr(body, sizeof body, "i", fi[i]); PutStr(body, sizeof body, "pl", fpl[i]); Put(body, sizeof body, "}, ");
         }
         Put(body, sizeof body, "}, ");
         // v29: open games (hosts that let anyone find them)
@@ -1606,7 +1646,7 @@ static void WriteState(void)   // session thread; takes the lock itself
         for (int i = 0; i < no; i++) {
             char a[40]; _snprintf_s(a, sizeof a, _TRUNCATE, "steam:%llu", (unsigned long long)og[i].lobby);
             Put(body, sizeof body, "{ "); PutStr(body, sizeof body, "n", og[i].name); PutStr(body, sizeof body, "a", a);
-            PutStr(body, sizeof body, "i", og[i].info); PutStr(body, sizeof body, "why", og[i].why);
+            PutStr(body, sizeof body, "i", og[i].info); PutStr(body, sizeof body, "why", og[i].why); PutStr(body, sizeof body, "pl", og[i].pl);   // v43
             PutStr(body, sizeof body, "c", og[i].camp);   // campaign check
             Put(body, sizeof body, "cd = %s, ping = %d, own = %s }, ", og[i].campDiff ? "true" : "false", og[i].ping, og[i].own ? "true" : "false");
         }
@@ -1622,6 +1662,8 @@ static void WriteState(void)   // session thread; takes the lock itself
     PutStr(body, sizeof body, "fmfile", S.fmFile); PutStr(body, sizeof body, "fmsize", S.fmSize); PutStr(body, sizeof body, "fmdonefile", S.fmDoneFile);
     Put(body, sizeof body, "fmofferseq = %d, fmdone = %d, fmauto = %s, fmtestopen = %s, fmws = %s, ", S.fmOfferSeq, S.fmDoneSeq, FmAutoTest() ? "true" : "false", FmOpenTest() ? "true" : "false", S.fmWs ? "true" : "false");
     PutStr(body, sizeof body, "info", S.info);
+    PutStr(body, sizeof body, "ready", S.role == R_NONE ? "" : S.ready);   // v43 lobby
+    PutStr(body, sizeof body, "pl", S.pl);
     PutStr(body, sizeof body, "mods", S.modsMine); PutStr(body, sizeof body, "peermods", S.modsPeer);
     PutStr(body, sizeof body, "modver", S.versMine); PutStr(body, sizeof body, "peermodver", S.versPeer);   // v33
     Put(body, sizeof body, "modcount = %d, ", S.modCount);
@@ -1696,6 +1738,7 @@ static void WriteState(void)   // session thread; takes the lock itself
     for (int i = 0; i < S.nLan; i++) {
         Put(body, sizeof body, "{ "); PutStr(body, sizeof body, "a", S.lan[i].addr); PutStr(body, sizeof body, "n", S.lan[i].name);
         PutStr(body, sizeof body, "c", S.lan[i].camp);
+        PutStr(body, sizeof body, "pl", S.lan[i].pl); PutStr(body, sizeof body, "i", S.lan[i].info);   // v43
         Put(body, sizeof body, "cd = %s, p = %d, busy = %s, open = %s }, ", S.lan[i].campDiff ? "true" : "false", S.lan[i].port, S.lan[i].busy ? "true" : "false", S.lan[i].open ? "true" : "false");
     }
     Put(body, sizeof body, "}, cmdseq = %d, cmd = \"%s\", slot = %d, mission = %d, diff = %d, loot = %d, port = %d }\n",
@@ -1862,7 +1905,7 @@ static void PartnerGone(const char *fmt)
         }
     }
     CloseConn();   // v40: last: it clears g_sentKind (PartnerStateReset) when nobody is left
-    if (!client && others) { RosterSend(); LootFanOut(); if (g_sentKind == 1 || g_sentKind == 3) StartGoIfAllReady(); }
+    if (!client && others) { RosterSend(); ReadyResetAll("a player left"); LootFanOut(); if (g_sentKind == 1 || g_sentKind == 3) StartGoIfAllReady(); }
 }
 
 // v42 late join: a player joining while the host plays a mission. Their game joins ours (M_NETGO -> net_client)
@@ -1916,6 +1959,7 @@ static void LateJoinStop(const char *toThem, const char *forUs, const char *link
     CloseConnGently();
     g_cur = sv;
     RosterSend();   // review: the others' rosters lose them
+    ReadyResetAll("a join stopped");   // v43
     SesLock(); S.joinAsk = 0; S.dirty = 1; SesSet(S.peer ? "ready" : "listening", "%s", forUs); SesUnlock();
 }
 static void SesLateJoinFailed(const char *why)   // game thread
@@ -2017,6 +2061,21 @@ static void HandleMsg(int type, const char *p, unsigned len)
         int num; memcpy(&num, p, 4);
         if (num < 2 || num > 16) { Log("session: ERROR player number %d from %s refused", num, CUR.name); return; }
         if (CUR.num != num) { Log("session: %s is engine player %d", CUR.name, num); CUR.num = num; RosterSend(); }
+        return;
+    }
+    if (type == M_READYME && len >= 4) {   // v43 host: a client pressed Ready (1) or took it back (0) in the lobby
+        if (SesRole() != R_HOST) return;
+        int on; memcpy(&on, p, 4);
+        if (CUR.ready != (on != 0)) { CUR.ready = on != 0; Log("lobby: %s is %s", CUR.name, CUR.ready ? "ready" : "not ready"); }
+        ReadySend();
+        return;
+    }
+    if (type == M_READYALL) {   // v43 client: the host's ready flags for every client
+        if (SesRole() != R_CLIENT) return;
+        char t[64]; unsigned m = len < sizeof t - 1 ? len : (unsigned)sizeof t - 1;
+        memcpy(t, p, m); t[m] = 0;
+        for (char *q = t; *q; q++) if (!((*q >= '0' && *q <= '9') || *q == ':' || *q == ',')) *q = ',';
+        SesLock(); if (strcmp(S.ready, t)) { strcpy_s(S.ready, sizeof S.ready, t); S.dirty = 1; } SesUnlock();
         return;
     }
     if (type == M_ROSTER) {   // phase 2 client: every player's engine number, seat and name
@@ -2183,6 +2242,7 @@ static void HandleMsg(int type, const char *p, unsigned len)
             if (lateJoin) LateJoinBegin();
             else { GameReq(GR_LJ_OPEN, 0); SendMsg(M_NETGO, NULL, 0); }
             RosterSend();   // (review: no loot fan-out to a newcomer: they didn't play the mission that ended)
+            ReadyResetAll("a player joined");   // v43
         }
         return;
     }
@@ -2517,6 +2577,7 @@ static void DoStart(const char *spec)
         free(msg);
         Log("session: sent save slot %d (%lu bytes): %s", slot, size, ok ? "ok" : "FAILED");
         SesLock(); if (ok) SesSet("waiting", "Waiting for %s...", S.peerName); SesUnlock();
+        ReadyResetAll("the mission started");   // v43: the next lobby asks again
     } else if (strcmp(spec, "restart") == 0) {   // batch D: Restart on a failed mission's debrief; relayed when it begins
         g_expectSaveLoad = 0;
         { int kind = 2; SendAllMsg(M_RELOAD, &kind, sizeof kind); }   // v38: the clients restart too (own briefing and shop)
@@ -2536,6 +2597,7 @@ static void DoStart(const char *spec)
             BmSeedWrite(seed);
             SendAllMsg(M_FRESH, v, sizeof v);
             Log("session: new mission %d sent, black market seed %u", v[0], seed);
+            ReadyResetAll("the mission started");   // v43
         } else {
             const char *note = "The host is starting a new mission. Stay on this page; it loads by itself.";
             SendAllMsg(M_NOTE, note, (unsigned)strlen(note));
@@ -2726,7 +2788,7 @@ static DWORD WINAPI SessionThread(LPVOID unused)
             // v18: take the router forward away again (v19: also after a half-done open - TCP forwarded, UDP refused)
             if (g_upnpState != 0) UpnpRun(0);
             g_kitAbort = 1;   // v19: a shop run or a load for this session must not carry over into a solo game
-            SesLock(); GearDropAll("left the session"); S.role = R_NONE; S.peer = 0; S.seat = 0; S.info[0] = 0; S.hostSettings[0] = 0; S.peerName[0] = 0; S.peerAddr[0] = 0; S.partnerFile[0] = 0; S.roster[0] = 0; g_playersFile[0] = 0; SesSet("idle", ""); SesUnlock();
+            SesLock(); GearDropAll("left the session"); S.role = R_NONE; S.peer = 0; S.seat = 0; S.info[0] = 0; S.hostSettings[0] = 0; S.peerName[0] = 0; S.peerAddr[0] = 0; S.partnerFile[0] = 0; S.roster[0] = 0; S.ready[0] = 0; g_playersFile[0] = 0; SesSet("idle", ""); SesUnlock();
             InterlockedIncrement(&g_leaveCount);
         }
         char joinKey[8] = "";
@@ -2773,7 +2835,7 @@ static DWORD WINAPI SessionThread(LPVOID unused)
             uint64_t lobby = 0;
             char unused[8];
             int viaTun = strncmp(addr, "steam:", 6) == 0 ? (lobby = _strtoui64(addr + 6, NULL, 10)) != 0 : CodeToLobby(addr, &lobby, unused);
-            SesLock(); S.role = R_CLIENT; S.peer = 0; S.seat = 0; S.myNum = 0; S.myNumSent = 0; S.peerName[0] = 0; S.info[0] = 0; S.hostKey[0] = 0; strcpy_s(S.joinKey, sizeof S.joinKey, joinKey);
+            SesLock(); S.role = R_CLIENT; S.peer = 0; S.seat = 0; S.myNum = 0; S.myNumSent = 0; S.peerName[0] = 0; S.info[0] = 0; S.ready[0] = 0; S.hostKey[0] = 0; strcpy_s(S.joinKey, sizeof S.joinKey, joinKey);
             SesSet("connecting", viaTun ? "Finding the game..." : "Connecting to %s...", addr); SesUnlock();
             WriteState();
             if (viaTun) {   // v18: a join code or a Steam invite: through the tunnel
@@ -2817,6 +2879,13 @@ static DWORD WINAPI SessionThread(LPVOID unused)
             }
         }
         if (start) DoStart(spec);
+        {   // v43 lobby: tfcoop_ready (client: tell the host; host: "reset" after another save was chosen)
+            int rq, want; SesLock(); rq = S.readyReq; want = S.readyWant; S.readyReq = 0; SesUnlock();
+            if (rq && peersUp) {
+                if (SesRole() == R_HOST) { if (want == 2) ReadyResetAll("the host chose another save"); }
+                else if (want == 0 || want == 1) { SendAllMsg(M_READYME, &want, sizeof want); Log("lobby: we are %s", want ? "ready" : "not ready"); }
+            }
+        }
 
         // sockets
         fd_set r; FD_ZERO(&r);
@@ -3081,6 +3150,14 @@ static void __cdecl CmdStart(const char *arg)
     SesLock(); strncpy_s(S.startSpec, sizeof S.startSpec, arg ? arg : "", _TRUNCATE); S.reqStart = 1; SesUnlock(); SesWake();
 }
 static void __cdecl CmdLeave(void) { SesLock(); S.reqLeave = 1; SesUnlock(); SesWake(); }
+// v43 lobby: tfcoop_ready 1 | 0 (a client's Ready button) | reset (the host chose another save: everyone again)
+static void __cdecl CmdReady(const char *arg)
+{
+    int want = -1;
+    if (arg && !strcmp(arg, "1")) want = 1; else if (arg && !strcmp(arg, "0")) want = 0; else if (arg && !strcmp(arg, "reset")) want = 2;
+    if (want < 0) { Log("lobby: tfcoop_ready needs 1, 0 or reset (got \"%s\")", arg ? arg : ""); return; }
+    SesLock(); S.readyReq = 1; S.readyWant = want; SesUnlock(); SesWake();
+}
 
 // v37: the host loads a save during a co-op mission (Load Game, quick load): the partner gets it first (DoStart
 // "reload:<slot>"), then both load (LoopExtra, on READY). Game thread. 0 = no such save (nothing asked).
