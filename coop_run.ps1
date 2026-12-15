@@ -971,6 +971,7 @@ try {
     KeyP $A enter; Start-Sleep -Milliseconds 1200
     KeyP $A up 20; Start-Sleep -Milliseconds 400; Shot $A 'cs_list'
     KeyP $A enter; Start-Sleep -Milliseconds 900; Shot $A 'cs_details'; KeyP $A enter
+    Start-Sleep -Milliseconds 1200; LobbyGo $A @($B)   # v43: a choice from the lobby waits for Ready and Start
     WaitLog $A $markA 'hook: synch done' 60 'host synched'
     WaitLog $B $markB 'hook: synch done' 60 'client synched'
     $r = TgP $A waitplay 20; "  host: $r"; $r = TgP $B waitplay 20; "  client: $r"

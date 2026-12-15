@@ -187,6 +187,8 @@ static struct {
     // pl = "<players>/<max>" (host, for the open games list and the LAN answer); readyReq/readyWant: tfcoop_ready
     char ready[64], pl[8];
     int readyReq, readyWant;
+    int readyGen;      // v43 host: counts ReadyResetAll (the page's Start waits until its own reset has gone through)
+    int handshaking;   // v43 host: connections whose hello hasn't passed yet, and Steam links not taken yet (Start waits)
     int dirty;
 } S;
 
@@ -1176,6 +1178,7 @@ static void ReadyResetAll(const char *why)
     int any = 0;
     for (int i = 0; i < TFC_MAX_PEERS; i++) { if (g_peers[i].ready) any = 1; g_peers[i].ready = 0; }
     if (any) Log("lobby: ready flags cleared (%s)", why);
+    SesLock(); S.readyGen++; S.dirty = 1; SesUnlock();
     ReadySend();
 }
 // phase 2 host: the loot of the mission that ended. Each client gets everyone else's added up (ours and the other
@@ -1607,7 +1610,12 @@ static void WriteState(void)   // session thread; takes the lock itself
     static char body[72000];   // v19: was 12000 - a full shop log plus stats and mod lists could cut the Lua table off
     char key[40];
     body[0] = 0;
+    // v43: players still joining (hello not passed; a fan mission download connection isn't one), and Steam links the
+    // session hasn't taken yet - counted before the lock (TunPending takes the tunnel's own)
+    int hs = TunPending();
+    for (int i = 0; i < TFC_MAX_PEERS; i++) if (g_peers[i].s != INVALID_SOCKET && !g_peers[i].hello && !g_peers[i].fm) hs++;
     SesLock();
+    S.handshaking = S.role == R_HOST ? hs : 0;
     strcpy_s(key, sizeof key, S.key);
     S.stateSeq++;
     if (S.role == R_HOST) {   // v43: how full the game is, for the open games list and the LAN answer
@@ -1664,6 +1672,7 @@ static void WriteState(void)   // session thread; takes the lock itself
     PutStr(body, sizeof body, "info", S.info);
     PutStr(body, sizeof body, "ready", S.role == R_NONE ? "" : S.ready);   // v43 lobby
     PutStr(body, sizeof body, "pl", S.pl);
+    Put(body, sizeof body, "readygen = %d, handshaking = %d, ", S.readyGen, S.handshaking);
     PutStr(body, sizeof body, "mods", S.modsMine); PutStr(body, sizeof body, "peermods", S.modsPeer);
     PutStr(body, sizeof body, "modver", S.versMine); PutStr(body, sizeof body, "peermodver", S.versPeer);   // v33
     Put(body, sizeof body, "modcount = %d, ", S.modCount);

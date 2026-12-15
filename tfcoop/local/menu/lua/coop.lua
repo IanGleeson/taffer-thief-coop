@@ -461,12 +461,25 @@ local function is_code(addr)
     return string.sub(addr, 1, 6) == "steam:" or (string.find(addr, "-", 1, true) ~= nil and string.find(addr, "[%.:]") == nil)
 end
 
+-- v43: the lobby's Load Game / New Game: only once someone has joined (alone, the game would load or start for the
+-- host only), and the choice they lead to waits for Ready and Start (tfcoop.lobby_pick, modscript.lua)
+local function lobby_pick_ok()
+    local st = tfcoop.read_state()
+    if st == nil or st.role ~= 1 or not st.peer then
+        toast("Wait for the other players to join first.")
+        coop.refresh()
+        return false
+    end
+    tfcoop.lobby_pick = true
+    return true
+end
+
 function coop.load_game()
-    kex.push_menu("load_game.rml")
+    if lobby_pick_ok() then kex.push_menu("load_game.rml") end
 end
 
 function coop.new_game()
-    kex.push_menu("mission_new.rml")
+    if lobby_pick_ok() then kex.push_menu("mission_new.rml") end
 end
 
 function coop.settings(tab)
@@ -662,7 +675,7 @@ local function can_start(st)
     if not st.peer then
         return false, "Waiting for players to join."
     end
-    if st.joining == true then
+    if st.joining == true or (st.handshaking or 0) > 0 then
         return false, "A player is still joining."
     end
     if tfcoop.pending == nil then
@@ -682,8 +695,11 @@ local function can_start(st)
         end
         return false, "Waiting for " .. names .. " to be ready."
     end
-    if (st.players or 0) < 2 then
+    if (st.players or 0) < #(st.peers or {}) + 1 then
         return false, "The players' games are still connecting."
+    end
+    if (st.readygen or 0) < (tfcoop.ready_need or 0) then
+        return false, ""   -- our new choice's reset hasn't reached the proxy's file yet
     end
     if st.phase ~= "ready" then
         return false, ""
@@ -720,10 +736,17 @@ function coop.start_go()
     coop.refresh()
 end
 
+-- v43 review: a client can press Ready while connected, in the menus, with nothing on its way (its phase can stay
+-- "loading" or "waiting" when the host backed out of a start it never played)
+local function can_ready(st)
+    return st.role == 2 and st.peer and st.ingame ~= true and (st.xfer or 0) == 0
+        and (st.phase == "ready" or st.phase == "loading" or st.phase == "waiting")
+end
+
 -- a client's Ready / Not Ready
 function coop.ready_toggle()
     local st = tfcoop.read_state()
-    if st == nil or st.role ~= 2 or st.phase ~= "ready" then return end
+    if st == nil or not can_ready(st) then return end
     local me = ready_map(st)[st.seat] == true
     kex.execute("tfcoop_ready " .. (me and "0" or "1"))
 end
@@ -806,6 +829,7 @@ end
 
 function coop.on_show(doc)
     kex.execute("tfcoop_page 1")
+    tfcoop.lobby_pick = nil   -- back from Load Game / New Game (a choice made there has used it already)
     -- back from Load Game / New Game: focus the view again. Not on the first show: on_load has just built it, and
     -- the focus set then doesn't take (the page isn't shown yet), so it is given here.
     coop.was_hidden = false
@@ -1229,8 +1253,8 @@ function coop.fill_mismatch(doc)
         el.inner_rml = html
     end
     local fix = doc:GetElementById("coop_mm_fix")
+    local label = fm_offer_label(st)
     if fix ~= nil then
-        local label = fm_offer_label(st)
         fix.inner_rml = esc(label)
         fix:SetClass("hidden", label == "")
     end
@@ -1477,6 +1501,8 @@ local function join_view(doc, st, busy)
     local note = notice_html()
     if note ~= "" then
         set_msg(doc, "coop_jmsg", note)
+    elseif st.role == 2 and st.phase == "mismatch" then   -- v43 review: the box (and its fix) again after Back
+        set_msg(doc, "coop_jmsg", esc(st.msg) .. ' <coop_link onclick="kex.open_dialog(\'dialog_coop_mismatch.rml\')">Details</coop_link>', "err")
     elseif st.role == 2 and st.msg ~= nil and st.msg ~= "" then
         set_msg(doc, "coop_jmsg", esc(st.msg), status_tone(st))
     else
@@ -1521,7 +1547,10 @@ local function lobby_players(st)
         n = 1
         for _, p in ipairs(st.peers or {}) do
             local state
-            if p.st ~= nil and p.st ~= 0 then   -- 0 = in the menus (the lobby); anything else says where they are
+            -- 0 = in the menus, 5 = back in the menus by End Game, 3 with the page open = in the lobby: their ready flag.
+            -- Anything else says where they are.
+            local lobby = p.st == nil or p.st == 0 or p.st == 5 or (p.st == 3 and p.pg)
+            if not lobby then
                 state = state_text(st, p.st, p.pg)
             else
                 state = join_state(rm[p.seat])
@@ -1603,8 +1632,8 @@ local function lobby_mission(doc, st)
     local slot = nil
     if st.role == 1 then
         slot = tfcoop.chosen_slot
-    elseif st.cmd == "load" and (st.cmdseq or 0) > 0 then
-        slot = st.slot
+    elseif st.cmd == "load" and (st.cmdseq or 0) > 0 and (st.phase == "loading" or st.phase == "playing") then
+        slot = st.slot   -- (a later choice of the host's has no picture here: the old one would be wrong)
     end
     local mission, diff = split_info(st.info)
     local title = mission
@@ -1680,7 +1709,7 @@ local function lobby_view(doc, st, netwait_long, no_steam)
     elseif st.role == 1 then
         local _, why = can_start(st)
         msg = why ~= "" and esc(why) or esc(st.msg)
-    elseif st.role == 2 and st.phase == "ready" then
+    elseif can_ready(st) then
         msg = ready_map(st)[st.seat] and "Waiting for the host to start." or "Press Ready when you're set."
     else
         msg = esc(st.msg)
@@ -1691,13 +1720,13 @@ local function lobby_view(doc, st, netwait_long, no_steam)
     if st.role == 2 then
         -- always there (greyed outside the lobby's "ready" phase), so it can take the focus when the lobby opens
         local me = ready_map(st)[st.seat] == true
-        set_act(doc, 1, me and "Not Ready" or "Ready", "coop.ready_toggle()", st.phase ~= "ready" and "off" or (me and "on" or ""))
+        set_act(doc, 1, me and "Not Ready" or "Ready", "coop.ready_toggle()", not can_ready(st) and "off" or (me and "on" or ""))
         set_act(doc, 2, "Settings", "coop.settings('thief')", "")
         set_act(doc, 3, "", "", "")
     else
         local ok = can_start(st)
-        set_act(doc, 1, "Load Game", "coop.load_game()", "")
-        set_act(doc, 2, "New Game", "coop.new_game()", "")
+        set_act(doc, 1, "Load Game", "coop.load_game()", st.peer and "" or "off")
+        set_act(doc, 2, "New Game", "coop.new_game()", st.peer and "" or "off")
         set_act(doc, 3, "Start", "coop.start_go()", ok and "" or "off")
     end
 end
@@ -1834,7 +1863,7 @@ function coop.refresh()
         kex.execute("tfcoop_scan " .. (want_scan and "1" or "0"))
     end
 
-    if coop.mode == "join" then
+    if coop.mode == "join" or (coop.mode == "settings" and coop.back_mode == "join") then
         -- the host went away: leave the game's own session too, so a new join starts clean
         if st.role == 2 and (st.phase == "left" or st.phase == "failed") and coop.joined_net then
             coop.joined_net = false

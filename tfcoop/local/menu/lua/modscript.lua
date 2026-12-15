@@ -90,17 +90,20 @@ function tfcoop.back_to_page()
     end
 end
 
--- The host picks a save or a mission with the game's own screens. v43: that only chooses it (tfcoop.pending): the
--- lobby shows it to everyone, the players press Ready, and the host's Start runs it (coop.start_go), which sends the
--- save to the others first; every copy loads once they have it (coop.lua runs the command when the proxy reports it).
--- A new choice asks everyone for Ready again.
+-- The host picks a save or a mission with the game's own screens. v43: picked from the lobby (its Load Game / New
+-- Game set tfcoop.lobby_pick) that only chooses it (tfcoop.pending): the lobby shows it to everyone, the players press
+-- Ready, and the host's Start runs it (coop.start_go). Picked anywhere else (the debrief, the main menu's Continue or
+-- Load Game) it starts at once as before: the others may be in their own briefing and shop, waiting for it, with no
+-- Ready to press. A start sends the save to the others first; every copy loads once they have it (coop.lua runs the
+-- command when the proxy reports it). A new choice asks everyone for Ready again.
 function tfcoop.choose(pending, info)
     tfcoop.notice = nil
     tfcoop.pending = pending
     tfcoop.chosen_slot = pending.slot
-    if info ~= nil and info ~= "" then
-        kex.execute("tfcoop_info " .. info)   -- names it on every lobby
-    end
+    kex.execute("tfcoop_info " .. ((info ~= nil and info ~= "") and info or "A saved game"))   -- names it on every lobby (never the last one's name)
+    -- Start waits until the proxy has cleared the old flags (its reset count goes past what it is now)
+    local st = tfcoop.read_state() or {}
+    tfcoop.ready_need = (st.readygen or 0) + 1
     kex.execute("tfcoop_ready reset")
     kex.execute("tfcoop_log menu: the host chose " .. tostring(pending.spec or pending.kind))
     tfcoop.back_to_page()
@@ -114,7 +117,29 @@ function tfcoop.host_start(spec, describe, slot)
     if slot ~= nil and coop ~= nil and coop.slot_info ~= nil then
         info = coop.slot_info(slot)   -- the Co-op page reads the game's save list
     end
-    tfcoop.choose({ kind = "save", spec = spec, describe = describe, slot = slot }, info)
+    if tfcoop.lobby_pick then
+        tfcoop.lobby_pick = nil
+        tfcoop.choose({ kind = "save", spec = spec, describe = describe, slot = slot }, info)
+        return
+    end
+    -- not from the lobby: at once, as before v43
+    local st = tfcoop.state
+    if st.players == nil or st.players < 2 then
+        tfcoop.refuse("The other players haven't joined yet. Try again in a moment.")
+        return
+    end
+    tfcoop.notice = nil
+    tfcoop.pending = nil
+    tfcoop.starting = describe
+    tfcoop.chosen_slot = slot
+    if info ~= nil then
+        kex.execute("tfcoop_info " .. info)
+    end
+    kex.execute("tfcoop_start " .. spec)
+    tfcoop.back_to_page()
+    if kex.get_document_path() ~= "menu/coop.rml" then
+        kex.push_menu("coop.rml")   -- e.g. started from the main menu's Continue: the page runs the load
+    end
 end
 
 -- A notice in a small dialog (dialog_coop.rml), e.g. why a load was refused.
@@ -555,14 +580,29 @@ if not tfcoop.wrapped and thief ~= nil then
     thief.start_game = function(mission, diff, loot)
         local on, st = tfcoop.in_session()
         if on then
-            if st.role == 1 and st.ingame ~= true then
-                -- v43: chosen for the lobby; Start runs it (coop.start_go: the clients start the same mission for their
+            if st.role == 1 and st.ingame ~= true and tfcoop.lobby_pick then
+                -- v43: chosen in the lobby; Start runs it (coop.start_go: the clients start the same mission for their
                 -- own briefing and shop, the host's copy starts it, the mission script names it when it begins)
+                tfcoop.lobby_pick = nil
                 local diffs = { [0] = "Normal", [1] = "Hard", [2] = "Expert" }
                 local d = diffs[tonumber(diff) or -1]
                 local info = "New game, mission " .. tostring(mission) .. (d ~= nil and (", " .. d) or "")
                 tfcoop.choose({ kind = "fresh", spec = "fresh", mission = mission, diff = diff, loot = loot }, info)
                 return
+            elseif st.role == 1 and st.ingame ~= true then
+                -- not from the lobby: at once, as before v43
+                if st.players == nil or st.players < 2 then
+                    tfcoop.refuse("The other players haven't joined yet. Try again in a moment.")
+                    return
+                end
+                tfcoop.pending = nil
+                -- the mission script names it when it begins; the picture is the relay save (slot 21)
+                tfcoop.chosen_slot = 21
+                kex.execute("tfcoop_info A new mission")
+                kex.execute("tfcoop_where 3")   -- v13: in the briefing/shop (the partner's HUD says so)
+                -- the clients start the same mission themselves for their own briefing and shop (v12)
+                kex.execute("tfcoop_start fresh:" .. tostring(mission) .. ":" .. tostring(diff) .. ":" .. tostring(loot))
+                return tfcoop.orig_start(mission, diff, loot)
             end
             tfcoop.refuse("In co-op the host chooses what to play.")
             return
