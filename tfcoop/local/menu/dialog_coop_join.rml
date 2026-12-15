@@ -9,8 +9,8 @@
         <dialog_title>Co-op</dialog_title>
         <dialog_message><span id="coop_join_text"></span></dialog_message>
         <dialog_links>
-            <dialog_link id="coop_join_yes" onclick="tfcoop.join_answer(1)" autofocus>Let them in</dialog_link>
-            <dialog_link id="coop_join_no" onclick="tfcoop.join_answer(0)">Not now</dialog_link>
+            <dialog_link id="coop_join_yes" onclick="tfcoop.join_answer(1)" autofocus>Accept</dialog_link>
+            <dialog_link id="coop_join_no" onclick="tfcoop.join_answer(0)">Decline</dialog_link>
         </dialog_links>
     </body>
 </rml>

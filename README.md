@@ -2,7 +2,7 @@
 
 # Taffer's Co-op
 
-Two to four players play the campaign of Thief: The Dark Project Remastered together, each on their own PC, from one mission to the next. One player hosts and loads a save or starts a new game; the others join through a Steam invite, a join code or the host's address.
+Two to four players play the campaign of Thief: The Dark Project Remastered together, each on their own PC, from one mission to the next. One player hosts and loads a save or starts a new game; the others join through a Steam invite, the lobby code, the list of public games or the host's address.
 
 Experimental. The current version is 0.11.0. Everything has been tested with two, three and four copies of the game on one PC; playing over the internet hasn't been tested yet.
 
@@ -23,9 +23,9 @@ Experimental. The current version is 0.11.0. Everything has been tested with two
 ## What you need
 
 - Thief: The Dark Project Remastered on Steam, the same game version on every PC.
-- The same mods on every PC, in the same order. If anything differs, the Co-op pages say which mods differ.
-- The same campaign on every PC: the original one, or the same fan mission (Campaign on the main menu). A player who loads another campaign while the others are connected leaves the co-op game. When only the campaign differs, the Join page loads the host's campaign if you have it, downloads it from the host (asking first for a game from the open games list), or subscribes you on the Steam Workshop for a Workshop one, then joins again. The open games list and the hosts on your network show which fan mission each game plays.
-- Steam running makes joining easiest. Without it, players on the same network find each other by themselves, and over the internet the host forwards port 5069 (the game can ask the router itself: Settings, off at first) or both use a virtual network such as Tailscale or ZeroTier.
+- The same mods on every PC, in the same order. If anything differs, the lobby and Join Game say which mods differ.
+- The same campaign on every PC: the original one, or the same fan mission (Campaign on the main menu). A player who loads another campaign while the others are connected leaves the co-op game. When only the campaign differs, the box that says so loads the host's campaign if you have it, downloads it from the host (asking first for a public game), or subscribes you on the Steam Workshop for a Workshop one, then joins again. The Public and Local Network tabs show which fan mission each game plays.
+- Steam running makes joining easiest. Without it, players on the same network find each other by themselves, and over the internet the host forwards port 5069 (the game can ask the router itself: UPnP in Settings, off at first) or both use a virtual network such as Tailscale or ZeroTier.
 
 ## Installing
 
@@ -39,10 +39,10 @@ To remove it, delete `dxgi.dll`, the `local` folder and `mods\tfcoop.kpf`.
 
 Every player opens main menu > Co-op.
 
-- **The host** clicks Host. With Steam running, Invite Friend opens Steam's friends list, and the page shows a join code to pass on. Once the others have joined, the host chooses a save with Load Game or starts with New Game, as usual.
-- **The other players** each accept the Steam invite, or click Join and enter the code (plus the host's address only to join without Steam), or pick the host from the lists on the page. The code ends in a secret that is new each time the host clicks Host, so only invited players, the host's Steam friends and players with the code get in, unless the host lists the game for anyone. Their games then load whatever the host loads.
+- **The host** picks Host Game, which opens the lobby. With Steam running, Invite Friend opens Steam's friends list, and the lobby shows a lobby code to pass on. The host chooses a save with Load Game or starts with New Game, as usual; once every other player has pressed Ready, the host presses Start.
+- **The other players** each accept the Steam invite, or pick Join Game and enter the code (Direct Connect takes the host's address, only to join without Steam), or pick the host from the Friends, Public, Local Network or Recent tabs, which show the mission, how many are playing, the difficulty and the delay. The code ends in a secret that is new each time the host picks Host Game, so only invited players, the host's Steam friends and players with the code get in, unless the host makes the game Public. In the lobby they press Ready; their games then load whatever the host starts.
 
-The host's Settings page sets how many players a game takes, the host included: 2, 3 or 4 (4 at first). During a mission the host can also load a save, quick load or restart, and the other players' games follow. A player can also join a mission that is already running, for example after their game crashed: the host is asked first (Esc opens the question), then the host's game saves the mission and loads it again for everyone, and the new player starts next to the host. The host can change this in Settings to let players straight in, or to keep them out until the mission is over. Only the host can save. To carry on another day, everyone opens the Co-op page, the others join, and the host loads the last save. The player README in the download ([tfcoop/README.txt](tfcoop/README.txt)) has the details: the settings, connecting without Steam, and what happens when someone leaves.
+The host's Settings (Max players) set how many players a game takes, the host included: 2, 3 or 4 (4 at first). During a mission the host can also load a save, quick load or restart, and the other players' games follow. A player can also join a mission that is already running, for example after their game crashed: the host is asked first (Esc opens the question), then the host's game saves the mission and loads it again for everyone, and the new player starts next to the host. The host can change this in Settings to let players straight in, or to keep them out until the mission is over. Only the host can save. To carry on another day, the host opens the lobby, the others join, and the host loads the last save and presses Start. The player README in the download ([tfcoop/README.txt](tfcoop/README.txt)) has the details: the settings, connecting without Steam, and what happens when someone leaves.
 
 ## About dxgi.dll
 

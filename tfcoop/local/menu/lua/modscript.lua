@@ -542,7 +542,7 @@ if not tfcoop.wrapped and thief ~= nil then
             elseif st.ingame == true then
                 tfcoop.refuse("In co-op only the host can load a save.")
             else
-                tfcoop.refuse("The host chooses what to play. To load your own saves, leave co-op on the Co-op page.")
+                tfcoop.refuse("The host chooses what to play. To load your own saves, leave the lobby first.")
             end
             return
         end
@@ -1198,8 +1198,8 @@ function tfcoop.fill_join(doc)
     if el ~= nil then
         local who = tostring(tfcoop.join_name or "A player")
         who = string.upper(string.sub(who, 1, 1)) .. string.sub(who, 2)   -- "the other player" starts the sentence
-        el.inner_rml = who .. " wants to join your mission. If you let them in, "
-            .. "your game saves the mission and loads it again for both of you, which takes a few seconds."
+        el.inner_rml = who .. " wants to join your mission. If you accept, "
+            .. "your game saves the mission and loads it again for everyone, which takes a few seconds."
     end
 end
 

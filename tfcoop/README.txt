@@ -4,8 +4,8 @@ TAFFER'S CO-OP  0.11.0  (experimental)
 WHAT IT DOES
   Two to four players play the campaign together, each on their own PC,
   from one mission to the next. One player hosts and loads a save or starts
-  a new game; the others join through a Steam invite, a short code from the
-  host's page, the open games list, or the host's address. Everyone sees
+  a new game; the others join through a Steam invite, the lobby code, the
+  list of public games, or the host's address. Everyone sees
   everyone else, the guards chase whoever they notice, and doors, levers,
   pickups, crystals, footlockers and arrows fired by another player show up
   on every screen.
@@ -19,38 +19,40 @@ WHAT IT DOES
 PLAYING
   Every player: main menu > Co-op.
 
-  The host clicks Host. With Steam running, Invite Friend opens Steam's
-  friends list to send an invite, and the page shows a join code such as
-  K7M2-QX9R-4TD5 (Copy puts it on the clipboard). The code is new every
-  time the host clicks Host, and its last five characters are a secret
-  for this game: without them nobody but the host's Steam friends gets
-  in. The page also shows the host's address, for players on the same
-  network; they enter the code as well. "Who can join" on the same page
-  decides whether strangers can find the game: "players you invite or
-  give the code" (the default) keeps it to invites, the code and Steam
-  friends; "anyone, in the open games list" also shows it under Open
-  games on other players' Join pages while there is room, and then no
-  code is needed. A game they can't join (another game version or other
-  mods) is greyed out there. "Players in a game, you included" in
-  Settings sets how many can play: 2, 3 or 4 (4 at first); once the game
-  is full, anyone else who tries is told so. Once the others have joined,
-  choose a save with Load Game or start one with New Game, as usual. The
-  other players' games load the same thing by themselves.
+  The host picks Host Game. That opens the lobby: the players on the
+  left, the mission and the rules on the right. With Steam running, the
+  lobby shows a lobby code such as K7M2-QX9R-4TD5 (Copy Code puts it on
+  the clipboard), and Invite Friend opens Steam's friends list to send an
+  invite. The code is new every time the host picks Host Game, and its
+  last five characters are a secret for this game: without them nobody
+  but the host's Steam friends gets in. "Who can join" in Settings (S in
+  the lobby, or Change under Rules) decides whether strangers can find
+  the game: Private (the default) keeps it to invites, the code and Steam
+  friends; Public also lists it under Public on other players' Join Game
+  page while there is room, and then no code is needed. "Max players"
+  sets how many can play: 2, 3 or 4 (4 at first); once the lobby is
+  full, anyone else who tries is told so.
+
+  The host chooses what to play with Load Game or New Game, as usual, and
+  the choice shows in every lobby. Each of the other players presses
+  Ready, and once everyone is ready the host presses Start. The other
+  players' games then load the same thing by themselves.
 
   Each of the other players either accepts the Steam invite (or uses "Join
-  Game" on the host in the Steam friends list), which opens the Co-op page
-  and joins by itself, or clicks Join, types the code (and, only to join
-  without Steam, the host's address under it), or picks the host from
-  "Steam friends hosting", "Open games", "On this network" or "Recent",
-  and presses Enter or Connect. A host on this network or a recent one
-  still needs the code, unless the game is listed. Open games come from a
-  Steam search every 10 seconds, from anywhere in the world, with an
-  estimate of the delay to each. A greyed game can't be joined from this
-  PC; click it to see why (usually different mods). Then they stay on the
-  Co-op page until the mission loads. The host's page lists every player,
-  what each is doing and the delay to each; another player's page lists
-  the host and the players with them. The page also shows how the games
-  are linked and the save being played.
+  Game" on the host in the Steam friends list), which opens the lobby by
+  itself, or picks Join Game. Its tabs (Page Up and Page Down, or the
+  shoulder buttons) list Friends hosting, Public games, games on the Local
+  Network and Recent hosts, each with the campaign, the mission, how many
+  are playing, the difficulty and the delay. Pick one, or type the host's
+  lobby code and press Enter or Join. Direct Connect takes the host's
+  address, only to join without Steam. A host on the local network or a
+  recent one still needs the code, unless the game is Public. Public
+  games come from a Steam search every 10 seconds (F5 searches again),
+  from anywhere in the world. A greyed game can't be joined from this PC;
+  pick it to see why (usually different mods). When the host refuses a
+  join, a box says why and lists the mods that differ. The lobby lists
+  every player, whether they are ready, what they are doing and the delay
+  to each, and shows the save being played.
 
   - Each player has their own gold and their own equipment, and everyone
     gets the briefing and the shop before every new mission (New Game
@@ -107,13 +109,13 @@ PLAYING
   - After a failed mission, once the host has chosen Restart, another
     player's Restart takes them to their own briefing and shop, as it
     would in single player. If they click it before the host has chosen,
-    it takes them to the Co-op page, where they wait while the host
+    it takes them to the lobby, where they wait while the host
     restarts the mission or loads a save; either one starts again for
     everyone.
   - Only the host can save. Saves are the host's normal saves, and they
     hold the campaign for everyone: the other players need no saves of
-    their own. To carry on another day, everyone opens the Co-op page, the
-    others join, and the host loads the last save.
+    their own. To carry on another day, the host opens the lobby, the
+    others join, and the host loads the last save and presses Start.
   - During a mission the host can load a save, quick load or restart the
     mission, and the other players' games follow. On a restart every
     player goes to their own briefing and shop, with their own money, and
@@ -126,25 +128,24 @@ PLAYING
     is in a menu.
   - If another player leaves or their game is lost, the others carry on
     and their figure is gone. If the host leaves, everyone else's mission
-    ends. While someone is connected, Leave or Esc on the Co-op page asks
-    first.
+    ends. While someone is connected, Leave Lobby (Esc) asks first.
   - A player can join a mission that is already running (someone coming
     back after a crash, or someone new). The host reads "<name> wants to
-    join" at the top left; Esc opens the question, and "Let them in" saves
+    join" at the top left; Esc opens the question, and Accept saves
     the mission and loads it again for everyone. The new player starts
     next to the host. A player who comes back gets the equipment they had
     at the host's last save; someone new gets a copy of the host's. No
-    answer within a minute counts as "not now". One player joins at a
-    time: a second one is asked to try again a minute later. "Players can
-    join a running mission" in Settings: "yes, if you let them in" (the
-    default), "yes, straight in", or "no, only between missions".
+    answer within a minute counts as Decline. One player joins at a
+    time: a second one is asked to try again a minute later. "Join in
+    progress" in Settings: Ask me (the default), Always, or Between
+    missions.
   - When one player dies, the mission fails for everyone, as in the
     original game, and the host restarts it or loads a save. The host can
-    change this on the Co-op page (Settings): the dead player comes back
+    change this in Settings (On death): the dead player comes back
     after a while, or watches another player until the mission ends (the
     nearest one still alive; if that player leaves or dies, the view moves
     to another). A choice saved there with an earlier version is kept.
-    Each player chooses there how they watch. Guards and creatures leave
+    Each player chooses how they watch (Spectate view, In Mission tab). Guards and creatures leave
     a dead player alone until they're back.
   - You see where the others are: each one's name over them while they're
     on your screen (grey when a wall is between you), and an arrow above
@@ -152,7 +153,7 @@ PLAYING
     straight ahead). Each player picks names and arrow, only one of them,
     or neither, in Settings, and whether to show how far away they are, in
     metres.
-  - Each player picks how they look to the others in Settings: Garrett,
+  - Each player picks how they look to the others under Your Thief: Garrett,
     a hooded thief, the City watch, Bafford's guard, a mage tower guard or a
     Hammerite, and a colour for it (crimson, midnight blue, forest green or
     ash grey, or as they are). The page shows a picture of your choice.
@@ -172,31 +173,29 @@ PLAYING
     Together column: loot (with gold, gems and goods), pockets, locks,
     knockouts, damage, kills and so on, the loot there was to find, and
     the shop money you get from it under the host's gold setting. The
-    host's page keeps a column for a player who left before the mission
+    host's stats page keeps a column for a player who left before the mission
     ended.
 
   Every player needs the same game version and the same mods, in the same
-  order. If anything differs, the Co-op pages say so and list the mods
-  that differ.
+  order. If anything differs, the lobby and Join Game say so and list the
+  mods that differ.
 
   Everyone also plays the same campaign: the original one, or the same
   fan mission, chosen with Campaign on the main menu. A player who loads
   another campaign while the others are connected leaves the co-op game.
-  The open games list and "On this network" name each host's fan
-  mission, in yellow when it isn't the campaign you have loaded.
-  When the campaign is all that differs, the Join page helps:
-  - you have the host's fan mission: "Load the fan mission <name> and
-    join again" does both;
-  - you don't: "Download it from the host" fetches it into your fms
-    folder, loads it and joins again. For a game you found in the open
-    games list it asks first, as a fan mission brings its own scripts.
-    Cancel stops the download;
-  - it's from the Steam Workshop: "Subscribe on the Steam Workshop and
-    join again" subscribes you, Steam downloads it, and it loads and
-    joins once it's there. When Steam has a newer version than yours,
-    the link says "Update it from the Steam Workshop and join again";
-  - the host plays the original campaign: "Load the original campaign
-    and join again".
+  The Public and Local Network tabs name each host's fan mission, in
+  yellow when it isn't the campaign you have loaded. When the campaign is
+  all that differs, the box that says so offers the fix:
+  - you have the host's fan mission: "Load It and Join" does both;
+  - you don't: "Get Host's Version" fetches it into your fms folder,
+    loads it and joins again. For a game you found under Public it asks
+    first, as a fan mission brings its own scripts. Esc stops the
+    download;
+  - it's from the Steam Workshop: "Subscribe on the Workshop" subscribes
+    you, Steam downloads it, and it loads and joins once it's there. When
+    Steam has a newer version than yours, it says "Update from the
+    Workshop";
+  - the host plays the original campaign: "Load the Original Campaign".
   A fan mission's own menu look (its main menu background) shows with
   co-op on too.
 
@@ -204,19 +203,19 @@ CONNECTING OVER THE INTERNET
   With Steam, nothing needs setting up: an invite or the join code goes
   through Steam, which links each player's game with the host's directly
   when it can and through Valve's relay servers when a router is in the
-  way. The page says which. The game is a Steam lobby that only our Co-op
+  way. The lobby says which. The game is a Steam lobby that only the Co-op
   page uses; Steam friends see "Join Game" on the host while it is open.
 
   Without Steam (or to use an address anyway): on the same home network the
-  host appears under "On this network" (the search uses UDP port 5070), or
-  use the address the host's page shows. Either way the other players also
-  enter the host's code; without Steam the host's page shows a short
-  code beside the address for this. Over the internet the host needs one
+  host appears under Local Network (the search uses UDP port 5070), or
+  use the address the host's lobby shows (Direct Connect). Either way the
+  other players also enter the host's code; without Steam the host's lobby
+  shows a short code beside the address for this. Over the internet the host needs one
   of these:
   - port 5069 forwarded to their PC, both TCP and UDP. If the router
     allows it (UPnP), the host's game can ask for this by itself while
-    hosting: switch on "Ask the router to forward port 5069" in Settings
-    (it is off at first), and the page shows the public address to give
+    hosting: switch on "UPnP port forwarding" in Settings (Connection tab;
+    it is off at first), and the lobby shows the public address to give
     out. Otherwise set the forward up in the router. The other players
     join with the host's public address and code.
   - a virtual network such as Tailscale or ZeroTier on every PC. The other

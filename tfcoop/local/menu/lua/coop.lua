@@ -676,7 +676,11 @@ local function can_start(st)
         end
     end
     if #waiting > 0 then
-        return false, "Waiting for " .. table.concat(waiting, ", ") .. " to be ready."
+        local names = waiting[#waiting]
+        if #waiting > 1 then
+            names = table.concat(waiting, ", ", 1, #waiting - 1) .. " and " .. names
+        end
+        return false, "Waiting for " .. names .. " to be ready."
     end
     if (st.players or 0) < 2 then
         return false, "The players' games are still connecting."
@@ -1230,6 +1234,7 @@ function coop.fill_mismatch(doc)
         fix.inner_rml = esc(label)
         fix:SetClass("hidden", label == "")
     end
+    doc:SetClass("coop_one", label == "")   -- one button: the one-wide-frame box (coop.rcss, as dialog_coop.rml)
 end
 
 -- The campaign in fms\<file> (or "workshop:<id>"), loaded as the game's Campaign list does it (dialog_campaigns.rml:

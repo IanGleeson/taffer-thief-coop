@@ -355,7 +355,7 @@ try {
       "--- join only: no mission"
     } elseif ($args -contains 'newgame') {
       "--- host: New Game > Start Mission (the picker's current mission)"
-      KeyP $A 150 1; KeyP $A 1C; Start-Sleep -Milliseconds 1000     # New Game (second button)
+      KeyP $A '14D' 1; Start-Sleep -Milliseconds 300; Shot $A 'host_newgame_focus'; KeyP $A 1C; Start-Sleep -Milliseconds 1000     # v43: Right to New Game (the lobby's middle slot)
       if ($pickN -ge 0) {   # S = stats dialog with the mission list (starts at Training in a fresh game), PgDn N times, back
         KeyP $A 1F; Start-Sleep -Milliseconds 700
         for ($i = 0; $i -lt $pickN; $i++) { KeyP $A 151; Start-Sleep -Milliseconds 120 }

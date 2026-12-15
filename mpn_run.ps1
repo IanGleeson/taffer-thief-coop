@@ -164,7 +164,7 @@ try {
     Start-Sleep -Seconds 2   # the pages take the roster and pings
     $i = 0; foreach ($id in $pids) { Shot $id "page_$i"; $i++ }
     "--- host: Settings, then back"
-    KeyP $A 150 2; KeyP $A 1C; Start-Sleep -Seconds 1; Shot $A 'host_settings'
+    KeyP $A 1F; Start-Sleep -Seconds 1; Shot $A 'host_settings'   # v43: S opens Settings
     KeyP $A 01; Start-Sleep -Seconds 1
   }
   if ($menu) {
