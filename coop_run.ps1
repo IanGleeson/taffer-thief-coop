@@ -80,6 +80,17 @@ function ClientOwnShop([int]$id, [string]$tag2) {
   KeyP $id down 6; KeyP $id enter 2; Start-Sleep -Milliseconds 600; Shot $id "$tag2`_client_bought"
   KeyP $id esc; Start-Sleep -Milliseconds 800; KeyP $id right 3; KeyP $id enter; Start-Sleep -Milliseconds 1200; Shot $id "$tag2`_client_play"
 }
+# v43 lobby ready check: each client presses Ready (its lobby focuses it), then the host presses Start (focused once a
+# save is chosen); waits for the host's log to say so
+function LobbyGo([int]$hostId, [int[]]$clients) {
+  foreach ($c in $clients) {
+    $mk = tgLogSize "tfcoop_$hostId.log"; KeyP $c enter
+    WaitLog $hostId $mk 'lobby: .* is ready' 10 "copy $c ready"
+  }
+  Start-Sleep -Milliseconds 700
+  $mk = tgLogSize "tfcoop_$hostId.log"; KeyP $hostId enter
+  WaitLog $hostId $mk 'page: Start \(' 8 'host pressed Start'
+}
 function OpenCoop([int]$id) {
   $mark = tgLogSize "tfcoop_$id.log"
   KeyP $id up 3; KeyP $id down 3; KeyP $id enter
@@ -344,6 +355,8 @@ try {
       }
       Shot $A 'host_newgame'
       KeyP $A 1C                                                    # Start Mission (focused)
+      Start-Sleep -Milliseconds 1200; Shot $A 'host_lobby_chosen'; Shot $B 'client_lobby_chosen'
+      LobbyGo $A @($B)                                              # v43: Ready, then Start
       $markB = tgLogSize "tfcoop_$B.log"
       "--- host to play"; TgP $A toplay
       "--- client: its own briefing for the same mission, then Play"
@@ -356,6 +369,8 @@ try {
     $markB = tgLogSize "tfcoop_$B.log"
     KeyP $A 1C; Start-Sleep -Milliseconds 300     # Load Game (first button)
     TgP $A listload
+    Start-Sleep -Milliseconds 1200; Shot $A 'host_lobby_chosen'; Shot $B 'client_lobby_chosen'
+    LobbyGo $A @($B)                              # v43: Ready, then Start
     if ($args -contains 'slow') { Shot $B 'client_xfer'; Shot $A 'host_xfer' }
     if ($args -contains 'dropload=client') {   # v20: the client's game dies while it loads the host's save
       WaitLog $B $markB 'received the host''s save' 20 'client got the save'

@@ -41,6 +41,17 @@ $SG = Join-Path $env:USERPROFILE 'Saved Games\Nightdive Studios\Thief Remastered
 function Shot([int]$id, [string]$name) { if (Get-Process -Id $id -ErrorAction SilentlyContinue) { $r = tgp $id wshot "$Q\$tag`_$name.png" 1280; "shot $name" + $(if ($TGRC) { " ($r)" } else { '' }) } }
 function CoopLog([int]$id) { $f = "$SG\tfcoop_$id.log"; if (Test-Path $f) { $fs = [System.IO.File]::Open($f, 'Open', 'Read', 'ReadWrite'); $sr = New-Object System.IO.StreamReader -ArgumentList $fs; $x = $sr.ReadToEnd(); $sr.Close(); $x } }
 function KeyP([int]$id, [string]$sc, [int]$n = 1) { tgp $id key $sc $n | Out-Null }
+# v43 lobby ready check: each client presses Ready (its lobby focuses it), then the host presses Start (focused once a
+# save is chosen); waits for the host's log to say so
+function LobbyGo([int]$hostId, [int[]]$clients) {
+  foreach ($c in $clients) {
+    $mk = tgLogSize "tfcoop_$hostId.log"; KeyP $c enter
+    WaitLog $hostId $mk 'lobby: .* is ready' 10 "copy $c ready"
+  }
+  Start-Sleep -Milliseconds 700
+  $mk = tgLogSize "tfcoop_$hostId.log"; KeyP $hostId enter
+  WaitLog $hostId $mk 'page: Start \(' 8 'host pressed Start'
+}
 function OpenCoop([int]$id) {
   $mark = tgLogSize "tfcoop_$id.log"
   KeyP $id up 3; KeyP $id down 3; KeyP $id enter
@@ -160,6 +171,8 @@ try {
     "--- host: Load Game > File 6 (sent to every client)"
     KeyP $A 1C; Start-Sleep -Milliseconds 300
     TgP $A listload
+    Start-Sleep -Milliseconds 1200; $i = 0; foreach ($id in $pids) { Shot $id "lobby_$i"; $i++ }
+    LobbyGo $A @($pids | Where-Object { $_ -ne $A })   # v43: Ready, then Start
     foreach ($id in $pids) { TgP $id waitplay 90 | Out-Null }
   } else {
     "--- every copy loads File 6 (host first)"

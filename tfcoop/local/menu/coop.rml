@@ -1,5 +1,10 @@
 <rml>
-    <!-- Taffer's Co-op: host or join a co-op session (opened from the main menu's Co-op link). -->
+    <!-- Taffer's Co-op: host or join a co-op session (opened from the main menu's Co-op link).
+         v43: one page, four views in the game's own frames (coop.lua shows one at a time):
+           hub      - the main menu's button column and a small panel (invites, friends hosting)
+           join     - Join Game: the Options frame, tabs Friends / Public / Local network / Recent, a lobby code box
+           lobby    - the Mods frame: players left, the mission and rules right, Load Game / New Game / Start
+           settings - the Options frame again, one row per setting -->
     <head>
         <link type="text/template" href="tpl_menu.rml" />
         <link type="text/rcss" href="rcss/main.rcss" />
@@ -11,46 +16,132 @@
           onload="coop.on_load(document)"
           onshow="coop.on_show(document)"
           onhide="coop.on_hide()"
-          onunload="coop.on_hide()">
-        <kex_movie src="/menu/movies/menu_bg_main.webm" looping="1" />
-        <coop_panel>
-            <coop_title>Co-op</coop_title>
-            <coop_status id="coop_status">Starting...</coop_status>
-            <coop_note id="coop_note"></coop_note>
-            <coop_players id="coop_players"></coop_players>
-            <coop_info id="coop_info"></coop_info>
-            <coop_now id="coop_now" class="hidden">
-                <coop_thumb id="coop_thumbbox"><thief_saveimg id="coop_thumb" slot="15" /><coop_frame /></coop_thumb>
-                <coop_now_text>
-                    <coop_now_title id="coop_now_title"></coop_now_title>
-                    <coop_now_sub id="coop_now_sub"></coop_now_sub>
-                    <coop_bar id="coop_bar" class="hidden"><coop_fill id="coop_fill" /></coop_bar>
-                </coop_now_text>
-            </coop_now>
-            <coop_join id="coop_join" class="hidden">
-                <!-- v40: the code carries the host's key, so an address join needs it too -->
-                <coop_label>Host's code</coop_label>
-                <input type="text" id="coop_code" maxlength="40" value="" onkeydown="coop.addr_keydown(event)" />
-                <coop_label class="second">Host's address (only to join without Steam)</coop_label>
-                <input type="text" id="coop_addr" maxlength="100" value="" onkeydown="coop.addr_keydown(event)" />
-                <coop_help>Or pick a game below. A Steam invite joins by itself.</coop_help>
-            </coop_join>
-            <coop_lists id="coop_lists"></coop_lists>
-            <coop_extra id="coop_extra"></coop_extra>
-        </coop_panel>
+          onunload="coop.on_hide()"
+          onkeydown="coop.on_keydown(event)">
+        <kex_movie id="coop_movie" src="/menu/movies/menu_bg_main.webm" looping="1" />
+        <coop_bg id="coop_bg" class="hidden" />
+        <menu_container>
+
+            <!-- hub -->
+            <coop_view id="v_hub">
+                <coop_panel>
+                    <coop_title>Co-op</coop_title>
+                    <coop_status id="coop_status">Play the campaign or a fan mission with up to three friends.</coop_status>
+                    <coop_note id="coop_note" class="hidden"></coop_note>
+                    <coop_hublists id="coop_hublists"></coop_hublists>
+                    <coop_help id="coop_hubhelp">Everyone needs the same game version and mods. The host's saves keep each player's own gear and loot.</coop_help>
+                </coop_panel>
+                <main_items id="coop_items"></main_items>
+            </coop_view>
+
+            <!-- Join Game -->
+            <coop_view id="v_join" class="hidden">
+                <coop_owin>
+                    <kex_cicon class="left" oumm="hide" value="ijsb_bumper_left"/>
+                    <kex_cicon class="left" value="kscan_pageup"/>
+                    <coop_tab id="jt_friends" class="t1" onclick="coop.join_tab('friends')">Friends</coop_tab>
+                    <coop_tab id="jt_public" class="t2" onclick="coop.join_tab('public')">Public</coop_tab>
+                    <coop_tab id="jt_lan" class="t3" onclick="coop.join_tab('lan')">Local Network</coop_tab>
+                    <coop_tab id="jt_recent" class="t4" onclick="coop.join_tab('recent')">Recent</coop_tab>
+                    <kex_cicon class="right" oumm="hide" value="ijsb_bumper_right"/>
+                    <kex_cicon class="right" value="kscan_pagedown"/>
+                    <coop_ocontent>
+                        <coop_thead><coop_c class="c1">Host</coop_c><coop_c class="c2">Campaign · Mission</coop_c><coop_c class="c3">Players</coop_c><coop_c class="c4">Difficulty</coop_c><coop_c class="c5">Ping</coop_c><coop_c class="c6">Status</coop_c></coop_thead>
+                        <coop_rows id="coop_rows"></coop_rows>
+                        <coop_detail id="coop_detail"></coop_detail>
+                        <coop_jmsg id="coop_jmsg"></coop_jmsg>
+                        <coop_now id="coop_jnow" class="hidden">
+                            <coop_now_title id="coop_jnow_title"></coop_now_title>
+                            <coop_now_sub id="coop_jnow_sub"></coop_now_sub>
+                            <coop_bar id="coop_jbar"><coop_fill id="coop_jfill" /></coop_bar>
+                        </coop_now>
+                        <coop_join id="coop_join">
+                            <coop_jrow>
+                                <coop_label>Lobby code</coop_label>
+                                <input type="text" id="coop_code" maxlength="40" value="" onkeydown="coop.addr_keydown(event)" />
+                                <coop_btn id="coop_joinbtn" onclick="coop.connect()">Join</coop_btn>
+                                <coop_link id="coop_directlink" onclick="coop.toggle_direct()">Direct Connect (IP)</coop_link>
+                            </coop_jrow>
+                            <coop_jrow id="coop_direct" class="hidden">
+                                <coop_label>Address</coop_label>
+                                <input type="text" id="coop_addr" maxlength="100" value="" onkeydown="coop.addr_keydown(event)" />
+                                <coop_jhint>With the code too, unless the game is public</coop_jhint>
+                            </coop_jrow>
+                        </coop_join>
+                    </coop_ocontent>
+                </coop_owin>
+            </coop_view>
+
+            <!-- Lobby -->
+            <coop_view id="v_lobby" class="hidden">
+                <coop_mwin>
+                    <coop_mtitle>Lobby</coop_mtitle>
+                    <coop_mleft>
+                        <coop_mhead><span>Players</span><coop_mcount id="coop_pcount"></coop_mcount></coop_mhead>
+                        <coop_players id="coop_players"></coop_players>
+                    </coop_mleft>
+                    <coop_morder id="coop_order"></coop_morder>
+                    <coop_mright>
+                        <coop_thumb id="coop_thumbbox"><thief_saveimg id="coop_thumb" slot="15" /><coop_frame /></coop_thumb>
+                        <coop_noimg id="coop_noimg" class="hidden"><coop_frame /></coop_noimg>
+                        <coop_mname id="coop_now_title"></coop_mname>
+                        <coop_msub1 id="coop_now_camp"></coop_msub1>
+                        <coop_msub2 id="coop_now_sub"></coop_msub2>
+                        <coop_rules id="coop_rules"></coop_rules>
+                        <coop_lmsg id="coop_lmsg"></coop_lmsg>
+                        <coop_bar id="coop_bar" class="hidden"><coop_fill id="coop_fill" /></coop_bar>
+                    </coop_mright>
+                    <coop_act id="coop_act1" class="a1"></coop_act>
+                    <coop_act id="coop_act2" class="a2"></coop_act>
+                    <coop_act id="coop_act3" class="a3"></coop_act>
+                </coop_mwin>
+            </coop_view>
+
+            <!-- Settings -->
+            <coop_view id="v_settings" class="hidden">
+                <coop_owin>
+                    <kex_cicon class="left" oumm="hide" value="ijsb_bumper_left"/>
+                    <kex_cicon class="left" value="kscan_pageup"/>
+                    <coop_tab id="st_rules" class="t1" onclick="coop.set_tab('rules')">Lobby Rules</coop_tab>
+                    <coop_tab id="st_thief" class="t2" onclick="coop.set_tab('thief')">Your Thief</coop_tab>
+                    <coop_tab id="st_mission" class="t3" onclick="coop.set_tab('mission')">In Mission</coop_tab>
+                    <coop_tab id="st_net" class="t4" onclick="coop.set_tab('net')">Connection</coop_tab>
+                    <kex_cicon class="right" oumm="hide" value="ijsb_bumper_right"/>
+                    <kex_cicon class="right" value="kscan_pagedown"/>
+                    <coop_ocontent>
+                        <coop_setrows id="coop_setrows"></coop_setrows>
+                        <coop_sethelp id="coop_sethelp"></coop_sethelp>
+                    </coop_ocontent>
+                </coop_owin>
+            </coop_view>
+
+        </menu_container>
         <!-- the game's save list, bound so the page can name the save the host picks (hidden) -->
         <coop_slots data-model="thief_save">
             <coop_slot data-for="slots" data-attr-slot="it.slot" data-attr-mission="it.mission" data-attr-diff="it.difficulty" />
         </coop_slots>
-        <menu_container>
-            <main_items id="coop_items"></main_items>
-        </menu_container>
         <coop_poll class="a" onanimationend="coop.tick(element)" />
         <menu_actions>
             <menu_action class="remains_right" kex-goback onclick="coop.back()">
                 <kex_cicon value="kscan_escape"/>
                 <kex_cicon value="ijsb_cancel"/>
-                $back
+                <span id="coop_backlabel">Back</span>
+            </menu_action>
+            <menu_action id="coop_tabhint" class="hidden">
+                <kex_cicon value="kscan_pageup"/>
+                <kex_cicon value="kscan_pagedown"/>
+                <kex_cicon oumm="hide" value="ijsb_bumper_left"/>
+                <kex_cicon oumm="hide" value="ijsb_bumper_right"/>
+                Switch Tab
+            </menu_action>
+            <menu_action id="coop_refhint" class="hidden" onclick="coop.refresh_open()">
+                <kex_cicon value="kscan_f5"/>
+                Refresh
+            </menu_action>
+            <menu_action class="only_exists">
+                <kex_cicon value="kscan_return"/>
+                <kex_cicon value="ijsb_confirm"/>
+                $select
             </menu_action>
         </menu_actions>
     </body>

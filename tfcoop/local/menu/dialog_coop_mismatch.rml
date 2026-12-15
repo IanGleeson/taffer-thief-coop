@@ -1,0 +1,17 @@
+<rml>
+    <!-- Taffer's Co-op (v43): a join the host refused because something differs (mods, game version, the campaign).
+         Opened once by Join Game (coop.lua); says why, lists the mods that differ, and offers the one fix when the
+         campaign is all that differs (coop.fm_act: download it, the Workshop, load it). -->
+    <head>
+        <link type="text/template" href="tpl_dialog.rml" />
+        <link type="text/rcss" href="rcss/coop.rcss" />
+    </head>
+    <body template="dialog" class="message orange" onload="coop.fill_mismatch(document)">
+        <dialog_title>Can't Join</dialog_title>
+        <dialog_message><span id="coop_mm_text"></span></dialog_message>
+        <dialog_links>
+            <dialog_link onclick="kex.close_dialog()" autofocus>$back</dialog_link>
+            <dialog_link id="coop_mm_fix" class="hidden" onclick="kex.close_dialog(); coop.fm_act()"></dialog_link>
+        </dialog_links>
+    </body>
+</rml>

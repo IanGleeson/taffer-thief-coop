@@ -1,13 +1,49 @@
-/* Taffer's Co-op page. Positions in dp on the menu's 1920 x 1080 layout (main.rcss puts the
-   buttons at left 1251dp).
+/* Taffer's Co-op page (v43). Positions in dp on the menu's 1920 x 1080 layout, the same as the game's own pages:
+   the hub uses main.rcss's button column (main_items), Join Game and Settings the Options frame (options.rcss:
+   menu_fg_options, tabs at 213/461/713/953, content at 87,151), the lobby the Mods frame (mods.rcss: menu_fg_mods,
+   list at 139,146, details at 690,146, action buttons at top 835).
 
-   Text roles (v32): four sizes - 44 title, 30 status and big values, 25 body and rows, 20 small print.
-   Colours: cream #e8dcc0 / tan #b8ab8c body, grey #857f74 help, amber #f0b040 warning, red #e05a4a error,
-   green #8fd66a all right.
+   Colours: the game's variables (common.rcss) for buttons and text; cream #e8dcc0 / tan #b8ab8c body, grey #857f74
+   help, amber #f0b040 warning, red #e05a4a error, green #8fd66a all right.
 
    v39: text set through inner_rml is drawn for a frame or two without its font, and text without a font takes no
-   height: a rebuilt block shrank to nothing for that moment and everything under it jumped up and back. Every
-   one-line text block keeps its line's height (min-height = its line-height); fixed rows already did. */
+   height: a rebuilt block shrank to nothing for that moment and everything under it jumped. Every one-line text
+   block keeps its line's height (min-height = its line-height); fixed rows already do. */
+
+.hidden {
+    display: none;
+}
+
+coop_view {
+    display: block;
+    position: absolute;
+    left: 0dp;
+    top: 0dp;
+    width: 1920dp;
+    height: 1080dp;
+}
+
+/* the Options/Mods background for the framed views, over the main menu's film */
+coop_bg {
+    display: block;
+    position: absolute;
+    left: 50%;
+    top: 0dp;
+    margin-left: -960dp;
+    width: 1920dp;
+    height: 1080dp;
+    decorator: image(menu_bg_4A scale-none);
+}
+
+.good { color: #8fd66a; }
+.fair { color: #e0c050; }
+.poor { color: #e07040; }
+
+coop_warn { color: #f0b040; }
+coop_err { color: #e05a4a; }
+coop_ok { color: #8fd66a; }
+
+/* ---- hub ---------------------------------------------------------------------------------------------------- */
 
 coop_panel {
     position: absolute;
@@ -18,10 +54,6 @@ coop_panel {
     padding: 30dp 40dp 34dp 40dp;
     background-color: #000000d0;
     border: 2dp #6b5a33;
-}
-
-.hidden {
-    display: none;
 }
 
 coop_title {
@@ -36,140 +68,101 @@ coop_status {
     min-height: 38dp;
     font-size: 30dp;
     color: #e8dcc0;
-    margin-bottom: 12dp;   /* v33: the space the empty notice line used to leave, less most of it */
+    margin-bottom: 8dp;
 }
 
 coop_status.err { color: #e05a4a; }
 coop_status.warn { color: #f0b040; }
 
-/* v32: notices have their own line under the status; v33: it takes room only while it has something to say ("Copied" is beside the Copy link) */
 coop_note {
     display: block;
     min-height: 30dp;
     font-size: 20dp;
     line-height: 30dp;
+    margin-bottom: 8dp;
+}
+
+coop_hublists {
+    display: block;
+}
+
+/* a section's name over a thin rule (the game's own list headers) */
+coop_heading {
+    display: block;
+    height: 40dp;
+    margin-top: 18dp;
+    margin-bottom: 12dp;
+    padding-left: 4dp;
+    border-bottom: 1dp var(--color);
+    font-family: var(--alt-font-family);
+    font-size: 18pt;
+    line-height: 40dp;
+}
+
+/* an invite or a friend's game on the hub */
+coop_hrow {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    height: 64dp;
     margin-bottom: 10dp;
+    padding: 0dp 16dp;
+    border: 1dp var(--button-color);
+    border-radius: 8dp;
+    font-size: 27dp;
+    line-height: 62dp;
 }
 
-/* players */
-
-coop_players {
+coop_hname {
     display: block;
-    margin-bottom: 14dp;
+    color: #efd7bf;
+    margin-right: 24dp;
 }
 
-coop_player {
+coop_hsub {
     display: block;
-    height: 46dp;
-    line-height: 46dp;
-    font-size: 25dp;
-    color: #e8dcc0;
-    border-bottom: 1dp #3a3020;
-}
-
-coop_player img {
-    width: 30dp;
-    height: 30dp;
-    margin-right: 12dp;
-    vertical-align: middle;
-}
-
-coop_pname {
-    display: inline-block;
-    width: 380dp;
-    color: #ffffff;
-}
-
-coop_prole {
-    display: inline-block;
-    width: 110dp;
-    font-size: 20dp;
+    font-family: var(--alt-font-family);
+    font-size: 21dp;
     color: #b8ab8c;
 }
 
-coop_pstate {
-    display: inline-block;
-    width: 290dp;
-    font-size: 20dp;
-    color: #b8ab8c;
+coop_hrow coop_link {
+    margin-left: auto;
 }
 
-coop_pping {
-    display: inline-block;
-    width: 160dp;
-    font-size: 20dp;
-    text-align: right;
+coop_hrow coop_link + coop_link {
+    margin-left: 14dp;
 }
 
-coop_pping img {
-    width: 26dp;
-    height: 26dp;
-    margin-left: 8dp;
-    margin-right: 0dp;
-}
-
-.good { color: #8fd66a; }
-.fair { color: #e0c050; }
-.poor { color: #e07040; }
-
-/* info lines */
-
-coop_info {
+coop_help {
     display: block;
-    font-size: 25dp;
-    line-height: 36dp;
-    color: #b8ab8c;
-}
-
-coop_addr_text {
-    color: #ffffff;
-}
-
-/* v32: the host's join code (or address) on a line of its own, big: the one thing read out to the other player */
-coop_code {
-    display: block;
-    height: 48dp;   /* v39: the same while its text waits for the font */
-    font-size: 30dp;
-    line-height: 48dp;
-    color: #ffffff;
-}
-
-coop_code coop_link {
+    min-height: 30dp;
+    margin-top: 12dp;
+    font-family: var(--alt-font-family);
     font-size: 20dp;
     line-height: 30dp;
-    vertical-align: middle;
+    color: #857f74;
 }
 
-/* v33: "Copied" beside the Copy link, on the code's own line, so nothing moves when it comes and goes */
-coop_code coop_copied {
-    font-size: 20dp;
-    line-height: 30dp;
-    vertical-align: middle;
-    margin-left: 12dp;
-    color: #8fd66a;
+/* v19: a page with one button: first AND last. This tile has both ends (make_hud_art.py). */
+main_link.first.last {
+    decorator: image(/menu/assets/coop_buttontile_single.png);
+    padding: 27dp 65dp 27dp 65dp;
+    line-height: 58dp;
 }
 
-coop_warn {
-    color: #f0b040;
-}
-
-coop_err {
-    color: #e05a4a;
-}
-
-coop_ok {
-    color: #8fd66a;
-}
-
-/* clickable bits: Copy, recent hosts, hosts on the network, settings rows */
+/* ---- clickable bits ----------------------------------------------------------------------------------------- */
 
 coop_link {
     nav: auto;
     tab-index: auto;
     display: inline-block;
-    padding: 0dp 12dp;
-    margin-left: 12dp;
-    border: 1dp #6b5a33;
+    height: 44dp;
+    padding: 0dp 14dp;
+    border: 1dp var(--button-color);
+    border-radius: 8dp;
+    font-size: 24dp;
+    line-height: 42dp;
     color: var(--button-color);
     cursor: pointer;
 }
@@ -179,183 +172,297 @@ coop_link:hover, coop_link:focus {
     border-color: var(--button-focus-color);
 }
 
-coop_row {
+coop_btn {
     nav: auto;
     tab-index: auto;
     display: block;
-    height: 38dp;
-    line-height: 38dp;
-    padding: 0dp 12dp;
-    font-size: 25dp;
+    height: 52dp;
+    padding: 0dp 24dp;
+    margin-left: 20dp;
+    border: 1dp var(--button-color);
+    border-radius: 8dp;
+    font-size: 27dp;
+    line-height: 50dp;
     color: var(--button-color);
-    border: 1dp #2a2418;
-    margin-bottom: 4dp;
     cursor: pointer;
 }
 
-coop_row:hover, coop_row:focus {
+coop_btn:hover, coop_btn:focus {
     color: var(--button-focus-color);
     border-color: var(--button-focus-color);
-    background-color: #1a1610;
 }
 
-coop_rowval {
-    display: inline-block;
-    float: right;
-    color: #ffffff;
+coop_copied {
+    margin-left: 12dp;
+    font-size: 20dp;
+    color: #8fd66a;
 }
 
-/* v32: a section's name over a thin rule (Steam friends, Open games, Recent, the Settings groups, Rules) */
-coop_heading {
+/* ---- the Options frame (Join Game, Settings) ---------------------------------------------------------------- */
+
+coop_owin {
+    decorator: image(menu_fg_options scale-none);
     display: block;
-    min-height: 30dp;   /* v39 */
-    margin-top: 18dp;
+    position: absolute;
+    left: 264dp;
+    top: 0dp;
+    width: 1392dp;
+    height: 1020dp;
+}
+
+coop_owin kex_cicon.left {
+    position: absolute;
+    left: 54dp;
+    top: 49dp;
+    display: block;
+    width: 123dp;
+    height: 59dp;
+    font-size: 22pt;
+    line-height: 59dp;
+    text-align: center;
+}
+
+coop_owin kex_cicon.right {
+    position: absolute;
+    left: 1206dp;
+    top: 49dp;
+    display: block;
+    width: 126dp;
+    height: 59dp;
+    font-size: 22pt;
+    line-height: 59dp;
+    text-align: center;
+}
+
+coop_tab {
+    position: absolute;
+    top: 47dp;
+    display: block;
+    height: 56dp;
+    line-height: 56dp;
+    text-align: center;
+    color: var(--button-color);
+    font-size: 22pt;
+    cursor: pointer;
+}
+
+coop_tab:hover { color: var(--button-focus-color); }
+coop_tab.on { color: var(--button-active-color); }
+coop_tab.t1 { left: 213dp; width: 234dp; }
+coop_tab.t2 { left: 461dp; width: 239dp; }
+coop_tab.t3 { left: 713dp; width: 227dp; }
+coop_tab.t4 { left: 953dp; width: 224dp; }
+
+coop_ocontent {
+    position: absolute;
+    left: 87dp;
+    top: 151dp;
+    display: block;
+    width: 1218dp;
+    height: 801dp;
+    padding-top: 16dp;
+}
+
+/* Join Game: the list of games, as table rows (the game's row frames) */
+coop_thead {
+    display: flex;
+    flex-direction: row;
+    width: 1192dp;
+    height: 48dp;
+    margin: 0dp 13dp 8dp 13dp;
+    border-bottom: 1dp var(--color);
+    font-family: var(--alt-font-family);
+    font-size: 18pt;
+    line-height: 48dp;
+}
+
+coop_c {
+    display: block;
+    box-sizing: border-box;
+    padding-left: 14dp;
+    overflow: hidden;
+}
+
+coop_c.c1 { width: 238dp; }
+coop_c.c2 { width: 393dp; }
+coop_c.c3 { width: 119dp; }
+coop_c.c4 { width: 143dp; }
+coop_c.c5 { width: 107dp; }
+coop_c.c6 { width: 192dp; }
+
+coop_rows {
+    display: block;
+    width: 1200dp;
+    height: 440dp;
+    margin-left: 13dp;
+    overflow-y: auto;
+}
+
+coop_rows scrollbarvertical { width: 8dp; }
+coop_rows slidertrack { width: 8dp; background-color: #1a1610; }
+coop_rows sliderbar { width: 8dp; background-color: #6b5a33; }
+coop_rows sliderbar:hover { background-color: var(--button-focus-color); }
+
+coop_row {
+    nav: auto;
+    tab-index: auto;
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    width: 1192dp;
+    height: 80dp;
     margin-bottom: 8dp;
-    padding-bottom: 4dp;
-    font-size: 20dp;
-    line-height: 30dp;
-    color: #e8dcc0;
-    border-bottom: 1dp #3a3020;
-}
-
-coop_lists, coop_extra {
-    display: block;
-}
-
-/* v19: a host's line on the client's Settings page: the same box as a row, greyed, not clickable */
-coop_rowfixed {
-    display: block;
-    height: 38dp;
-    line-height: 38dp;
-    padding: 0dp 12dp;
+    border: 1dp #000000;
+    border-radius: 8dp;
     font-size: 25dp;
-    color: #6f6650;
-    border: 1dp #1e1a12;
-    margin-bottom: 4dp;
+    line-height: 32dp;
+    color: #efd7bf;
+    cursor: pointer;
 }
 
-coop_rowfixed coop_rowval {
-    color: #8a8478;
-}
+coop_row coop_c.c1 { color: var(--button-color); }
+coop_row:hover, coop_row:focus { border-color: var(--button-focus-color); }
+coop_row:hover coop_c.c1, coop_row:focus coop_c.c1 { color: var(--button-focus-color); }
 
-/* v19: the Settings groups (host's lines, your own lines) */
-coop_lists coop_heading {
-    margin-top: 8dp;
-    margin-bottom: 6dp;
-    padding-bottom: 2dp;
-}
+coop_row.off, coop_row.off coop_c.c1 { color: var(--disabled-color); }
 
-/* v32: small grey print: hints, what a list means, where a search is */
-coop_help {
+coop_sub {
     display: block;
-    min-height: 30dp;   /* v39 */
-    margin-top: 8dp;
-    font-size: 20dp;
-    line-height: 30dp;
-    color: #857f74;
-}
-
-/* v39: the host's two lines under the join code (code, then this PC's network address) */
-coop_help.two {
-    min-height: 60dp;
-}
-
-/* v32: the game's rules as a list (host and client pages): name on the left, choice beside it */
-coop_summary {
-    display: block;
-    font-size: 20dp;
-    line-height: 30dp;
-}
-
-coop_sumrow {
-    display: block;
-    min-height: 30dp;   /* v39 */
-}
-
-coop_sumkey {
-    display: inline-block;
-    width: 290dp;
-    color: #857f74;
-}
-
-coop_sumval {
-    display: inline-block;
+    font-family: var(--alt-font-family);
+    font-size: 19dp;
+    line-height: 26dp;
     color: #b8ab8c;
 }
 
-/* what is being played: the save's picture, its name, the transfer */
+coop_row.off coop_sub { color: var(--disabled-color); }
 
+coop_empty {
+    display: block;
+    min-height: 30dp;
+    padding: 20dp 14dp;
+    font-family: var(--alt-font-family);
+    font-size: 21dp;
+    line-height: 30dp;
+    color: #857f74;
+}
+
+/* the chosen game's rules, under the list */
+coop_detail {
+    display: block;
+    width: 1164dp;
+    min-height: 66dp;
+    margin: 6dp 13dp 0dp 13dp;
+    padding: 0dp 14dp;
+    font-family: var(--alt-font-family);
+    font-size: 21dp;
+    line-height: 33dp;
+    color: #b8ab8c;
+}
+
+coop_detail coop_dname {
+    font-family: var(--font-family);
+    font-size: 26dp;
+    color: #efd7bf;
+}
+
+coop_jmsg {
+    display: block;
+    width: 1164dp;
+    min-height: 30dp;
+    margin: 4dp 13dp 0dp 13dp;
+    padding: 0dp 14dp;
+    font-size: 21dp;
+    line-height: 30dp;
+    color: #e8dcc0;
+}
+
+coop_jmsg.err { color: #e05a4a; }
+coop_jmsg.warn { color: #f0b040; }
+
+/* the lobby code box and Join, at the bottom of the frame */
+coop_join {
+    display: block;
+    position: absolute;
+    left: 13dp;
+    bottom: 24dp;
+    width: 1192dp;
+    border-top: 1dp var(--color);
+    padding-top: 10dp;
+}
+
+coop_jrow {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    height: 68dp;
+    padding: 0dp 14dp;
+}
+
+coop_label {
+    display: block;
+    width: 190dp;
+    font-size: 27dp;
+    color: #efd7bf;
+}
+
+coop_join input {
+    nav: auto;
+    tab-index: auto;
+    display: block;
+    width: 380dp;
+    height: 52dp;
+    padding: 6dp 14dp;
+    font-size: 27dp;
+    color: #ffffff;
+    background-color: #0d0c0a;
+    border: 1dp #7a6a48;
+    cursor: text;
+}
+
+coop_join input:focus {
+    border-color: var(--button-focus-color);
+}
+
+coop_jrow coop_link {
+    margin-left: auto;
+}
+
+coop_jhint {
+    display: block;
+    margin-left: 20dp;
+    font-family: var(--alt-font-family);
+    font-size: 19dp;
+    color: #857f74;
+}
+
+/* a fan mission on its way (Join Game) or a save (lobby): name, what happens, a bar */
 coop_now {
     display: block;
-    position: relative;
-    margin-top: 16dp;
-    height: 150dp;
-}
-
-/* the picture sits at the left; the text column keeps its own distance from it (a float let the
-   fixed-width bar sit right against the picture) */
-coop_thumb {
-    display: block;
-    position: absolute;
-    left: 0dp;
-    top: 0dp;
-    width: 200dp;
-    height: 150dp;
-}
-
-/* a picture's frame: its own layer drawn over the picture (as a border of the box, the picture covered its right
-   and bottom edges) */
-coop_frame {
-    display: block;
-    position: absolute;
-    left: 0dp;
-    top: 0dp;
-    right: 0dp;
-    bottom: 0dp;
-    border: 2dp #6b5a33;
-}
-
-coop_thumb thief_saveimg {
-    display: block;
-    width: 200dp;
-    height: 150dp;
-}
-
-coop_now_text {
-    display: block;
-    margin-left: 230dp;
-    padding-top: 22dp;
-}
-
-/* a fan mission on its way (campaign check): no picture, so the text starts at the left */
-coop_now.nothumb {
-    height: 110dp;
-}
-
-coop_now.nothumb coop_now_text {
-    margin-left: 0dp;
+    width: 1164dp;
+    margin: 4dp 13dp 0dp 13dp;
+    padding: 0dp 14dp;
 }
 
 coop_now_title {
     display: block;
-    height: 40dp;
-    font-size: 30dp;
+    height: 36dp;
+    font-size: 27dp;
     color: #ffffff;
 }
 
 coop_now_sub {
     display: block;
-    height: 30dp;   /* fixed: text that blinks while it is replaced mustn't move the bar */
+    height: 30dp;
+    font-family: var(--alt-font-family);
     font-size: 20dp;
     color: #b8ab8c;
-    margin-top: 6dp;
 }
 
 coop_bar {
     display: block;
-    width: 520dp;
-    height: 16dp;
-    margin-top: 14dp;
+    width: 600dp;
+    height: 14dp;
+    margin-top: 8dp;
     border: 1dp #6b5a33;
     background-color: #1a1610;
 }
@@ -367,69 +474,439 @@ coop_fill {
     background-color: var(--button-color);
 }
 
-/* the mod lists side by side (mismatch) */
+/* ---- the Mods frame (lobby) --------------------------------------------------------------------------------- */
 
-coop_modtable {
+coop_mwin {
+    decorator: image(menu_fg_mods);
     display: block;
-    margin-top: 10dp;
-    font-size: 20dp;
-    line-height: 30dp;
+    position: absolute;
+    left: 168dp;
+    top: 0dp;
+    width: 1584dp;
+    height: 1014dp;
 }
 
-coop_modrow {
+coop_mtitle {
+    position: absolute;
+    left: 205dp;
+    top: 33dp;
     display: block;
-    min-height: 30dp;   /* v39 */
+    width: 372dp;
+    height: 86dp;
+    color: var(--title-color);
+    font-effect: var(--title-font-effect);
+    font-size: var(--title-font-size);
+    line-height: 86dp;
+    text-align: center;
+}
+
+coop_mleft {
+    position: absolute;
+    left: 139dp;
+    top: 146dp;
+    display: block;
+    width: 475dp;
+    height: 647dp;
+    padding: 16dp 13dp 0dp 13dp;
+}
+
+coop_mhead {
+    display: flex;
+    flex-direction: row;
+    width: 475dp;
+    height: 38dp;
+    margin-bottom: 16dp;
+    padding: 0dp 16dp;
+    box-sizing: border-box;
+    border-bottom: 1dp var(--color);
+    font-family: var(--alt-font-family);
+    font-size: 18pt;
+    line-height: 38dp;
+}
+
+coop_mcount {
+    display: block;
+    margin-left: auto;
+}
+
+coop_players {
+    display: block;
+}
+
+coop_player {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    width: 475dp;
+    height: 74dp;
+    margin-bottom: 16dp;
+    padding: 0dp 16dp;
+    box-sizing: border-box;
+    border: 1dp var(--button-color);
+    border-radius: 8dp;
+    font-size: 27dp;
+    line-height: 72dp;
+    color: #efd7bf;
+}
+
+coop_player.me {
+    border-color: var(--button-focus-color);
+    color: var(--button-focus-color);
+}
+
+coop_player.open {
+    border-color: #3a3a36;
+    color: var(--disabled-color);
+}
+
+coop_pmark {
+    display: block;
+    width: 14dp;
+    height: 14dp;
+    margin-right: 14dp;
+    border-radius: 2dp;
+}
+
+coop_pmark.s1 { background-color: #c9a85a; }
+coop_pmark.s2 { background-color: #f0b040; }
+coop_pmark.s3 { background-color: #6fa8e8; }
+coop_pmark.s4 { background-color: #c58ae0; }
+coop_pmark.none { border: 1dp #949694; }
+
+coop_pname {
+    display: block;
+    overflow: hidden;
+}
+
+coop_ptag {
+    display: block;
+    height: 26dp;
+    margin-left: 10dp;
+    padding: 0dp 6dp;
+    border-radius: 3dp;
+    background-color: #c9a85a;
+    font-family: var(--alt-font-family);
+    font-size: 17dp;
+    line-height: 26dp;
+    color: #1a1a1a;
+}
+
+coop_pstate {
+    display: block;
+    margin-left: auto;
+    font-family: var(--alt-font-family);
+    font-size: 20dp;
+    text-align: right;
     color: #b8ab8c;
 }
 
-coop_modrow.diff {
-    color: #e05a4a;
+coop_player coop_link {
+    margin-left: auto;
+    font-size: 21dp;
 }
 
-coop_modrow.head {
-    color: #e8dcc0;
-    border-bottom: 1dp #3a3020;
+/* under the list: the lobby code, Copy Code, Invite Friend */
+coop_morder {
+    position: absolute;
+    left: 139dp;
+    top: 826dp;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    width: 501dp;
+    height: 119dp;
 }
 
-coop_mcell {
-    display: inline-block;
-    width: 330dp;
-}
-
-coop_join {
+coop_code {
     display: block;
-    margin-top: 16dp;
+    height: 36dp;
+    font-family: var(--alt-font-family);
+    font-size: 21dp;
+    line-height: 36dp;
+    color: #b8ab8c;
 }
 
-coop_label {
+coop_code coop_addr_text {
+    margin-left: 10dp;
+    font-family: var(--font-family);
+    font-size: 27dp;
+    color: #efd7bf;
+}
+
+coop_obtns {
+    display: flex;
+    flex-direction: row;
+    margin-top: 8dp;
+}
+
+coop_obtns coop_link + coop_link {
+    margin-left: 32dp;
+}
+
+coop_mright {
+    position: absolute;
+    left: 690dp;
+    top: 146dp;
     display: block;
-    font-size: 20dp;
-    color: #e8dcc0;
+    width: 779dp;
+    height: 663dp;
+}
+
+coop_thumb, coop_noimg {
+    display: block;
+    position: absolute;
+    left: 30dp;
+    top: 30dp;
+    width: 278dp;
+    height: 192dp;
+}
+
+coop_noimg {
+    background-color: #0e0d0b;
+}
+
+coop_thumb thief_saveimg {
+    display: block;
+    width: 278dp;
+    height: 192dp;
+}
+
+/* a picture's frame: its own layer over the picture */
+coop_frame {
+    display: block;
+    position: absolute;
+    left: 0dp;
+    top: 0dp;
+    right: 0dp;
+    bottom: 0dp;
+    border: 1dp #4a4436;
+}
+
+coop_mname {
+    position: absolute;
+    left: 338dp;
+    top: 30dp;
+    display: block;
+    width: 420dp;
+    height: 84dp;
+    overflow: hidden;
+    font-size: 26pt;
+    font-weight: bold;
+    line-height: 42dp;
+}
+
+coop_msub1, coop_msub2 {
+    position: absolute;
+    left: 338dp;
+    display: block;
+    width: 420dp;
+    height: 36dp;
+    overflow: hidden;
+    font-size: 22pt;
+    line-height: 36dp;
+    color: #b8ab8c;
+}
+
+coop_msub1 { top: 120dp; }
+coop_msub2 { top: 160dp; }
+
+coop_rules {
+    position: absolute;
+    left: 30dp;
+    top: 252dp;
+    display: block;
+    width: 710dp;
+}
+
+coop_rhead {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    height: 48dp;
     margin-bottom: 8dp;
+    border-bottom: 1dp var(--color);
+    font-size: 24pt;
+    font-weight: bold;
 }
 
-/* v40: the address field's label, under the code field */
-coop_label.second {
-    margin-top: 12dp;
+coop_rhead coop_link {
+    margin-left: auto;
+    font-weight: normal;
 }
 
-coop_join input {
+coop_rrow {
+    display: flex;
+    flex-direction: row;
+    height: 36dp;
+    font-family: var(--alt-font-family);
+    font-size: 21dp;
+    line-height: 36dp;
+}
+
+coop_rkey {
+    display: block;
+    width: 270dp;
+    color: #b8ab8c;
+}
+
+coop_rval {
+    display: block;
+    color: #efd7bf;
+}
+
+coop_lmsg {
+    position: absolute;
+    left: 30dp;
+    top: 552dp;
+    display: block;
+    width: 710dp;
+    min-height: 30dp;
+    font-family: var(--alt-font-family);
+    font-size: 21dp;
+    line-height: 30dp;
+    color: #e8dcc0;
+}
+
+coop_lmsg.err { color: #e05a4a; }
+coop_lmsg.warn { color: #f0b040; }
+
+coop_mright coop_bar {
+    position: absolute;
+    left: 30dp;
+    top: 630dp;
+    margin-top: 0dp;
+}
+
+/* the frame's three action slots */
+coop_act {
     nav: auto;
     tab-index: auto;
+    position: absolute;
+    top: 835dp;
     display: block;
-    width: 640dp;
-    height: 54dp;
-    padding: 8dp 14dp;
-    font-size: 30dp;
-    color: #ffffff;
-    background-color: #1a1610;
-    border: 2dp #8a7a50;
-    cursor: text;
+    height: 104dp;
+    color: var(--button-color);
+    font-size: 22pt;
+    line-height: 104dp;
+    text-align: center;
+    cursor: pointer;
 }
 
-coop_join input:focus {
-    border-color: var(--button-focus-color);
+coop_act:hover, coop_act:focus { color: var(--button-focus-color); }
+coop_act:active { color: var(--button-active-color); }
+coop_act.off, coop_act.off:hover, coop_act.off:focus { color: var(--disabled-color); }
+coop_act.on { color: var(--button-active-color); }
+coop_act.a1 { left: 695dp; width: 234dp; }
+coop_act.a2 { left: 965dp; width: 235dp; }
+coop_act.a3 { left: 1236dp; width: 231dp; }
+
+/* ---- Settings rows (the Options page's own row style) ------------------------------------------------------- */
+
+coop_setrows {
+    display: block;
+    height: 640dp;
+    overflow-y: auto;
 }
+
+coop_sethead {
+    display: block;
+    width: 1192dp;
+    height: 48dp;
+    margin: 0dp 13dp 16dp 13dp;
+    padding: 0dp 32dp;
+    box-sizing: border-box;
+    border-bottom: 1dp var(--color);
+    font-family: var(--alt-font-family);
+    font-size: 18pt;
+    line-height: 48dp;
+}
+
+coop_srow {
+    nav: auto;
+    tab-index: auto;
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    width: 1192dp;
+    height: 74dp;
+    margin: 0dp 13dp 12dp 13dp;
+    padding: 0dp 32dp;
+    box-sizing: border-box;
+    border: 1dp black;
+    border-radius: 16dp;
+    color: var(--button-color);
+    font-size: 29dp;
+    line-height: 72dp;
+    cursor: pointer;
+}
+
+coop_srow:hover, coop_srow:focus {
+    border-color: var(--button-focus-color);
+    color: var(--button-focus-color);
+}
+
+coop_srow.off, coop_srow.off:hover {
+    border-color: black;
+    color: var(--disabled-color);
+    cursor: auto;
+}
+
+coop_sval {
+    display: flex;
+    flex-direction: row;
+    justify-content: space-between;
+    margin-left: auto;
+    width: 520dp;
+    font-size: 25dp;
+    color: #fbfbfe;
+}
+
+coop_srow.off coop_sval { color: var(--disabled-color); }
+
+coop_arr {
+    display: block;
+    width: 30dp;
+    font-size: 34dp;
+    text-align: center;
+    color: var(--button-color);
+}
+
+coop_srow:focus coop_arr, coop_srow:hover coop_arr { color: var(--button-focus-color); }
+coop_srow.off coop_arr { color: #3a3a36; }
+
+coop_sethelp {
+    display: block;
+    width: 1192dp;
+    min-height: 96dp;
+    margin: 12dp 13dp 0dp 13dp;
+    padding: 0dp 32dp;
+    box-sizing: border-box;
+    font-family: var(--alt-font-family);
+    font-size: 22dp;
+    line-height: 32dp;
+    color: #b8ab8c;
+}
+
+coop_sethelp coop_hk { color: #efd7bf; }
+
+/* v17: the chosen look (Your Thief tab) */
+coop_skinprev {
+    display: block;
+    position: relative;
+    width: 300dp;
+    height: 230dp;
+    margin: 4dp 13dp 0dp 45dp;
+    overflow: hidden;
+}
+
+coop_skinprev img {
+    display: block;
+    width: 300dp;
+    height: 230dp;
+}
+
+/* ---- odds and ends ------------------------------------------------------------------------------------------ */
 
 /* the game's save list, only read by the page */
 coop_slots {
@@ -449,84 +926,41 @@ coop_poll {
     height: 1dp;
 }
 
-coop_poll.a {
-    animation: 0.25s coop_tick_a;
-}
+coop_poll.a { animation: 0.25s coop_tick_a; }
+coop_poll.b { animation: 0.25s coop_tick_b; }
 
-coop_poll.b {
-    animation: 0.25s coop_tick_b;
-}
-
-/* v17: the chosen look on the Settings page, the help text beside it */
-coop_skinprev {
+/* the mismatch dialog's table (dialog_coop_mismatch.rml) */
+coop_modtable {
     display: block;
-    float: left;
-    width: 300dp;
-    height: 230dp;
-    margin: 10dp 16dp 4dp 0dp;
-    position: relative;
-    overflow: hidden;
+    margin-top: 10dp;
+    font-size: 21dp;
+    line-height: 32dp;
 }
 
-coop_skinprev img {
+coop_modrow {
+    display: flex;
+    flex-direction: row;
+    min-height: 32dp;
+    color: #b8ab8c;
+}
+
+coop_modrow.diff { color: #e05a4a; }
+
+coop_modrow.head {
+    color: #e8dcc0;
+    border-bottom: 1dp var(--color);
+}
+
+coop_mcell {
     display: block;
-    width: 300dp;
-    height: 230dp;
+    width: 250dp;
 }
 
-/* v19: a page with one button (Settings: Done) - it is first AND last, and the game's .last rule gave it the bottom
-   tile only: no top. This tile has both ends (make_hud_art.py, from the game's own @2x tiles). */
-main_link.first.last {
-    decorator: image(/menu/assets/coop_buttontile_single.png);
-    padding: 27dp 65dp 27dp 65dp;
-    line-height: 58dp;
+coop_mcell.first {
+    width: 380dp;
 }
 
-/* v29: open games on the Join page. A game this PC can't join is greyed; clicking it says why. */
-coop_row.off {
-    color: #6f6650;
-}
-
-coop_row.off coop_rowval {
-    color: #8a8478;
-}
-
-coop_row.off:hover, coop_row.off:focus {
-    color: #9a8f74;
-}
-
-/* v32: eight rows show (was six); more scroll */
-coop_openlist {
-    display: block;
-    max-height: 336dp;
-    overflow-y: auto;
-}
-
-coop_openlist scrollbarvertical {
-    width: 8dp;
-    margin-left: 6dp;
-}
-
-coop_openlist slidertrack {
-    width: 8dp;
-    background-color: #1a1610;
-}
-
-coop_openlist sliderbar {
-    width: 8dp;
-    background-color: #6b5a33;
-}
-
-coop_openlist sliderbar:hover {
-    background-color: var(--button-focus-color);
-}
-
-coop_heading coop_link {
-    font-size: 20dp;
-}
-
-/* v38: a co-op message box with one link (Back) showed the game's two button frames with "Back" across the join.
-   This box has one wide frame (make_hud_art.py: coop_popup_one.png); the lone link fills the row as before. */
+/* v38: a co-op message box with one link (Back): one wide frame (make_hud_art.py: coop_popup_one.png) */
 body.message.orange.coop_one dialog {
     decorator: image(/menu/assets/coop_popup_one.png);
 }

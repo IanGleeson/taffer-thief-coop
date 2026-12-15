@@ -90,30 +90,31 @@ function tfcoop.back_to_page()
     end
 end
 
--- The host picks a save or a mission with the game's own screens. While hosting with a partner,
--- loading or starting goes to the partner first; both copies load once the partner is ready
--- (coop.lua runs the command when the proxy reports it).
-function tfcoop.host_start(spec, describe, slot)
-    local st = tfcoop.state
-    if st.players == nil or st.players < 2 then
-        tfcoop.refuse("The other player hasn't joined yet. Try again in a moment.")
-        return
-    end
+-- The host picks a save or a mission with the game's own screens. v43: that only chooses it (tfcoop.pending): the
+-- lobby shows it to everyone, the players press Ready, and the host's Start runs it (coop.start_go), which sends the
+-- save to the others first; every copy loads once they have it (coop.lua runs the command when the proxy reports it).
+-- A new choice asks everyone for Ready again.
+function tfcoop.choose(pending, info)
     tfcoop.notice = nil
-    tfcoop.starting = describe
-    -- name the save for both pages (the Co-op page reads the game's save list)
-    tfcoop.chosen_slot = slot
-    if slot ~= nil and coop ~= nil and coop.slot_info ~= nil then
-        local info = coop.slot_info(slot)
-        if info ~= nil then
-            kex.execute("tfcoop_info " .. info)
-        end
+    tfcoop.pending = pending
+    tfcoop.chosen_slot = pending.slot
+    if info ~= nil and info ~= "" then
+        kex.execute("tfcoop_info " .. info)   -- names it on every lobby
     end
-    kex.execute("tfcoop_start " .. spec)
+    kex.execute("tfcoop_ready reset")
+    kex.execute("tfcoop_log menu: the host chose " .. tostring(pending.spec or pending.kind))
     tfcoop.back_to_page()
     if kex.get_document_path() ~= "menu/coop.rml" then
-        kex.push_menu("coop.rml")   -- e.g. started from the main menu's Continue: the page runs the load
+        kex.push_menu("coop.rml")   -- e.g. chosen from the main menu's Continue: the lobby starts it
     end
+end
+
+function tfcoop.host_start(spec, describe, slot)
+    local info = nil
+    if slot ~= nil and coop ~= nil and coop.slot_info ~= nil then
+        info = coop.slot_info(slot)   -- the Co-op page reads the game's save list
+    end
+    tfcoop.choose({ kind = "save", spec = spec, describe = describe, slot = slot }, info)
 end
 
 -- A notice in a small dialog (dialog_coop.rml), e.g. why a load was refused.
@@ -555,17 +556,13 @@ if not tfcoop.wrapped and thief ~= nil then
         local on, st = tfcoop.in_session()
         if on then
             if st.role == 1 and st.ingame ~= true then
-                if st.players == nil or st.players < 2 then
-                    tfcoop.refuse("The other player hasn't joined yet. Try again in a moment.")
-                    return
-                end
-                -- the mission script names it when it begins; the picture is the relay save (slot 21)
-                tfcoop.chosen_slot = 21
-                kex.execute("tfcoop_info A new mission")
-                kex.execute("tfcoop_where 3")   -- v13: in the briefing/shop (the partner's HUD says so)
-                -- the client starts the same mission itself for its own briefing and shop (v12)
-                kex.execute("tfcoop_start fresh:" .. tostring(mission) .. ":" .. tostring(diff) .. ":" .. tostring(loot))
-                return tfcoop.orig_start(mission, diff, loot)
+                -- v43: chosen for the lobby; Start runs it (coop.start_go: the clients start the same mission for their
+                -- own briefing and shop, the host's copy starts it, the mission script names it when it begins)
+                local diffs = { [0] = "Normal", [1] = "Hard", [2] = "Expert" }
+                local d = diffs[tonumber(diff) or -1]
+                local info = "New game, mission " .. tostring(mission) .. (d ~= nil and (", " .. d) or "")
+                tfcoop.choose({ kind = "fresh", spec = "fresh", mission = mission, diff = diff, loot = loot }, info)
+                return
             end
             tfcoop.refuse("In co-op the host chooses what to play.")
             return
