@@ -293,11 +293,32 @@ static volatile LONG g_tunInit;      // v40: the tunnel thread is running (set a
 static volatile LONG g_tunStarted;
 static volatile LONG g_tunDownWhy;   // v21: why the last link went down: 1 nothing for 30 s (the session says "timed out")
 static volatile LONG g_tunStops;   // v19: stops handled (tfcoop_quit waits for its own)
+#define TUN_LINKS TFC_MAX_PEERS
+typedef struct {
+    int up;                // linked (WELCOME sent/received)
+    uint64_t peer;         // the other player's Steam id (test link: 1 on a client, 1000 + slot on the host)
+    // the session's end of the control socket pair, until the session thread takes it
+    SOCKET sesSide; int sesReady;
+    SOCKET mine;           // our end of the pair
+    char *out; size_t outLen, outCap;   // link -> session bytes not yet written to `mine`
+    // game bridge: a loopback UDP socket of its own (the host's game tells players apart by source port)
+    SOCKET bridge; unsigned short bridgePort; struct sockaddr_in game; int haveGame;
+    // test link: its TCP connection, the client's UDP address (host), TCP framing buffer
+    SOCKET tt; struct sockaddr_in tuPeer; int haveTuPeer;
+    char *tin; size_t tinLen, tinCap;
+    // simulation queues ([0] unreliable, [1] reliable, in order each)
+    TunItem *qh[2], *qt[2]; size_t qBytes; double qLastDue[2];
+    unsigned long simDropped;
+    double lastRx;
+    unsigned long txGame, rxGame, txCtl, rxCtl;   // counters for the log
+    int relayed;           // -1 unknown, 0 direct, 1 through a Valve relay
+    int broken;            // Steam: the session to this player failed (checked by the tunnel loop)
+} TunLink;
 static struct {
     int kind;              // TK_*: what the current host/join uses
     int role;              // 0 idle, 1 host, 2 client
-    int up;                // the link to the partner is up (WELCOME sent/received)
-    uint64_t peer;         // Steam id of the partner (TK_TEST: 1)
+    // phase 3 (4 players): one link per other player - the host has up to TUN_LINKS, a client one (k[0], the host)
+    TunLink k[TUN_LINKS];
     // host
     uint64_t lobby; uint64_t lobbyCall; int lobbyState;   // 0 none, 1 creating, 2 ready, 3 failed
     double lobbySince;     // v19: when the lobby was asked for (Steam may never answer)
@@ -312,23 +333,10 @@ static struct {
     char hostName[64];     // v40: the host's name from the lobby (the refusal texts)
     char why[200];         // failure text for the page
     char step[120];        // progress text for the page
-    // the session's end of the control socket pair, until the session thread takes it
-    SOCKET sesSide; int sesReady;
-    SOCKET mine;           // our end of the pair
-    char *out; size_t outLen, outCap;   // link -> session bytes not yet written to `mine`
-    // game bridge
-    SOCKET bridge; unsigned short bridgePort; struct sockaddr_in game; int haveGame;
-    // test link
-    SOCKET tl, tu, tt;     // host: TCP listener / UDP; both: UDP socket, TCP link
-    struct sockaddr_in tuPeer; int haveTuPeer;
-    char *tin; size_t tinLen, tinCap;   // TCP framing buffer
+    // test link (host: TCP listener and UDP socket; client: its UDP socket)
+    SOCKET tl, tu;
     // simulation
     int lag, jitter, loss;
-    TunItem *qh[2], *qt[2]; size_t qBytes; double qLastDue[2];   // [0] unreliable, [1] reliable (in order each)
-    unsigned long simDropped;
-    double lastRx;
-    // counters for the log
-    unsigned long txGame, rxGame, txCtl, rxCtl;
     // invites
     uint64_t inviteLobby; int inviteSeq, inviteWritten; char inviteKey[8];
     // Steam friends hosting a co-op game (join page)
@@ -340,8 +348,6 @@ static struct {
     uint64_t openCall; double openAsked, lastOpenScan;
     TunOpenGame open[TUN_OPEN_MAX];
     int nOpen;
-    int relayed;           // -1 unknown, 0 direct, 1 through a Valve relay
-    int broken;            // Steam: the session to the partner failed (checked by the tunnel loop)
     int serial;            // counts links (the reliable-sequence probe starts again with each)
     // requests (session thread)
     int reqHost, reqJoin, reqStop, reqInvite;
@@ -350,6 +356,13 @@ static struct {
 // v29: the lobby data last published (HostLobbyPublish)
 static struct { char list[2], sid[24], exe[24], info[200], mods[TFC_MODS_MAX]; int loc; double last, lastLoc; } g_pub;
 
+static int g_tl;   // phase 3: the link being dealt with (TL)
+#define TL (T.k[g_tl])
+static const char *AcceptRefusal(void);   // tfc_session.c: why the host can't take another player (NULL: it can)
+static void TunLinkReset(TunLink *l) { memset(l, 0, sizeof *l); l->mine = l->sesSide = l->bridge = l->tt = INVALID_SOCKET; l->relayed = -1; }
+static int LinkOf(uint64_t peer) { for (int i = 0; i < TUN_LINKS; i++) if (T.k[i].peer == peer && peer) return i; return -1; }
+static int LinkFree(void) { for (int i = 0; i < TUN_LINKS; i++) if (!T.k[i].up && !T.k[i].peer && T.k[i].tt == INVALID_SOCKET) return i; return -1; }
+static int LinksUp(void) { int n = 0; for (int i = 0; i < TUN_LINKS; i++) if (T.k[i].up) n++; return n; }
 static void TunLock(void) { EnterCriticalSection(&g_tunCs); }
 static void TunUnlock(void) { LeaveCriticalSection(&g_tunCs); }
 
@@ -433,32 +446,32 @@ static int MakeBridge(void)   // loopback UDP for the game's traffic
     BOOL off = FALSE; DWORD ret = 0;
     WSAIoctl(u, _WSAIOW(IOC_VENDOR, 12), &off, sizeof off, NULL, 0, &ret, NULL, NULL);   // SIO_UDP_CONNRESET
     NonBlocking(u);
-    T.bridge = u; T.bridgePort = ntohs(a.sin_port);
-    T.haveGame = 0;
+    TL.bridge = u; TL.bridgePort = ntohs(a.sin_port);
+    TL.haveGame = 0;
     if (T.role == 1) {   // host: the game listens on its UDP port
-        memset(&T.game, 0, sizeof T.game);
-        T.game.sin_family = AF_INET; T.game.sin_port = htons(TFC_PORT); T.game.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        T.haveGame = 1;
+        memset(&TL.game, 0, sizeof TL.game);
+        TL.game.sin_family = AF_INET; TL.game.sin_port = htons(TFC_PORT); TL.game.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        TL.haveGame = 1;
     }
-    Log("tunnel: game bridge on 127.0.0.1:%u", T.bridgePort);
+    Log("tunnel: game bridge on 127.0.0.1:%u", TL.bridgePort);
     return 1;
 }
 
 // --- the link: raw send / delay queue ------------------------------------------------------------------------
 static int TestSendFrame(int ch, const void *p, int len)   // TCP: [ch][len][data]
 {
-    if (T.tt == INVALID_SOCKET) return -1;
+    if (TL.tt == INVALID_SOCKET) return -1;
     char head[5]; head[0] = (char)ch; memcpy(head + 1, &len, 4);
     // the test link's TCP socket is blocking (loopback; the receiver always drains it)
-    if (send(T.tt, head, 5, 0) != 5) return -1;
-    for (const char *q = (const char *)p; len > 0; ) { int k = send(T.tt, q, len, 0); if (k <= 0) return -1; q += k; len -= k; }
+    if (send(TL.tt, head, 5, 0) != 5) return -1;
+    for (const char *q = (const char *)p; len > 0; ) { int k = send(TL.tt, q, len, 0); if (k <= 0) return -1; q += k; len -= k; }
     return 1;
 }
 
 static int RawSend(int ch, const void *p, int len)   // 1 sent, 0 try again later, -1 dropped
 {
     if (T.kind == TK_STEAM) {
-        TunIdent id; IdentOf(&id, T.peer);
+        TunIdent id; IdentOf(&id, TL.peer);
         // unreliable (0) / reliable (1-2), no Nagle. No AutoRestartBrokenSession: a restarted session would have
         // lost reliable bytes in flight and the control stream's framing with them - a broken session is a link down
         int flags = ch == 0 ? 1 : (8 | 1);
@@ -466,18 +479,18 @@ static int RawSend(int ch, const void *p, int len)   // 1 sent, 0 try again late
         __try { r = ST.Send(ST.nm, &id, p, (unsigned)len, flags, ch); } __except (EXCEPTION_EXECUTE_HANDLER) { r = -1; }
         if (r == 1) return 1;
         if (r == 25) return 0;   // k_EResultLimitExceeded: Steam's send buffer is full
-        if (r == 3 && T.up) T.broken = 1;   // k_EResultNoConnection: the session is gone
+        if (r == 3 && TL.up) TL.broken = 1;   // k_EResultNoConnection: the session is gone
         static double lastLog; double now = NowMs();
         if (now - lastLog > 2000) { lastLog = now; Log("tunnel: Steam send on channel %d failed (result %d)", ch, r); }
         return ch == 0 ? -1 : 0;
     }
     if (T.kind == TK_TEST) {
         if (ch == 0) {
-            if (!T.haveTuPeer || T.tu == INVALID_SOCKET) return -1;
+            if (!TL.haveTuPeer || T.tu == INVALID_SOCKET) return -1;
             char buf[65536 + 1];
             if (len > 65536) return -1;
             buf[0] = 0; memcpy(buf + 1, p, (size_t)len);
-            sendto(T.tu, buf, len + 1, 0, (struct sockaddr *)&T.tuPeer, sizeof T.tuPeer);
+            sendto(T.tu, buf, len + 1, 0, (struct sockaddr *)&TL.tuPeer, sizeof TL.tuPeer);
             return 1;
         }
         return TestSendFrame(ch, p, len);
@@ -488,10 +501,10 @@ static int RawSend(int ch, const void *p, int len)   // 1 sent, 0 try again late
 static void QueueFree(void)
 {
     for (int q = 0; q < 2; q++) {
-        while (T.qh[q]) { TunItem *n = T.qh[q]->next; free(T.qh[q]); T.qh[q] = n; }
-        T.qt[q] = NULL; T.qLastDue[q] = 0;
+        while (TL.qh[q]) { TunItem *n = TL.qh[q]->next; free(TL.qh[q]); TL.qh[q] = n; }
+        TL.qt[q] = NULL; TL.qLastDue[q] = 0;
     }
-    T.qBytes = 0;
+    TL.qBytes = 0;
 }
 
 // Simulation: unreliable packets are dropped at the loss rate; a "lost" reliable one arrives late, as when it
@@ -500,38 +513,38 @@ static void LinkSend(int ch, const void *p, int len)
 {
     int q = ch != 0;
     double extra = 0;
-    if (ch == 0) T.txGame++;
-    else if (ch == 1) T.txCtl++;
+    if (ch == 0) TL.txGame++;
+    else if (ch == 1) TL.txCtl++;
     if (T.loss > 0 && (int)(TunRand() % 1000) < T.loss * 10) {
-        T.simDropped++;
+        TL.simDropped++;
         if (ch == 0) return;
         extra = 2.0 * T.lag + 100.0;
     }
-    if (!T.lag && !T.jitter && !extra && !T.qh[q]) {
+    if (!T.lag && !T.jitter && !extra && !TL.qh[q]) {
         int r = RawSend(ch, p, len);
         if (r != 0 || ch == 0) return;   // sent, or an unreliable packet that couldn't go
     }
     TunItem *it = (TunItem *)malloc(sizeof *it + (size_t)len);
     if (!it) return;
     double due = NowMs() + T.lag + extra + (T.jitter ? (double)(TunRand() % (unsigned)(T.jitter + 1)) : 0.0);
-    if (due < T.qLastDue[q]) due = T.qLastDue[q];   // in order: jitter only ever adds delay
-    T.qLastDue[q] = due;
+    if (due < TL.qLastDue[q]) due = TL.qLastDue[q];   // in order: jitter only ever adds delay
+    TL.qLastDue[q] = due;
     it->next = NULL; it->due = due; it->ch = ch; it->len = len; memcpy(it->data, p, (size_t)len);
-    if (T.qt[q]) T.qt[q]->next = it; else T.qh[q] = it;
-    T.qt[q] = it;
-    if (q) T.qBytes += (size_t)len;
+    if (TL.qt[q]) TL.qt[q]->next = it; else TL.qh[q] = it;
+    TL.qt[q] = it;
+    if (q) TL.qBytes += (size_t)len;
 }
 
 static void QueuePump(void)
 {
     double now = NowMs();
     for (int q = 0; q < 2; q++) {
-        while (T.qh[q] && T.qh[q]->due <= now) {
-            TunItem *it = T.qh[q];
+        while (TL.qh[q] && TL.qh[q]->due <= now) {
+            TunItem *it = TL.qh[q];
             int r = RawSend(it->ch, it->data, it->len);
             if (r == 0 && q) break;   // reliable: wait for room
-            T.qh[q] = it->next; if (!T.qh[q]) T.qt[q] = NULL;
-            if (q) T.qBytes -= (size_t)it->len;
+            TL.qh[q] = it->next; if (!TL.qh[q]) TL.qt[q] = NULL;
+            if (q) TL.qBytes -= (size_t)it->len;
             free(it);
         }
     }
@@ -540,11 +553,11 @@ static void QueuePump(void)
 static void QueueFlushNow(void)   // v19: on stop: whatever the simulation still holds goes now
 {
     for (int q = 0; q < 2; q++) {
-        while (T.qh[q]) {
-            TunItem *it = T.qh[q];
+        while (TL.qh[q]) {
+            TunItem *it = TL.qh[q];
             RawSend(it->ch, it->data, it->len);
-            T.qh[q] = it->next; if (!T.qh[q]) T.qt[q] = NULL;
-            if (q) T.qBytes -= (size_t)it->len;
+            TL.qh[q] = it->next; if (!TL.qh[q]) TL.qt[q] = NULL;
+            if (q) TL.qBytes -= (size_t)it->len;
             free(it);
         }
     }
@@ -553,56 +566,63 @@ static void QueueFlushNow(void)   // v19: on stop: whatever the simulation still
 static void LinkText(const char *t) { LinkSend(2, t, (int)strlen(t)); }
 static void RawText(uint64_t to, const char *t)   // past the simulation queue (BUSY to a stranger, BYE before teardown)
 {
-    uint64_t keep = T.peer; T.peer = to;
-    RawSend(2, t, (int)strlen(t));
-    T.peer = keep;
+    int li = LinkOf(to), sv = g_tl;
+    if (T.kind == TK_TEST) {   // only over a test connection we have (a stranger there can't be told)
+        if (li >= 0) { g_tl = li; TestSendFrame(2, t, (int)strlen(t)); g_tl = sv; }
+        return;
+    }
+    if (T.kind != TK_STEAM) return;
+    TunIdent id; IdentOf(&id, to);
+    __try { ST.Send(ST.nm, &id, t, (unsigned)strlen(t), 8 | 1, 2); } __except (EXCEPTION_EXECUTE_HANDLER) { }
 }
 
 // --- link up / down --------------------------------------------------------------------------------------
-static void OutFree(void) { free(T.out); T.out = NULL; T.outLen = T.outCap = 0; }
+static void OutFree(void) { free(TL.out); TL.out = NULL; TL.outLen = TL.outCap = 0; }
 
 static void LinkDown(const char *why, int tellPeer)   // tunnel thread
 {
     // v19: control bytes already here for the session (the partner's own BYE among them) go to it before the
     // socket closes: the partner's leave then reads "X left." instead of a lost connection
-    if (T.mine != INVALID_SOCKET && T.outLen) {
-        int k = send(T.mine, T.out, (int)(T.outLen > 65536 ? 65536 : T.outLen), 0);
+    if (TL.mine != INVALID_SOCKET && TL.outLen) {
+        int k = send(TL.mine, TL.out, (int)(TL.outLen > 65536 ? 65536 : TL.outLen), 0);
         if (k > 0) Log("tunnel: %d control bytes handed to the session before closing", k);
     }
-    if (tellPeer && T.peer) {
+    if (tellPeer && TL.peer) {
         QueueFlushNow();
         if (T.kind == TK_STEAM) Sleep(150);   // v19: channels aren't ordered: our last control bytes (channel 1) first
-        RawText(T.peer, "BYE");
+        RawText(TL.peer, "BYE");
         if (T.kind == TK_STEAM) Sleep(150);   // v19: closing the session at once can drop what is still queued
     }
-    if (T.up || T.peer) Log("tunnel: link down (%s); sent %lu game / %lu control, got %lu/%lu, simulated losses %lu",
-                             why, T.txGame, T.txCtl, T.rxGame, T.rxCtl, T.simDropped);
-    if (T.kind == TK_STEAM && T.peer && ST.ok) {
-        TunIdent id; IdentOf(&id, T.peer);
+    if (TL.up || TL.peer) Log("tunnel: link down (%s); sent %lu game / %lu control, got %lu/%lu, simulated losses %lu",
+                             why, TL.txGame, TL.txCtl, TL.rxGame, TL.rxCtl, TL.simDropped);
+    if (T.kind == TK_STEAM && TL.peer && ST.ok) {
+        TunIdent id; IdentOf(&id, TL.peer);
         __try { ST.CloseSess(ST.nm, &id); } __except (EXCEPTION_EXECUTE_HANDLER) { }
     }
-    CloseSock(&T.mine); OutFree();
-    TunLock();
-    if (T.sesReady) { CloseSock(&T.sesSide); T.sesReady = 0; }   // never handed over
-    T.up = 0; T.peer = 0; T.relayed = -1; T.broken = 0;
-    TunUnlock();
-    CloseSock(&T.bridge); T.bridgePort = 0; T.haveGame = 0;
+    CloseSock(&TL.mine); OutFree();
     QueueFree();
-    T.txGame = T.txCtl = T.rxGame = T.rxCtl = T.simDropped = 0;
-    if (T.kind == TK_TEST) { CloseSock(&T.tt); free(T.tin); T.tin = NULL; T.tinLen = T.tinCap = 0; T.haveTuPeer = 0;
-                             if (T.role == 2) CloseSock(&T.tu); }
+    CloseSock(&TL.bridge); CloseSock(&TL.tt); free(TL.tin);
+    TunLock();
+    if (TL.sesReady) CloseSock(&TL.sesSide);   // never handed over
+    TunLinkReset(&TL);   // phase 3: the slot is free for the next player
+    TunUnlock();
+    if (T.kind == TK_TEST && T.role == 2) CloseSock(&T.tu);
 }
 
-static int LinkUp(uint64_t peer)   // both sides: the partner is there -> socket pair + bridge
+static int LinkUp(uint64_t peer)   // both sides: a player is there -> socket pair + bridge (phase 3: in its own slot, g_tl)
 {
+    int li = LinkOf(peer);   // the host's test link: its TCP connection already has the slot
+    if (li < 0) li = (T.role == 2) ? 0 : LinkFree();
+    if (li < 0) { Log("tunnel: no free link for %llu", (unsigned long long)peer); return 0; }
+    g_tl = li;
     SOCKET mine, theirs;
     if (!MakePair(&mine, &theirs)) return 0;
     if (!MakeBridge()) { closesocket(mine); closesocket(theirs); return 0; }
     SimLoad();
-    T.mine = mine; T.lastRx = NowMs(); T.serial++;
+    TL.mine = mine; TL.lastRx = NowMs(); T.serial++;
     InterlockedExchange(&g_tunDownWhy, 0);
     TunLock();
-    T.up = 1; T.peer = peer; T.sesSide = theirs; T.sesReady = 1; T.relayed = -1;
+    TL.up = 1; TL.peer = peer; TL.sesSide = theirs; TL.sesReady = 1; TL.relayed = -1;
     TunUnlock();
     Log("tunnel: link up with %llu (%s)", (unsigned long long)peer, T.kind == TK_STEAM ? "Steam" : "test link");
     return 1;
@@ -640,7 +660,8 @@ static void LateLobbyPoll(void)
 
 static void HostStop(void)
 {
-    if (T.up || T.peer) LinkDown("host stopped", 1);
+    for (g_tl = 0; g_tl < TUN_LINKS; g_tl++) if (TL.up || TL.peer || TL.tt != INVALID_SOCKET) LinkDown("host stopped", 1);
+    g_tl = 0;
     if (T.kind == TK_STEAM && ST.ok) {
         __try {
             if (T.lobby) ST.LeaveLobby(ST.mm, T.lobby);
@@ -679,9 +700,9 @@ static void HostStart(void)
     uint64_t call = 0;
     // public: a code is joined by the lobby id, which needs a public lobby; the open games list shows it only with
     // tfc_list "1" (v29). Anyone can find it, so the key (v40) is what keeps an unlisted game to the invited.
-    // v40: 4 places, not 2: a stranger sitting in the lobby (never linked) no longer makes it "full" for the friend
-    // who has the code; the second to say HELLO with the key hears BUSY.
-    __try { call = ST.CreateLobby(ST.mm, 2, 4); } __except (EXCEPTION_EXECUTE_HANDLER) { call = 0; }
+    // v40: places to spare: a stranger sitting in the lobby (never linked) doesn't make it "full" for a friend who has
+    // the code; the session's limit (maxPlayers) decides who hears BUSY.
+    __try { call = ST.CreateLobby(ST.mm, 2, 8); } __except (EXCEPTION_EXECUTE_HANDLER) { call = 0; }   // phase 3: room for 3 players and a stranger or two
     TunLock(); T.lobbyCall = call; T.lobbyState = call ? 1 : 3; TunUnlock();
     T.lobbySince = NowMs();
     Log("tunnel: creating the Steam lobby (call %llu)", (unsigned long long)call);
@@ -757,7 +778,7 @@ static void HostLobbyPublish(void)
     strcpy_s(info, sizeof info, S.info);
     strcpy_s(mods, sizeof mods, S.modsMine);
     SesUnlock();
-    listed = listed && !g_sesBusy && !T.up;
+    listed = listed && !g_sesBusy && !LinksUp();
     ExeStamp(exe, sizeof exe);
     _snprintf_s(sid, sizeof sid, _TRUNCATE, "%llu", (unsigned long long)ST.me);
     PubSet("sid", g_pub.sid, sizeof g_pub.sid, sid);
@@ -824,10 +845,12 @@ static void OnLinkText(uint64_t from, const char *t, int len)
     char m[64] = ""; int k = len < 63 ? len : 63; if (k > 0) memcpy(m, t, (size_t)k); m[k > 0 ? k : 0] = 0;
     if (T.role == 1) {
         if (strncmp(m, "HELLO", 5) == 0) {
-            if (T.up && from == T.peer) { LinkText("WELCOME"); return; }   // a repeated hello
-            if (T.up || g_sesBusy) {   // v19: also while a partner is connected by address
+            int li = LinkOf(from);
+            if (li >= 0 && T.k[li].up) { g_tl = li; LinkText("WELCOME"); return; }   // a repeated hello
+            // phase 3: as many as the session takes (maxPlayers; one joining a running mission at a time)
+            if (AcceptRefusal() != NULL || (li < 0 && LinkFree() < 0)) {
                 RawText(from, "BUSY");
-                Log("tunnel: %llu turned away (already playing with %llu)", (unsigned long long)from, (unsigned long long)T.peer);
+                Log("tunnel: %llu turned away (the game is full, or another player is joining)", (unsigned long long)from);
                 return;
             }
             if (T.kind == TK_STEAM && !IsLobbyMember(from)) { Log("tunnel: hello from %llu, not in our lobby - ignored", (unsigned long long)from); return; }
@@ -846,41 +869,44 @@ static void OnLinkText(uint64_t from, const char *t, int len)
             if (atoi(proto) != TFC_PROTO) Log("tunnel: hello from %llu with protocol %s (ours %d) - the handshake will say so", (unsigned long long)from, proto, TFC_PROTO);
             if (!LinkUp(from)) return;
             LinkText("WELCOME");
-        } else if (strcmp(m, "BYE") == 0 && T.up && from == T.peer) LinkDown("partner said bye", 0);
+        } else if (strcmp(m, "BYE") == 0) { int li = LinkOf(from); if (li >= 0 && T.k[li].up) { g_tl = li; LinkDown("the player said bye", 0); } }
         return;
     }
-    if (T.role == 2 && from == T.peer) {
+    g_tl = 0;   // a client: the host's link
+    if (T.role == 2 && from == TL.peer) {
         const char *host = T.hostName[0] ? T.hostName : "the host";
         if (strcmp(m, "WELCOME") == 0 && T.joinState == 2) {
             if (LinkUp(from)) { TunLock(); T.joinState = 3; TunUnlock(); }
             else Fail("Couldn't open the local connection for the game.");
-        } else if (strcmp(m, "BUSY") == 0 && T.joinState == 2) Fail("That host is already playing with someone.");
+        } else if (strcmp(m, "BUSY") == 0 && T.joinState == 2) Fail("That game is full, or another player is joining it. Try again in a minute.");
         else if (strcmp(m, "BADKEY") == 0 && T.joinState == 2) Fail("That code doesn't match %s's game. Check it with them.", host);
         else if (strcmp(m, "NEEDKEY") == 0 && T.joinState == 2) Fail("%s's game needs its code. Ask them for it, or for a Steam invite.", host);
-        else if (strcmp(m, "BYE") == 0 && T.up) LinkDown("host said bye", 0);
+        else if (strcmp(m, "BYE") == 0 && TL.up) LinkDown("host said bye", 0);
     }
 }
 
 static void OnLink(uint64_t from, int ch, const char *p, int len)
 {
     if (ch == 2) { OnLinkText(from, p, len); return; }
-    if (!T.up || from != T.peer) return;
-    T.lastRx = NowMs();
+    int li = LinkOf(from);
+    if (li < 0 || !T.k[li].up) return;
+    g_tl = li;
+    TL.lastRx = NowMs();
     if (ch == 0) {
-        T.rxGame++;
-        if (T.haveGame && T.bridge != INVALID_SOCKET) sendto(T.bridge, p, len, 0, (struct sockaddr *)&T.game, sizeof T.game);
+        TL.rxGame++;
+        if (TL.haveGame && TL.bridge != INVALID_SOCKET) sendto(TL.bridge, p, len, 0, (struct sockaddr *)&TL.game, sizeof TL.game);
     } else if (ch == 1) {
-        T.rxCtl++;
+        TL.rxCtl++;
         // v40: the session reads at most one 64 MB message at a time; more held here means it isn't reading
-        if (T.outLen + (size_t)len > TUN_OUT_MAX) { Log("tunnel: ERROR %zu control bytes waiting for the session - link closed", T.outLen); LinkDown("the session stopped reading", 1); return; }
-        if (T.outLen + (size_t)len > T.outCap) {
-            size_t cap = T.outCap ? T.outCap : 65536;
-            while (cap < T.outLen + (size_t)len) cap *= 2;
-            char *nb = (char *)realloc(T.out, cap);
+        if (TL.outLen + (size_t)len > TUN_OUT_MAX) { Log("tunnel: ERROR %zu control bytes waiting for the session - link closed", TL.outLen); LinkDown("the session stopped reading", 1); return; }
+        if (TL.outLen + (size_t)len > TL.outCap) {
+            size_t cap = TL.outCap ? TL.outCap : 65536;
+            while (cap < TL.outLen + (size_t)len) cap *= 2;
+            char *nb = (char *)realloc(TL.out, cap);
             if (!nb) { Log("tunnel: ERROR out of memory for control bytes"); LinkDown("out of memory", 1); return; }
-            T.out = nb; T.outCap = cap;
+            TL.out = nb; TL.outCap = cap;
         }
-        memcpy(T.out + T.outLen, p, (size_t)len); T.outLen += (size_t)len;
+        memcpy(TL.out + TL.outLen, p, (size_t)len); TL.outLen += (size_t)len;
     }
 }
 
@@ -898,55 +924,83 @@ static void SteamReceive(void)
 
 static void TestReceive(void)
 {
-    char buf[65536 + 2];
-    if (T.role == 1 && T.tl != INVALID_SOCKET && T.tt == INVALID_SOCKET) {   // a test client connects
-        SOCKET c = accept(T.tl, NULL, NULL);
-        if (c != INVALID_SOCKET) { TestTcpOpts(c); T.tt = c; Log("tunnel: test link client connected"); }
+    static char buf[65536 + 2];
+    if (T.role == 1 && T.tl != INVALID_SOCKET) {   // a test client connects: it takes a slot (peer id 1000 + slot) until its HELLO
+        int li = LinkFree();
+        SOCKET c = (li >= 0) ? accept(T.tl, NULL, NULL) : INVALID_SOCKET;
+        if (c != INVALID_SOCKET) {
+            TestTcpOpts(c); T.k[li].tt = c; T.k[li].peer = 1000 + (uint64_t)li;
+            Log("tunnel: test link client connected (slot %d)", li);
+        }
     }
     if (T.tu != INVALID_SOCKET) {
         for (int n = 0; n < 256; n++) {
             struct sockaddr_in from; int fl = sizeof from;
             int k = recvfrom(T.tu, buf, sizeof buf, 0, (struct sockaddr *)&from, &fl);
             if (k <= 0) break;
-            if (T.role == 1 && (!T.haveTuPeer || memcmp(&from, &T.tuPeer, sizeof from))) { T.tuPeer = from; T.haveTuPeer = 1; }
-            if (buf[0] == 0 && k > 1) OnLink(1, 0, buf + 1, k - 1);
+            if (T.role == 2) { if (buf[0] == 0 && k > 1) OnLink(1, 0, buf + 1, k - 1); continue; }
+            if (buf[0] == 1 && k >= 3) {   // a client's hello datagram: its TCP port, so this address is that link's
+                unsigned short tp; memcpy(&tp, buf + 1, 2);
+                for (int i = 0; i < TUN_LINKS; i++) {
+                    struct sockaddr_in a; int al = sizeof a;
+                    if (T.k[i].tt != INVALID_SOCKET && !getpeername(T.k[i].tt, (struct sockaddr *)&a, &al) && a.sin_port == tp) { T.k[i].tuPeer = from; T.k[i].haveTuPeer = 1; }
+                }
+                continue;
+            }
+            if (buf[0] != 0 || k < 2) continue;
+            for (int i = 0; i < TUN_LINKS; i++)
+                if (T.k[i].haveTuPeer && T.k[i].tuPeer.sin_port == from.sin_port && T.k[i].tuPeer.sin_addr.s_addr == from.sin_addr.s_addr) { OnLink(T.k[i].peer, 0, buf + 1, k - 1); break; }
         }
     }
-    if (T.tt != INVALID_SOCKET) {
+    for (int i = 0; i < TUN_LINKS; i++) {
+        if (T.k[i].tt == INVALID_SOCKET) continue;
+        g_tl = i;
         for (;;) {
-            fd_set r; FD_ZERO(&r); FD_SET(T.tt, &r);
+            fd_set r; FD_ZERO(&r); FD_SET(TL.tt, &r);
             struct timeval tv = { 0, 0 };
             if (select(0, &r, NULL, NULL, &tv) <= 0) break;
-            int k = recv(T.tt, buf, sizeof buf, 0);
+            int k = recv(TL.tt, buf, sizeof buf, 0);
             if (k <= 0) {
-                if (T.up) LinkDown("test link closed", 0);
-                else { CloseSock(&T.tt); if (T.role == 2 && T.joinState == 2) Fail("The test host closed the link."); }
-                return;
+                if (TL.up || T.role == 1) LinkDown("test link closed", 0);
+                else { CloseSock(&TL.tt); if (T.role == 2 && T.joinState == 2) Fail("The test host closed the link."); }
+                break;
             }
-            if (T.tinLen + (size_t)k > T.tinCap) {
-                size_t cap = T.tinCap ? T.tinCap : 65536;
-                while (cap < T.tinLen + (size_t)k) cap *= 2;
-                char *nb = (char *)realloc(T.tin, cap); if (!nb) return;
-                T.tin = nb; T.tinCap = cap;
+            if (TL.tinLen + (size_t)k > TL.tinCap) {
+                size_t cap = TL.tinCap ? TL.tinCap : 65536;
+                while (cap < TL.tinLen + (size_t)k) cap *= 2;
+                char *nb = (char *)realloc(TL.tin, cap); if (!nb) return;
+                TL.tin = nb; TL.tinCap = cap;
             }
-            memcpy(T.tin + T.tinLen, buf, (size_t)k); T.tinLen += (size_t)k;
+            memcpy(TL.tin + TL.tinLen, buf, (size_t)k); TL.tinLen += (size_t)k;
             size_t at = 0;
-            while (T.tinLen - at >= 5) {
-                int len; memcpy(&len, T.tin + at + 1, 4);
-                if (len < 0 || (size_t)len > T.tinLen - at - 5) break;
-                OnLink(1, (unsigned char)T.tin[at], T.tin + at + 5, len);
-                if (T.tt == INVALID_SOCKET) return;
+            uint64_t from = TL.peer;
+            while (TL.tinLen - at >= 5) {
+                int len; memcpy(&len, TL.tin + at + 1, 4);
+                if (len < 0 || (size_t)len > TL.tinLen - at - 5) break;
+                OnLink(from, (unsigned char)TL.tin[at], TL.tin + at + 5, len);
+                g_tl = i;
+                if (TL.tt == INVALID_SOCKET) break;
                 at += 5 + (size_t)len;
             }
-            if (at) { memmove(T.tin, T.tin + at, T.tinLen - at); T.tinLen -= at; }
+            if (TL.tt == INVALID_SOCKET) break;
+            if (at) { memmove(TL.tin, TL.tin + at, TL.tinLen - at); TL.tinLen -= at; }
         }
     }
 }
 
 // --- client ----------------------------------------------------------------------------------------------
+// phase 3 test link: [1][our TCP port] to the host's UDP socket, so it knows which of its connections this address is
+static void TestHi(void)
+{
+    struct sockaddr_in me; int ml = sizeof me;
+    if (T.kind != TK_TEST || T.tu == INVALID_SOCKET || T.k[0].tt == INVALID_SOCKET || getsockname(T.k[0].tt, (struct sockaddr *)&me, &ml)) return;
+    char hi[3]; hi[0] = 1; memcpy(hi + 1, &me.sin_port, 2);
+    sendto(T.tu, hi, 3, 0, (struct sockaddr *)&T.k[0].tuPeer, sizeof T.k[0].tuPeer);
+}
 static void JoinStart(uint64_t lobby, const char *key)
 {
     T.role = 2;
+    g_tl = 0;
     TunLock(); T.why[0] = 0; T.joinState = 1; T.joinLobby = lobby; TunUnlock();
     strcpy_s(T.joinKey, sizeof T.joinKey, key); T.hostName[0] = 0;
     T.joinSince = NowMs(); T.lastHello = 0;
@@ -964,9 +1018,10 @@ static void JoinStart(uint64_t lobby, const char *key)
         }
         TestTcpOpts(t);
         NonBlocking(u);
-        T.tt = t; T.tu = u; T.tuPeer = a; T.haveTuPeer = 1;
-        char hi = 1; sendto(u, &hi, 1, 0, (struct sockaddr *)&a, sizeof a);   // the host learns our UDP address
-        T.peer = 1;
+        g_tl = 0;
+        TL.tt = t; T.tu = u; TL.tuPeer = a; TL.haveTuPeer = 1;
+        TestHi();   // the host learns our UDP address (again with every HELLO)
+        TL.peer = 1;
         TunLock(); T.joinState = 2; TunUnlock();
         return;
     }
@@ -1020,7 +1075,7 @@ static void JoinPoll(void)
                                          Fail("Different co-op versions (yours %d, the host's %s). Both players need the same tfcoop release.", TFC_PROTO, proto); return; }
         if (!owner || owner == ST.me) { __try { ST.LeaveLobby(ST.mm, T.joinLobby); } __except (EXCEPTION_EXECUTE_HANDLER) { }
                                         Fail("That's your own game: the code is shown on the host's page, for the other player."); return; }
-        T.peer = owner;
+        T.k[0].peer = owner;
         char t[120]; _snprintf_s(t, sizeof t, _TRUNCATE, "Connecting to %s through Steam...", host[0] ? host : "the host");
         Step(t);
         TunLock(); T.joinState = 2; TunUnlock();
@@ -1031,6 +1086,7 @@ static void JoinPoll(void)
         if (now - T.lastHello > 500) {
             T.lastHello = now;
             char h[32]; _snprintf_s(h, sizeof h, _TRUNCATE, "HELLO %d %s", TFC_PROTO, T.joinKey[0] ? T.joinKey : "-");   // v40: the key
+            g_tl = 0; TestHi();
             LinkText(h);
         }
         if (now - T.joinSince > 20000) {
@@ -1042,9 +1098,10 @@ static void JoinPoll(void)
 
 static void ClientStop(void)
 {
-    if (T.up || T.peer) LinkDown("left", 1);
+    g_tl = 0;
+    if (TL.up || TL.peer || TL.tt != INVALID_SOCKET) LinkDown("left", 1);
     if (T.kind == TK_STEAM && T.joinLobby && ST.ok) { __try { ST.LeaveLobby(ST.mm, T.joinLobby); } __except (EXCEPTION_EXECUTE_HANDLER) { } }
-    CloseSock(&T.tt); CloseSock(&T.tu);
+    CloseSock(&TL.tt); CloseSock(&T.tu);
     TunLock(); T.joinState = 0; T.joinLobby = 0; T.step[0] = 0; TunUnlock();
 }
 
@@ -1265,10 +1322,11 @@ static TunCb g_tunCbs[3] = { { g_tunCbVt, 0, 333, 16 }, { g_tunCbVt, 0, 337, 264
 // lock and are registered on the game thread, possibly before the session thread starts the tunnel thread
 static BOOL CALLBACK TunInitCb(PINIT_ONCE once, PVOID param, PVOID *ctx)
 {
+    for (int i = 0; i < TUN_LINKS; i++) TunLinkReset(&T.k[i]);   // phase 3: every link slot empty
     (void)once; (void)param; (void)ctx;
     InitializeCriticalSection(&g_tunCs);
-    T.mine = T.sesSide = T.bridge = T.tl = T.tu = T.tt = INVALID_SOCKET;
-    T.relayed = -1;
+    TL.mine = TL.sesSide = TL.bridge = T.tl = T.tu = TL.tt = INVALID_SOCKET;
+    TL.relayed = -1;
     return TRUE;
 }
 static void TunInitOnce(void) { InitOnceExecuteOnce(&g_tunOnce, TunInitCb, NULL, NULL); }
@@ -1286,16 +1344,16 @@ static void TunRegisterCallbacks(void)   // game thread, once
 // --- the tunnel thread -------------------------------------------------------------------------------------
 static void ControlPump(void)   // session <-> link control bytes
 {
-    if (!T.up || T.mine == INVALID_SOCKET) return;
-    while (T.outLen) {   // link -> session
-        int k = send(T.mine, T.out, (int)(T.outLen > 65536 ? 65536 : T.outLen), 0);
+    if (!TL.up || TL.mine == INVALID_SOCKET) return;
+    while (TL.outLen) {   // link -> session
+        int k = send(TL.mine, TL.out, (int)(TL.outLen > 65536 ? 65536 : TL.outLen), 0);
         if (k <= 0) { if (WSAGetLastError() == WSAEWOULDBLOCK) break; LinkDown("session socket closed", 1); return; }
-        memmove(T.out, T.out + k, T.outLen - (size_t)k); T.outLen -= (size_t)k;
+        memmove(TL.out, TL.out + k, TL.outLen - (size_t)k); TL.outLen -= (size_t)k;
     }
-    if (!T.outLen && T.outCap > (1u << 20)) OutFree();   // v40: a save went through: give the memory back
-    while (T.qBytes < TUN_MAX_QUEUED) {   // session -> link
+    if (!TL.outLen && TL.outCap > (1u << 20)) OutFree();   // v40: a save went through: give the memory back
+    while (TL.qBytes < TUN_MAX_QUEUED) {   // session -> link
         char buf[TUN_CTL_CHUNK];
-        int k = recv(T.mine, buf, sizeof buf, 0);
+        int k = recv(TL.mine, buf, sizeof buf, 0);
         if (k == 0) { LinkDown("the session ended the connection", 1); return; }
         if (k < 0) { if (WSAGetLastError() != WSAEWOULDBLOCK) LinkDown("session socket error", 1); return; }
         LinkSend(1, buf, k);
@@ -1339,36 +1397,36 @@ static void RelSeqCount(const unsigned char *b, int k)
 
 static void BridgePump(void)   // game -> link
 {
-    if (!T.up || T.bridge == INVALID_SOCKET) return;
+    if (!TL.up || TL.bridge == INVALID_SOCKET) return;
     char buf[65536];
     for (int n = 0; n < 256; n++) {
         struct sockaddr_in from; int fl = sizeof from;
-        int k = recvfrom(T.bridge, buf, sizeof buf, 0, (struct sockaddr *)&from, &fl);
+        int k = recvfrom(TL.bridge, buf, sizeof buf, 0, (struct sockaddr *)&from, &fl);
         if (k <= 0) break;
-        if (T.role == 2 && (!T.haveGame || memcmp(&from, &T.game, sizeof from))) {   // client: the game's socket
-            if (T.haveGame) Log("tunnel: the game's UDP address changed");
-            T.game = from; T.haveGame = 1;
+        if (T.role == 2 && (!TL.haveGame || memcmp(&from, &TL.game, sizeof from))) {   // client: the game's socket
+            if (TL.haveGame) Log("tunnel: the game's UDP address changed");
+            TL.game = from; TL.haveGame = 1;
         }
         if (g_verbose) RelSeqCount((const unsigned char *)buf, k);
         LinkSend(0, buf, k);
     }
 }
 
-static void RelayCheck(void)   // Steam: is the link direct or through a relay (for the page)
+static void RelayCheck(void)   // Steam: is the link direct or through a relay (for the page); each link once a second
 {
-    static double last;
+    static double last[TUN_LINKS];
     double now = NowMs();
-    if (T.kind != TK_STEAM || !T.up || now - last < 1000) return;
-    last = now;
+    if (T.kind != TK_STEAM || !TL.up || now - last[g_tl] < 1000) return;
+    last[g_tl] = now;
     unsigned char info[1024];   // SteamNetConnectionInfo_t is 696 bytes
-    TunIdent id; IdentOf(&id, T.peer);
+    TunIdent id; IdentOf(&id, TL.peer);
     int st = 0;
     __try { st = ST.SessInfo(ST.nm, &id, info, NULL); } __except (EXCEPTION_EXECUTE_HANDLER) { st = 0; }
-    if (st == 4 || st == 5) { T.broken = 1; return; }   // closed by the partner / problem detected locally
+    if (st == 4 || st == 5) { TL.broken = 1; return; }   // closed by the partner / problem detected locally
     if (st != 3) return;   // connected
     unsigned relay; memcpy(&relay, info + 172, 4);   // SteamNetConnectionInfo_t.m_idPOPRelay
     int r = relay != 0;
-    if (r != T.relayed) { Log("tunnel: Steam link is %s", r ? "relayed by Valve" : "direct"); TunLock(); T.relayed = r; TunUnlock(); SesLock(); S.dirty = 1; SesUnlock(); }
+    if (r != TL.relayed) { Log("tunnel: Steam link is %s", r ? "relayed by Valve" : "direct"); TunLock(); TL.relayed = r; TunUnlock(); SesLock(); S.dirty = 1; SesUnlock(); }
 }
 
 // v40: Steam session requests the callback queued. Hosting: only from an individual account in our lobby (the
@@ -1381,7 +1439,7 @@ static void SessReqPump(void)
         uint64_t sid = q[i].u.sid;
         int individual = q[i].type == 16 && ((sid >> 52) & 0xF) == 1;   // k_ESteamNetworkingIdentityType_SteamID, k_EAccountTypeIndividual
         int ok = individual && T.kind == TK_STEAM && ST.ok &&
-                 ((T.role == 1 && T.lobbyState == 2 && IsLobbyMember(sid)) || (T.role == 2 && sid == T.peer));
+                 ((T.role == 1 && T.lobbyState == 2 && IsLobbyMember(sid)) || (T.role == 2 && sid == T.k[0].peer));
         Log("tunnel: Steam session request from %llu: %s", (unsigned long long)sid, ok ? "accepted" : "ignored");
         if (ok) { __try { ST.Accept(ST.nm, &q[i]); } __except (EXCEPTION_EXECUTE_HANDLER) { Log("tunnel: ERROR accepting a Steam session faulted"); } }
     }
@@ -1405,7 +1463,8 @@ static DWORD WINAPI TunnelThread(LPVOID unused)
         TunUnlock();
         if (stop || host || join) {
             // v19: what the session wrote last (its BYE on Leave) goes out before the link closes
-            if (T.up) { ControlPump(); QueueFlushNow(); }
+            for (g_tl = 0; g_tl < TUN_LINKS; g_tl++) if (TL.up) { ControlPump(); QueueFlushNow(); }
+            g_tl = 0;
             if (T.role == 1) HostStop(); else if (T.role == 2) ClientStop();
             T.role = 0; T.kind = TK_NONE;
             if (stop) InterlockedIncrement(&g_tunStops);
@@ -1429,33 +1488,41 @@ static DWORD WINAPI TunnelThread(LPVOID unused)
         if (scan && NowMs() - T.lastFriendScan > 3000) { T.lastFriendScan = NowMs(); FriendScan(); }
         if (scan) OpenScan();   // v29
         LateLobbyPoll();   // v40
-        if (hiRes != T.up) { if (T.up) timeBeginPeriod(1); else timeEndPeriod(1); hiRes = T.up; }
+        int anyUp = LinksUp() > 0;
+        if (hiRes != anyUp) { if (anyUp) timeBeginPeriod(1); else timeEndPeriod(1); hiRes = anyUp; }
 
         if (T.role == 0) { Sleep(50); continue; }
         if (T.kind == TK_STEAM) {
             if (T.role == 1) { HostLobbyPoll(); HostLobbyPublish(); }
             SessReqPump();   // v40
             SteamReceive();
-            RelayCheck();
+            for (g_tl = 0; g_tl < TUN_LINKS; g_tl++) if (TL.up) RelayCheck();
+            g_tl = 0;
         } else if (T.kind == TK_TEST) TestReceive();
         if (T.role == 2 && T.joinState >= 1 && T.joinState <= 2) JoinPoll();
-        BridgePump();
-        ControlPump();
-        QueuePump();
-        if (T.up && T.broken) LinkDown("the Steam session to the partner failed", 0);
-        if (T.up && NowMs() - T.lastRx > 30000) { InterlockedExchange(&g_tunDownWhy, 1); LinkDown("nothing from the partner for 30 s", 1); }
+        for (g_tl = 0; g_tl < TUN_LINKS; g_tl++) {   // phase 3: each player's link
+            if (!TL.up) continue;
+            BridgePump();
+            ControlPump();
+            QueuePump();
+            if (TL.up && TL.broken) LinkDown("the Steam session to the player failed", 0);
+            if (TL.up && NowMs() - TL.lastRx > 30000) { InterlockedExchange(&g_tunDownWhy, 1); LinkDown("nothing from the player for 30 s", 1); }
+        }
+        g_tl = 0;
         // wait a little: for the bridge, the session's socket or the test link. Those wake the select at once, so the
         // game's and the session's outgoing bytes never wait for the timeout; only Steam's incoming messages (polled)
         // and the simulation queue do. v40: 2 ms while linked (was 1): at most 2 ms (1 on average) on a round trip
         // that is 20+ ms over the internet, for half the wake-ups.
         fd_set r; FD_ZERO(&r);
-        if (T.bridge != INVALID_SOCKET) FD_SET(T.bridge, &r);
-        if (T.mine != INVALID_SOCKET) FD_SET(T.mine, &r);
+        for (int i = 0; i < TUN_LINKS; i++) {
+            if (T.k[i].bridge != INVALID_SOCKET) FD_SET(T.k[i].bridge, &r);
+            if (T.k[i].mine != INVALID_SOCKET) FD_SET(T.k[i].mine, &r);
+            if (T.k[i].tt != INVALID_SOCKET) FD_SET(T.k[i].tt, &r);
+        }
         if (T.tu != INVALID_SOCKET) FD_SET(T.tu, &r);
-        if (T.tt != INVALID_SOCKET) FD_SET(T.tt, &r);
         if (T.tl != INVALID_SOCKET) FD_SET(T.tl, &r);
-        struct timeval tv = { 0, T.up ? 2000 : 20000 };
-        if (r.fd_count) select(0, &r, NULL, NULL, &tv); else Sleep(T.up ? 2 : 20);
+        struct timeval tv = { 0, anyUp ? 2000 : 20000 };
+        if (r.fd_count) select(0, &r, NULL, NULL, &tv); else Sleep(anyUp ? 2 : 20);
     }
 #pragma warning(suppress: 4702)
     return 0;
@@ -1499,7 +1566,7 @@ static int TunJoinPoll(SOCKET *s, char *why, size_t wn, char *step, size_t sn)
     TunLock();
     if (step) strcpy_s(step, sn, T.step);
     if (T.joinState == 4) { strcpy_s(why, wn, T.why); r = -1; }
-    else if (T.joinState == 3 && T.sesReady) { *s = T.sesSide; T.sesSide = INVALID_SOCKET; T.sesReady = 0; r = 1; }
+    else if (T.joinState == 3 && T.k[0].sesReady) { *s = T.k[0].sesSide; T.k[0].sesSide = INVALID_SOCKET; T.k[0].sesReady = 0; r = 1; }
     TunUnlock();
     return r;
 }
@@ -1509,7 +1576,8 @@ static SOCKET TunTakeAccepted(void)
     SOCKET s = INVALID_SOCKET;
     if (!g_tunInit) return s;
     TunLock();
-    if (T.role == 1 && T.sesReady) { s = T.sesSide; T.sesSide = INVALID_SOCKET; T.sesReady = 0; }
+    for (int i = 0; i < TUN_LINKS && s == INVALID_SOCKET; i++)   // phase 3: any player's link
+        if (T.role == 1 && T.k[i].sesReady) { s = T.k[i].sesSide; T.k[i].sesSide = INVALID_SOCKET; T.k[i].sesReady = 0; }
     TunUnlock();
     return s;
 }
@@ -1520,7 +1588,8 @@ static void TunGetView(TunView *v)
     memset(v, 0, sizeof *v); v->relayed = -1;
     if (!g_tunInit) return;
     TunLock();
-    v->kind = T.kind; v->lobbyState = T.lobbyState; v->up = T.up; v->bridgePort = T.bridgePort; v->relayed = T.relayed;
+    // phase 3: up = any link; the bridge port and relay are the client's one link (the host's first, for the page)
+    v->kind = T.kind; v->lobbyState = T.lobbyState; v->up = LinksUp() > 0; v->bridgePort = T.k[0].bridgePort; v->relayed = T.k[0].relayed;
     v->inviteSeq = T.inviteSeq; v->inviteLobby = T.inviteLobby; v->lag = T.lag; v->loss = T.loss;
     strcpy_s(v->inviteKey, sizeof v->inviteKey, T.inviteKey);
     strcpy_s(v->code, sizeof v->code, T.code);

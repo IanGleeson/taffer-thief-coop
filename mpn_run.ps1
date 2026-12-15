@@ -2,6 +2,8 @@
 # usage: mpn_run.ps1 <tag> [n=3|4] [quiet] [wait=N] [menu] [test=<name>]
 #   menu (phase 2): the session through the Co-op pages instead: the host hosts, each copy joins with the address and the
 #   host's join key, the host loads File 6 from the page (its save goes to every client). test=<name>: another driven test.
+#   link (with menu, phase 3): the clients join through the tunnel's test link (one PC: loopback instead of Steam), with
+#   its code; each has its own link and game bridge on the host.
 #   pages (with menu): pictures of every copy's Co-op page once all have joined, and the host's Settings page.
 #   stats (with menu test=win): once the host wins, View Stats on every copy and a picture of each stats page.
 #   The host (Steam launch) runs net_host, every other copy (started from the exe) net_client 127.0.0.1:5069, then
@@ -61,6 +63,8 @@ Copy-Item "$SRC\mods-src\_coop\dxgi.dll" "$G\dxgi.dll" -Force
 & python -I -c "import sys; sys.path.insert(0, sys.argv[1]); import build; open(sys.argv[3], 'wb').write(build.content(sys.argv[2]))" "$SRC\mods-src" "$SRC\mods-src\_coop\tests\zz_coop_tests.nut" "$G\res\sq_scripts\zz_coop_tests.nut"
 [System.IO.File]::WriteAllText("$G\res\sq_scripts\zz_coop_testcfg.nut", "::TFC_TEST <- `"$test`";`r`n")
 if ($menu) { Copy-Item "$SRC\mods-src\_coop\tfcoop\local" "$G\local" -Recurse }
+$link = $menu -and ($args -contains 'link')
+if ($link) { [System.IO.File]::WriteAllText("$SG\tfcoop_testlink.txt", "test"); "link: the tunnel's test link" } else { Remove-Item "$SG\tfcoop_testlink.txt" -ErrorAction SilentlyContinue }
 if ($args -contains 'quiet') {
   Copy-Item "$SRC\mods-src\_devtools\sq_scripts\tp_devquiet.nut" "$G\res\sq_scripts\" -Force
   Copy-Item "$SRC\mods-src\_devtools\dbmods\zz_tp_devquiet.dml" "$G\res\dbmods\" -Force
@@ -93,11 +97,12 @@ try {
     "copy $k pid $id"; $pids += $id
     TgP $id waitmenu 30
     if ($menu) {
-      "--- copy $k`: Co-op > Join > 127.0.0.1 $key"
+      $addr = if ($link) { 'TEST-1234-5678' } else { "127.0.0.1 $key" }
+      "--- copy $k`: Co-op > Join > $addr"
       OpenCoop $id; KeyP $id down 1; KeyP $id enter; Start-Sleep -Milliseconds 500
-      TgP $id type "127.0.0.1 $key" | Out-Null
+      TgP $id type $addr | Out-Null
       $markA = tgLogSize "tfcoop_$A.log"; KeyP $id enter
-      WaitLog $id 0 'session: ready - Connected' 15 "copy $k connected"
+      WaitLog $id 0 'session: ready - Connected' 25 "copy $k connected"
       WaitLog $A $markA 'session: ready - .* joined' 8 "host saw copy $k join"
       WaitLog $A 0 "players=$k" 20 "host's game counts $k players"
     } else {
@@ -148,7 +153,7 @@ try {
     if ($txt) {
       [System.IO.File]::WriteAllText("$Q\$tag`_proxy$i`_$id.log", $txt)
       "=== copy $i ($id): key lines (full log $Q\$tag`_proxy$i`_$id.log)"
-      $txt -split "`n" | Where-Object { $_ -match 'players=[0-9]|synch done|Kick|kick|limit|ERROR|np:|np peers t(4|12|20)|seat|engine player|joined|has the save|READY|gone|left|crash|assert' } | Select-Object -First 70
+      $txt -split "`n" | Where-Object { $_ -match 'tunnel: (link|test|game bridge|.*turned)|players=[0-9]|synch done|Kick|kick|limit|ERROR|np:|np peers t(4|12|20)|seat|engine player|joined|has the save|READY|gone|left|crash|assert' } | Select-Object -First 70
     }
     $i++
   }
@@ -156,6 +161,7 @@ try {
   Remove-Item "$G\steam_appid.txt", "$G\dxgi.dll" -Force -ErrorAction SilentlyContinue
   Remove-Item "$G\res" -Recurse -Force -ErrorAction SilentlyContinue
   if ($menu) { Remove-Item "$G\local" -Recurse -Force -ErrorAction SilentlyContinue; Remove-Item "$SG\tfcoop_recent.txt" -Force -ErrorAction SilentlyContinue }
+  Remove-Item "$SG\tfcoop_testlink.txt" -Force -ErrorAction SilentlyContinue
   Remove-Item "$SG\saves\game0020.sav", "$SG\saves\game0021.sav", "$SG\tfcoop_kit*.txt" -Force -ErrorAction SilentlyContinue
   if ($hadGear) { Copy-Item $GEARB $GEAR -Force } else { Remove-Item $GEAR -Force -ErrorAction SilentlyContinue }
   if ((Get-FileHash $TS).Hash -ne $tsHash) { Copy-Item $TSB $TS -Force; "WARNING: the test save CHANGED - restored" } else { "test save unchanged" }
