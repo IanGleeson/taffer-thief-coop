@@ -3,7 +3,8 @@
 // After a handshake that failed only on the campaign, the client's page offers what fixes it (S.fmOffer):
 //   "get"   the host plays a fan mission this PC doesn't have (or has in another version): download it;
 //   "load"  this PC has that same file: load it (the page: mod_fm_list, thief.select_campaign, thief.load_campaign);
-//   "reset" the host plays the original campaign: the page says to load it (main menu > Campaign).
+//   "reset" the host plays the original campaign: load it (the page: thief.select_campaign("The Dark Project"), the name
+//           the game's Campaign list gives it; thief.load_campaign then runs mod_fm_reset, 0x2AADF0).
 // A download is its own connection to the host: the join again (same code or address), with want=fm in our hello.
 // The host doesn't open a session for it: it answers M_FMINFO ("<bytes>\n<file>\n"), then the file in M_FMDATA pieces,
 // then M_FMEND (CRC-32), and the client closes. The client acknowledges what it has written (M_FMACK, every MB): the
@@ -81,17 +82,48 @@ static int FmAlias(char *out, size_t n)
     return 1;
 }
 
+// A refusal over the campaign names a Workshop item by number until Steam's details query answers (a moment later):
+// the session loop (WsPump) then writes the red sentence again with its title. Session thread only.
+static char g_fmWhyMine[300], g_fmWhyTheirs[300];
+static ULONGLONG g_fmWhyUntil;   // 0 = nothing waiting
+
+static int FmTitleKnown(const char *field)   // 1 when the field isn't a Workshop item or Steam has given its title
+{
+    uint64_t id = WsId(field);
+    if (!id) return 1;
+    char t[130]; WsInfo(id, t, sizeof t, NULL);
+    return t[0] != 0;
+}
+
+static void FmWhyPump(void)   // session thread, every pass
+{
+    if (!g_fmWhyUntil) return;
+    if (GetTickCount64() > g_fmWhyUntil) { g_fmWhyUntil = 0; return; }
+    if (!FmTitleKnown(g_fmWhyMine) || !FmTitleKnown(g_fmWhyTheirs)) return;
+    g_fmWhyUntil = 0;
+    char why[400];
+    if (FmSame(g_fmWhyMine, g_fmWhyTheirs, why, sizeof why)) return;
+    SesLock();
+    if (!strcmp(S.phase, "mismatch") && strcmp(S.msg, why)) SesSet("mismatch", "%s", why);
+    SesUnlock();
+}
+
 // Client, a failed handshake (lock not held): the offer for the page when the campaign is the only difference
 static void FmOfferSet(const char *mine, const char *theirs)
 {
     static char a[TFC_MODS_MAX], b[TFC_MODS_MAX];   // session thread only
     char kind[8] = "", label[300] = "", file[128] = "", size[24] = "";
     unsigned long long bytes = 0;
-    int same = 1;
+    int same = 1, fmChecked = 0;   // fmChecked: the refusal is about the campaign (CompareHello's order: proto, exe, fm, mods)
     static const char *const keys[] = { "proto", "exe", "mods" };
-    for (int i = 0; i < 3 && same; i++) { HelloField(mine, keys[i], a, sizeof a); HelloField(theirs, keys[i], b, sizeof b); same = !strcmp(a, b); }
+    for (int i = 0; i < 3 && same; i++) { HelloField(mine, keys[i], a, sizeof a); HelloField(theirs, keys[i], b, sizeof b); same = !strcmp(a, b); if (i == 1) fmChecked = same; }
     char fa[300], fb[300];
     HelloField(mine, "fm", fa, sizeof fa); HelloField(theirs, "fm", fb, sizeof fb);
+    g_fmWhyUntil = 0;
+    if (fmChecked && strcmp(fa, fb) && (!FmTitleKnown(fa) || !FmTitleKnown(fb))) {   // the sentence named an item by number
+        strcpy_s(g_fmWhyMine, sizeof g_fmWhyMine, fa); strcpy_s(g_fmWhyTheirs, sizeof g_fmWhyTheirs, fb);
+        g_fmWhyUntil = GetTickCount64() + 15000;
+    }
     if (same && strcmp(fa, fb)) {
         FmLabel(fb, label, sizeof label);
         char name[300]; strncpy_s(name, sizeof name, fb, _TRUNCATE);
@@ -127,6 +159,22 @@ static void FmOfferSet(const char *mine, const char *theirs)
 }
 
 static void FmPartPath(const char *file, char *out, size_t n) { _snprintf_s(out, n, _TRUNCATE, "%s\\fms\\%s.part", g_gameDir, file); }
+
+// Start-up: .part files a crash or a killed game left in fms\ (a download still going in another copy of the game
+// on this PC is open without sharing, so Windows keeps it)
+static void FmPartsClean(void)
+{
+    char pat[MAX_PATH]; WIN32_FIND_DATAA fd;
+    _snprintf_s(pat, sizeof pat, _TRUNCATE, "%s\\fms\\*.part", g_gameDir);
+    HANDLE h = FindFirstFileA(pat, &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        char path[MAX_PATH]; _snprintf_s(path, sizeof path, _TRUNCATE, "%s\\fms\\%s", g_gameDir, fd.cFileName);
+        if (DeleteFileA(path)) Log("fmget: an unfinished download from an earlier run removed (%s)", fd.cFileName);
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+}
 
 // The current peer's download or upload ends (PeerClear): the file closed, an unfinished download's .part deleted
 static void FmPeerEnd(Peer *p)
@@ -418,6 +466,7 @@ static void WsGetBegin(void)   // session thread
 static void WsPump(void)   // session thread, every pass
 {
     if (InterlockedExchange(&g_wsReq, 0)) WsGetBegin();
+    FmWhyPump();
     {   // a Workshop offer waiting for its title and size (the details query answers after a moment)
         char kind[8], file[128], size[24];
         SesLock(); strcpy_s(kind, sizeof kind, S.fmOffer); strcpy_s(file, sizeof file, S.fmFile); strcpy_s(size, sizeof size, S.fmSize); SesUnlock();

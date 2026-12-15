@@ -517,8 +517,11 @@ end
 
 -- Esc / Back: Settings goes back; inside Host or Join, leave the session; otherwise close the page.
 function coop.back()
+    local st = tfcoop.state or {}
     if coop.mode == "settings" then
         coop.settings_done()
+    elseif coop.mode == "join" and st.role == 2 and (st.phase == "downloading" or st.phase == "fmready") then
+        coop.fm_cancel()   -- campaign check: like the Cancel button
     elseif coop.mode ~= "choose" then
         coop.ask_leave()
     else
@@ -936,11 +939,13 @@ local function now_playing(doc, st)
     end
 end
 
--- v32: the line under the status (coop_note): a notice in red (amber when it is only a heads-up), then a
--- short note ("Co-op is still starting...")
+-- v32: the line under the status (coop_note): a notice in red (amber when it is only a heads-up, the page's own
+-- colour when it only says what happened), then a short note ("Co-op is still starting...")
 local function notice_html()
     local html = ""
-    if tfcoop.notice ~= nil then
+    if tfcoop.notice ~= nil and tfcoop.notice == coop.info_notice then
+        html = esc(tfcoop.notice)
+    elseif tfcoop.notice ~= nil then
         local tag = tfcoop.notice == coop.warn_notice and "coop_warn" or "coop_err"
         html = '<' .. tag .. '>' .. esc(tfcoop.notice) .. '</' .. tag .. '>'
     end
@@ -961,6 +966,19 @@ end
 -- v29: games anyone can join (the host listed them), found by a Steam search every 10 s while the Join page
 -- is open. Friends' games are already listed above, so they are left out here. A game this PC can't join
 -- (other mods, game version or co-op release) is greyed; clicking it says why.
+-- Campaign check: the host's campaign at the start of a list row's value ("" when it is the original one and so is
+-- ours), in amber when it isn't the one loaded here: joining says so and offers what fixes it
+local function camp_text(c, diff)
+    if (c == nil or c == "") and not diff then
+        return ""
+    end
+    local t = (c ~= nil and c ~= "") and esc(c) or "Original campaign"
+    if diff then
+        return '<span class="fair">' .. t .. '</span>, '
+    end
+    return t .. ", "
+end
+
 local function open_games_html(st)
     local state = st.opensearch or 0
     if state < 0 then   -- this Steam has no lobby search
@@ -988,11 +1006,11 @@ local function open_games_html(st)
             end
             if g.why == "" then
                 rows = rows .. '<coop_row onclick="coop.join_to(\'' .. esc(g.a) .. '\', true)">' .. esc(g.n)
-                    .. '<coop_rowval>' .. esc(what) .. ping .. '</coop_rowval></coop_row>'
+                    .. '<coop_rowval>' .. camp_text(g.c, g.cd) .. esc(what) .. ping .. '</coop_rowval></coop_row>'
             else
                 local note = g.own and "your own game" or "can't join"
                 rows = rows .. '<coop_row class="off" onclick="coop.open_why(\'' .. esc(g.a) .. '\')">' .. esc(g.n)
-                    .. '<coop_rowval>' .. esc(what) .. ', ' .. note .. '</coop_rowval></coop_row>'
+                    .. '<coop_rowval>' .. camp_text(g.c, g.cd) .. esc(what) .. ', ' .. note .. '</coop_rowval></coop_row>'
             end
         end
     end
@@ -1045,7 +1063,7 @@ local function fm_offer_html(st)
     elseif st.fmoffer == "load" then
         return '<coop_link onclick="coop.fm_load()">Load ' .. esc(st.fmlabel or "it") .. ' and join again</coop_link>'
     elseif st.fmoffer == "reset" then
-        return "<coop_help>Load the original campaign (main menu > Campaign), then join again.</coop_help>"
+        return '<coop_link onclick="coop.fm_load()">Load the original campaign and join again</coop_link>'
     end
     return ""
 end
@@ -1083,13 +1101,32 @@ function coop.fm_load()
     local st = tfcoop.read_state()
     if st ~= nil and st.fmoffer == "load" and st.fmfile ~= nil and st.fmfile ~= "" then
         coop.fm_switch(st.fmfile)
+    elseif st ~= nil and st.fmoffer == "reset" then
+        coop.fm_switch("")   -- the original campaign
     end
+end
+
+-- Cancel while a fan mission downloads or loads: the download connection closes (its .part goes), the Join page stays.
+-- A Workshop item stays subscribed and Steam finishes it by itself.
+function coop.fm_cancel()
+    local st = tfcoop.read_state() or {}
+    kex.execute("tfcoop_log page: download cancelled")
+    tfcoop.fm_pending = nil
+    kex.execute("tfcoop_leave")
+    coop.mode = "join"
+    if st.fmws then
+        tfcoop.notice = "Download cancelled. You're still subscribed to it on the Steam Workshop, so Steam finishes the download by itself."
+    else
+        tfcoop.notice = "Download cancelled."
+    end
+    coop.info_notice = tfcoop.notice   -- not an error: the page's own colour
+    coop.refresh()
 end
 
 function coop.fm_act(st)
     if st.fmoffer == "get" or st.fmoffer == "wsget" or st.fmoffer == "wsupd" then
         coop.fm_get_click()
-    elseif st.fmoffer == "load" then
+    elseif st.fmoffer == "load" or st.fmoffer == "reset" then
         coop.fm_load()
     end
 end
@@ -1100,9 +1137,13 @@ end
 -- here: that ran inside this page's event and crashed the game (runs fg1, fg4). Whether the load took is asked of the
 -- proxy (tfcoop.fm_current): a Workshop item Steam has only just installed reaches the game's own list a moment later
 -- (with Steam's "download finished"), so it is tried again every two seconds for up to half a minute.
+-- file "" is the original campaign: the Campaign list calls it by the game's name, and loading it resets the fan mission
+-- (thief.load_campaign compares the choice with that name and runs mod_fm_reset).
+local ORIGINAL_CAMPAIGN = "The Dark Project"
+
 function coop.fm_switch(file)
     tfcoop.fm_pending = { file = file, target = tfcoop.join_target, tries = 0, wait = 0 }
-    kex.execute("tfcoop_log page: loading the campaign " .. file .. ", then joining " .. tostring(tfcoop.join_target) .. " again")
+    kex.execute("tfcoop_log page: loading the campaign " .. (file ~= "" and file or ORIGINAL_CAMPAIGN) .. ", then joining " .. tostring(tfcoop.join_target) .. " again")
     coop.fm_try()
 end
 
@@ -1112,13 +1153,14 @@ function coop.fm_try()
         return
     end
     p.tries = p.tries + 1
+    local name = p.file ~= "" and p.file or ORIGINAL_CAMPAIGN
     kex.execute("mod_fm_list")
-    thief.select_campaign(p.file)
+    thief.select_campaign(name)
     thief.load_campaign()
     local cur = tfcoop.fm_current()
     if tfcoop.fm_same(cur, p.file) then
         tfcoop.fm_pending = nil
-        kex.execute("tfcoop_log page: the campaign " .. p.file .. " loaded (try " .. p.tries .. ")")
+        kex.execute("tfcoop_log page: the campaign " .. name .. " loaded (try " .. p.tries .. ")")
         if p.target ~= nil and p.target ~= "" then
             coop.mode = "join"
             kex.execute("tfcoop_join " .. p.target)
@@ -1127,8 +1169,12 @@ function coop.fm_try()
         kex.execute("tfcoop_menureload")
     elseif p.tries >= 15 then
         tfcoop.fm_pending = nil
-        tfcoop.notice = "The fan mission didn't load. Load it from the main menu (Campaign), then join again."
-        kex.execute("tfcoop_log page: the campaign " .. p.file .. " didn't load in " .. p.tries .. " tries (the game has \"" .. tostring(cur) .. "\")")
+        if p.file == "" then
+            tfcoop.notice = "The original campaign didn't load. Load it from the main menu (Campaign), then join again."
+        else
+            tfcoop.notice = "The fan mission didn't load. Load it from the main menu (Campaign), then join again."
+        end
+        kex.execute("tfcoop_log page: the campaign " .. name .. " didn't load in " .. p.tries .. " tries (the game has \"" .. tostring(cur) .. "\")")
     else
         p.wait = 8   -- page ticks (about four a second) until the next try
     end
@@ -1432,7 +1478,7 @@ function coop.refresh()
                     -- v40: a listed game joins at once; any other needs the host's code as well
                     local call = h.open and ("coop.join_to('" .. esc(a) .. "', true)") or ("coop.fill_addr('" .. esc(a) .. "')")
                     lists = lists .. '<coop_row onclick="' .. call .. '">' .. esc(h.n)
-                        .. '<coop_rowval>' .. esc(note) .. '</coop_rowval></coop_row>'
+                        .. '<coop_rowval>' .. camp_text(h.c, h.cd) .. esc(note) .. '</coop_rowval></coop_row>'
                 end
             else   -- v39: from the first frame, not once the proxy reports the search (it pushed Recent down)
                 lists = lists .. '<coop_heading>On this network</coop_heading><coop_help>Looking for hosts...</coop_help>'
@@ -1460,7 +1506,9 @@ function coop.refresh()
         end
         set_html(doc, "coop_extra", extra)
 
-        if connected or busy then
+        if fmget then   -- campaign check: a download stops; the page stays on Join
+            set_buttons(doc, { { "Cancel", "coop.fm_cancel()" } })
+        elseif connected or busy then
             set_buttons(doc, { { "Settings", "coop.settings()" }, { "Leave", "coop.ask_leave()" } })
         else
             set_buttons(doc, {

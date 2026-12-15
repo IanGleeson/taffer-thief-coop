@@ -33,7 +33,8 @@ static struct {
 static CRITICAL_SECTION g_wsLock;
 static INIT_ONCE g_wsOnce = INIT_ONCE_STATIC_INIT;
 // titles and sizes, per id (a details query each, the first time an id is seen)
-static struct { uint64_t id; char title[130]; uint64_t bytes; uint64_t handle, call; int state; } g_wsInfo[8];   // state 0 none, 1 asked, 2 known, 3 failed
+#define WS_INFO_MAX 32   // the open games list can name many items
+static struct { uint64_t id; char title[130]; uint64_t bytes; uint64_t handle, call; int state; } g_wsInfo[WS_INFO_MAX];   // state 0 none, 1 asked, 2 known, 3 failed
 
 static BOOL CALLBACK WsLockInit(PINIT_ONCE once, PVOID p, PVOID *ctx) { (void)once; (void)p; (void)ctx; InitializeCriticalSection(&g_wsLock); return TRUE; }
 
@@ -113,9 +114,11 @@ static void WsInfo(uint64_t id, char *title, size_t tn, uint64_t *bytes)
     if (!id || !WsLoad()) return;
     EnterCriticalSection(&g_wsLock);
     int i, free_ = -1;
-    for (i = 0; i < 8; i++) { if (g_wsInfo[i].id == id) break; if (!g_wsInfo[i].id && free_ < 0) free_ = i; }
-    if (i == 8) {   // first time: ask
-        i = free_ >= 0 ? free_ : 0;
+    for (i = 0; i < WS_INFO_MAX; i++) { if (g_wsInfo[i].id == id) break; if (!g_wsInfo[i].id && free_ < 0) free_ = i; }
+    if (i == WS_INFO_MAX) {   // first time: ask (all slots used: one not waiting for an answer, whose query is released)
+        for (int k = 0; k < WS_INFO_MAX && free_ < 0; k++) if (g_wsInfo[k].state != 1) free_ = k;
+        if (free_ < 0) { LeaveCriticalSection(&g_wsLock); return; }
+        i = free_;
         memset(&g_wsInfo[i], 0, sizeof g_wsInfo[i]);
         g_wsInfo[i].id = id;
         __try {

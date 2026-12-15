@@ -164,7 +164,7 @@ static struct {
     char partnerFile[96];                 // v13: what tfcoop_partner_p<N>.txt last said
     struct { char addr[128]; char name[64]; } recent[TFC_RECENT];
     int nRecent;
-    struct { char addr[64]; char name[64]; int port, busy, open; ULONGLONG seen; } lan[TFC_LAN_MAX];   // v40 open: listed, no code needed
+    struct { char addr[64]; char name[64]; char camp[130]; int port, busy, open, campDiff; ULONGLONG seen; } lan[TFC_LAN_MAX];   // v40 open: listed, no code needed; camp, campDiff: as in the open games list
     int nLan, scanning;
     int stateSeq;
     // requests from the game thread (console commands)
@@ -931,6 +931,25 @@ static void FmLabel(const char *field, char *out, size_t n)
     _snprintf_s(out, n, _TRUNCATE, "the fan mission %s", name);
 }
 
+// Campaign check: an FmField value for a row of the open games or LAN list: "" (the original campaign), "thief-ttm",
+// a Workshop item's title ("Workshop item <id>" until Steam has said it)
+static void FmShort(const char *field, char *out, size_t n)
+{
+    char name[300];
+    strncpy_s(name, sizeof name, field, _TRUNCATE);
+    char *colon = strrchr(name, ':');
+    if (colon) *colon = 0;
+    out[0] = 0;
+    if (!name[0]) return;
+    if (WsId(name)) {
+        char title[130]; WsInfo(WsId(name), title, sizeof title, NULL);
+        if (title[0]) strncpy_s(out, n, title, _TRUNCATE);
+        else _snprintf_s(out, n, _TRUNCATE, "Workshop item %s", name + 9);
+        return;
+    }
+    strncpy_s(out, n, name, _TRUNCATE);
+}
+
 // Campaign check: 1 when both copies play the same campaign; otherwise writes why (the handshake and the open games list).
 // The saves and mission starts the host sends belong to its campaign: another one here would load the wrong maps.
 static int FmSame(const char *mine, const char *theirs, char *why, size_t n)
@@ -1454,10 +1473,11 @@ static void LanAnswer(void)   // host: someone asked "TFCOOP?"
         if (told++ < 5) { char ip[64]; inet_ntop(AF_INET, &from.sin_addr, ip, sizeof ip); Log("session: LAN search from %s (not this network) - not answered", ip); }
         return;
     }
-    char reply[160]; int busy = AcceptRefusal() != NULL, open;   // phase 2: full, or another player is joining
+    char reply[512], fm[300]; int busy = AcceptRefusal() != NULL, open;   // phase 2: full, or another player is joining
+    FmField(fm, sizeof fm);   // campaign check: the asker's list names it
     SesLock(); open = strcmp(S.listing, "listed") == 0;
     // v40: open = listed (joins without the code); the key itself is never in the answer
-    _snprintf_s(reply, sizeof reply, _TRUNCATE, "TFCOOP!%d\t%s\t%d\t%d\t%d", TFC_PROTO, S.myName, TFC_PORT, busy, open);
+    _snprintf_s(reply, sizeof reply, _TRUNCATE, "TFCOOP!%d\t%s\t%d\t%d\t%d\t%s", TFC_PROTO, S.myName, TFC_PORT, busy, open, fm);
     SesUnlock();
     sendto(g_lanHost, reply, (int)strlen(reply), 0, (struct sockaddr *)&from, fl);
 }
@@ -1481,14 +1501,19 @@ static void LanScanSend(void)   // client on the join form: ask the network ever
 
 static void LanScanRecv(void)
 {
-    char buf[200]; struct sockaddr_in from; int fl = sizeof from;
+    char buf[600]; struct sockaddr_in from; int fl = sizeof from;
     int k = recvfrom(g_lanScan, buf, sizeof buf - 1, 0, (struct sockaddr *)&from, &fl);
     if (k <= 0) return;
     buf[k] = 0;
     if (strncmp(buf, "TFCOOP!", 7) != 0) return;
-    char *f[5] = { buf + 7, NULL, NULL, NULL, NULL };
-    for (int i = 1; i < 5; i++) { f[i] = f[i - 1] ? strchr(f[i - 1], '\t') : NULL; if (f[i]) *f[i]++ = 0; }
-    if (!f[1] || !f[2] || !f[3] || !f[4] || atoi(f[0]) != TFC_PROTO) return;   // v40: another co-op version can't be joined
+    char *f[6] = { buf + 7, NULL, NULL, NULL, NULL, NULL };
+    for (int i = 1; i < 6; i++) { f[i] = f[i - 1] ? strchr(f[i - 1], '\t') : NULL; if (f[i]) *f[i]++ = 0; }
+    if (!f[1] || !f[2] || !f[3] || !f[4] || !f[5] || atoi(f[0]) != TFC_PROTO) return;   // v40: another co-op version can't be joined
+    char fm[300], myFm[300], camp[130], scratch[400];   // campaign check: the host's campaign, and whether it is ours
+    strncpy_s(fm, sizeof fm, f[5], _TRUNCATE); CleanText(fm);
+    FmField(myFm, sizeof myFm);
+    FmShort(fm, camp, sizeof camp);
+    int campDiff = !FmSame(myFm, fm, scratch, sizeof scratch);
     char ip[64]; inet_ntop(AF_INET, &from.sin_addr, ip, sizeof ip);
     int loop = strncmp(ip, "127.", 4) == 0;
     SesLock();
@@ -1502,6 +1527,7 @@ static void LanScanRecv(void)
         strncpy_s(S.lan[at].addr, sizeof S.lan[at].addr, ip, _TRUNCATE);
         strncpy_s(S.lan[at].name, sizeof S.lan[at].name, f[1], _TRUNCATE); CleanText(S.lan[at].name);
         S.lan[at].port = atoi(f[2]); S.lan[at].busy = atoi(f[3]); S.lan[at].open = atoi(f[4]); S.lan[at].seen = GetTickCount64();
+        strcpy_s(S.lan[at].camp, sizeof S.lan[at].camp, camp); S.lan[at].campDiff = campDiff;
         S.dirty = 1;
     }
     SesUnlock();
@@ -1581,7 +1607,8 @@ static void WriteState(void)   // session thread; takes the lock itself
             char a[40]; _snprintf_s(a, sizeof a, _TRUNCATE, "steam:%llu", (unsigned long long)og[i].lobby);
             Put(body, sizeof body, "{ "); PutStr(body, sizeof body, "n", og[i].name); PutStr(body, sizeof body, "a", a);
             PutStr(body, sizeof body, "i", og[i].info); PutStr(body, sizeof body, "why", og[i].why);
-            Put(body, sizeof body, "ping = %d, own = %s }, ", og[i].ping, og[i].own ? "true" : "false");
+            PutStr(body, sizeof body, "c", og[i].camp);   // campaign check
+            Put(body, sizeof body, "cd = %s, ping = %d, own = %s }, ", og[i].campDiff ? "true" : "false", og[i].ping, og[i].own ? "true" : "false");
         }
         Put(body, sizeof body, "}, ");
     }
@@ -1668,7 +1695,8 @@ static void WriteState(void)   // session thread; takes the lock itself
     Put(body, sizeof body, "}, scanning = %s, lan = { ", S.scanning ? "true" : "false");
     for (int i = 0; i < S.nLan; i++) {
         Put(body, sizeof body, "{ "); PutStr(body, sizeof body, "a", S.lan[i].addr); PutStr(body, sizeof body, "n", S.lan[i].name);
-        Put(body, sizeof body, "p = %d, busy = %s, open = %s }, ", S.lan[i].port, S.lan[i].busy ? "true" : "false", S.lan[i].open ? "true" : "false");
+        PutStr(body, sizeof body, "c", S.lan[i].camp);
+        Put(body, sizeof body, "cd = %s, p = %d, busy = %s, open = %s }, ", S.lan[i].campDiff ? "true" : "false", S.lan[i].port, S.lan[i].busy ? "true" : "false", S.lan[i].open ? "true" : "false");
     }
     Put(body, sizeof body, "}, cmdseq = %d, cmd = \"%s\", slot = %d, mission = %d, diff = %d, loot = %d, port = %d }\n",
         S.cmdSeq, S.cmd, S.slot, S.mission, S.diff, S.loot, TFC_PORT);
@@ -2567,6 +2595,7 @@ static DWORD WINAPI SessionThread(LPVOID unused)
     SesPaths();
     CleanOldStateFiles();
     DeleteFileA(MS_OUT);   // the menu script another run copied (tfc_fmget.c): made again for this run's campaign and mods
+    FmPartsClean();
     for (int i = 0; i < TFC_MAX_PEERS; i++) { g_peers[i].rx = NULL; PeerClear(&g_peers[i]); }   // phase 2: every slot free
     g_cur = 0;
     SesLock();

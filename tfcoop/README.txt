@@ -28,9 +28,10 @@ PLAYING
   network; they enter the code as well. "Who can join" on the same page
   decides whether strangers can find the game: "players you invite or
   give the code" (the default) keeps it to invites, the code and Steam
-  friends; "anyone, in the open games list" also shows it on every Join
-  page whose player has the same game version, campaign and mods, while
-  there is room, and then no code is needed. "Players in a game, you included" in
+  friends; "anyone, in the open games list" also shows it under Open
+  games on other players' Join pages while there is room, and then no
+  code is needed. A game they can't join (another game version or other
+  mods) is greyed out there. "Players in a game, you included" in
   Settings sets how many can play: 2, 3 or 4 (4 at first); once the game
   is full, anyone else who tries is told so. Once the others have joined,
   choose a save with Load Game or start one with New Game, as usual. The
@@ -181,14 +182,21 @@ PLAYING
   Everyone also plays the same campaign: the original one, or the same
   fan mission, chosen with Campaign on the main menu. A player who loads
   another campaign while the others are connected leaves the co-op game.
+  The open games list and "On this network" name each host's fan
+  mission, in yellow when it isn't the campaign you have loaded.
   When the campaign is all that differs, the Join page helps:
-  - you have the host's fan mission: "Load it and join again" does both;
+  - you have the host's fan mission: "Load the fan mission <name> and
+    join again" does both;
   - you don't: "Download it from the host" fetches it into your fms
     folder, loads it and joins again. For a game you found in the open
-    games list it asks first, as a fan mission brings its own scripts;
+    games list it asks first, as a fan mission brings its own scripts.
+    Cancel stops the download;
   - it's from the Steam Workshop: "Subscribe on the Steam Workshop and
     join again" subscribes you, Steam downloads it, and it loads and
-    joins once it's there ("Update it" when Steam has a newer version).
+    joins once it's there. When Steam has a newer version than yours,
+    the link says "Update it from the Steam Workshop and join again";
+  - the host plays the original campaign: "Load the original campaign
+    and join again".
   A fan mission's own menu look (its main menu background) shows with
   co-op on too.
 

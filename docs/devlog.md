@@ -4,6 +4,13 @@ The working notes behind the mod: what each version does, how it was tested and 
 
 ## Status by step
 
+### Fan missions, stage 1c: the original campaign, campaigns in the lists, Cancel (proxy, menu, harness; 15 December 2026)
+
+- **Original campaign:** the "reset" offer is a link now ("Load the original campaign and join again"). The game's Campaign list calls it by the game's name (0x49C630: "The Dark Project"); `thief.load_campaign` (0x2AADF0) compares the choice with that name and runs `mod_fm_reset`. The page selects that name for file "" (`coop.fm_switch("")`). Run fr1 (`menu joinonly quiet fmB=thief-ttm.kpf fmauto wait=30`): offer reset, loaded on try 1, rejoined, connected.
+- **Lists:** open games rows and "On this network" rows start with the host's campaign (`FmShort`: the file stem or the Workshop title; nothing for the original campaign when it is ours too), in the `fair` colour when it isn't the one loaded here. The LAN answer has a 6th field (the host's FmField). A game whose only difference is the campaign is no longer greyed: joining it gives the offer (before, the click only showed why, so the download from the open games list couldn't be reached). Run fr2 (`campA=thief-ttm.kpf openlist`): both rows "thief-ttm" in yellow.
+- **Workshop title:** a refusal that names a Workshop item by number is written again with its title once the details query answers (`FmWhyPump` in WsPump, 15 s at most, only while the phase is still "mismatch" and only for a refusal about the campaign). Not exercised: in run fr3 the LAN row had already asked for the title, so the first sentence had it. Details cache 8 -> 32 items (a full cache reuses a slot whose query isn't pending).
+- **Downloads:** Cancel (and Esc) during a download or the load after it: the download connection closes, its .part goes, the page stays on Join ("Download cancelled.", a Workshop one: still subscribed). Leftover fms\*.part files are deleted at start-up (a download running in another copy keeps its file: opened without sharing). Run fr4 (`... fmgetas=tfcoop-dltest.kpf fmauto fmcancel`): cancelled 1.5 s in, .part removed, 0 left. Harness: `fmcancel`; `fmB=` seeds saves\<fm> too (the client's menu needs Continue: the first fr1 stalled on it).
+
 ### Fan missions, stage 1b: open-games prompt, menu files, Steam Workshop (proxy, menu, harness; 15 December 2026)
 
 - **Open games:** a download for a game joined from the open games list (or an open LAN game) asks first (dialog_coop_fmget.rml, "Not now" focused; run fh1 with `fmopen`). The transfer panel names the fan mission (no save picture, no player list; fh3).

@@ -107,7 +107,7 @@ $fmSeedDir = $null
 # made (a fan mission's), and puts cam_mod.ini back (loading a campaign writes its "fm" line there).
 $savesDirs0 = @(Get-ChildItem "$SG\saves" -Directory -ErrorAction SilentlyContinue | ForEach-Object { $_.Name })
 $CMI = "$SG\cam_mod.ini"; $CMIB = "$Q\cam_mod.ini.$tag.bak"; Copy-Item $CMI $CMIB -Force; $cmiHash = (Get-FileHash $CMI).Hash
-$fmOpt = @($args | Where-Object { $_ -like 'fm=*' -or $_ -like 'fmA=*' })
+$fmOpt = @($args | Where-Object { $_ -like 'fm=*' -or $_ -like 'fmA=*' -or $_ -like 'fmB=*' })   # fmB: the client's menu needs Continue too
 if ($fmOpt.Count) {
   $d = "$SG\saves\$($fmOpt[0].Substring($fmOpt[0].IndexOf('=') + 1))"
   if (-not (Test-Path $d)) { New-Item -ItemType Directory $d | Out-Null; Copy-Item "$SG\saves\game0005.sav" "$d\game0005.sav"; $fmSeedDir = $d; "fm: made $d with a copy of the test save (Continue on the menu)" }
@@ -271,6 +271,14 @@ try {
     TgP $B type $addr | Out-Null
     $markB = tgLogSize "tfcoop_$B.log"; $markA = tgLogSize "tfcoop_$A.log"
     KeyP $B enter                          # v18: Enter in the field connects (Tab landed on a LAN row)
+    if ($args -contains 'fmcancel') {   # campaign check: Esc while the host's fan mission downloads (as the Cancel button)
+      WaitLog $B $markB 'fmget: downloading ' 20 'client downloading'
+      Start-Sleep -Milliseconds 1200; Shot $B 'client_downloading'
+      KeyP $B esc; Start-Sleep -Milliseconds 1500; Shot $B 'client_cancelled'
+      WaitLog $B $markB 'page: download cancelled' 5 'client cancelled'
+      WaitLog $B $markB 'unfinished download .* removed' 5 'the .part removed'
+      "  .part files left in fms: $(@(Get-ChildItem "$G\fms" -Filter '*.part' -ErrorAction SilentlyContinue).Count)"
+    }
     WaitLog $B $markB 'session: ready - Connected' 15 'client connected'
     WaitLog $A $markA 'session: ready - .* joined' 5 'host saw the join'
     Start-Sleep -Milliseconds 500           # the pages redraw their text

@@ -24,7 +24,7 @@ Experimental. The current version is 0.11.0. Everything has been tested with two
 
 - Thief: The Dark Project Remastered on Steam, the same game version on every PC.
 - The same mods on every PC, in the same order. If anything differs, the Co-op pages say which mods differ.
-- The same campaign on every PC: the original one, or the same fan mission (Campaign on the main menu). A player who loads another campaign while the others are connected leaves the co-op game. When only the campaign differs, the Join page loads the host's fan mission if you have it, downloads it from the host (asking first for a game from the open games list), or subscribes you on the Steam Workshop for a Workshop one, then joins again.
+- The same campaign on every PC: the original one, or the same fan mission (Campaign on the main menu). A player who loads another campaign while the others are connected leaves the co-op game. When only the campaign differs, the Join page loads the host's campaign if you have it, downloads it from the host (asking first for a game from the open games list), or subscribes you on the Steam Workshop for a Workshop one, then joins again. The open games list and the hosts on your network show which fan mission each game plays.
 - Steam running makes joining easiest. Without it, players on the same network find each other by themselves, and over the internet the host forwards port 5069 (the game can ask the router itself: Settings, off at first) or both use a virtual network such as Tailscale or ZeroTier.
 
 ## Installing

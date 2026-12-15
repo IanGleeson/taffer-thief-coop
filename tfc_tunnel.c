@@ -42,6 +42,8 @@ typedef struct {
     uint64_t lobby;
     char name[64], info[200];
     char why[200];   // empty = can join; otherwise why not (different mods, game version, ...)
+    char camp[130];  // campaign check: the host's campaign for the row (FmShort: "" = the original one)
+    int campDiff;    // ... and it isn't the one loaded here: joining says so and offers what fixes it (tfc_fmget.c)
     int ping;        // estimated round trip in ms, -1 unknown
     int own;         // a game hosted by this Steam account (two copies on one PC)
 } TunOpenGame;
@@ -1256,12 +1258,16 @@ static void OpenResult(int count)
             if (g->own) strcpy_s(g->why, sizeof g->why, "Your own game: this Steam account is hosting it.");
             else if (strcmp(proto, myProto)) _snprintf_s(g->why, sizeof g->why, _TRUNCATE, "A different co-op version (the host's %s, yours %s). Both players need the same tfcoop release.", proto, myProto);
             else if (strcmp(exe, myExe)) strcpy_s(g->why, sizeof g->why, "A different game version. Both players need the same Thief update.");
-            else {
-                v = ST.GetLobbyData(ST.mm, id, "fm");   // campaign check: FmSame writes why when they differ
-                if (FmSame(myFm, v ? v : "", g->why, sizeof g->why)) {
-                    v = ST.GetLobbyData(ST.mm, id, "mods");
-                    if (!v || strcmp(v, mine)) ModDiff(mine, v ? v : "", g->why, sizeof g->why);
-                }
+            else {   // campaign check: a game on another campaign stays joinable when the mods match, since joining
+                     // offers the download, the Workshop subscription or the load that fixes it
+                v = ST.GetLobbyData(ST.mm, id, "mods");
+                if (!v || strcmp(v, mine)) ModDiff(mine, v ? v : "", g->why, sizeof g->why);
+            }
+            {
+                char fm[300], scratch[400];
+                v = ST.GetLobbyData(ST.mm, id, "fm"); strncpy_s(fm, sizeof fm, v ? v : "", _TRUNCATE); CleanText(fm);
+                FmShort(fm, g->camp, sizeof g->camp);
+                g->campDiff = !FmSame(myFm, fm, scratch, sizeof scratch);
             }
             n++;
         }
