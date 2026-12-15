@@ -249,8 +249,10 @@ try {
       $ln = (CoopLog $P2) -split "`n" | Where-Object { $_ -match "modshots2: phase $ph .* ready" } | Select-Object -Last 1
       if ($ln -match '\(throw\)') { Start-Sleep -Milliseconds 1200; $r = TgP $P2 rhold 300 } else { Start-Sleep -Milliseconds 1500; $r = TgP $P2 lhold 2500 }
       if ($test -eq 'modshots2g') {   # what the others see at the hit: a burst from player 3, then the host
-        for ($b = 0; $b -lt 8; $b++) { Shot $pids[2] "g3_$b" }
-        for ($b = 0; $b -lt 4; $b++) { Shot $A "g1_$b" }
+        TgP $pids[2] front | Out-Null   # to watch live (user): player 3's window in front the moment player 2 has fired
+        "--- player 3's window in front for 8 s"
+        for ($b = 0; $b -lt 6; $b++) { Shot $pids[2] ("g3_{0:D2}" -f $b) }
+        Start-Sleep -Seconds 7
       }
       Start-Sleep -Milliseconds 2500; $i = 0; foreach ($o in $pids) { Shot $o "ms2_p${ph}_$i"; $i++ }
     }
