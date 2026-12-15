@@ -18,6 +18,7 @@
 // v7 patches the frob pickup gate (41FEB3) and waits 1.5 s after load before the synch.
 // v8 (co-op death): EndMission gate + console commands tfcoop_hold_death / tfcoop_revive for the script.
 // v37: the host can load a save, quick load or restart during a co-op mission; the partner reloads with it (g_reload).
+// v38: on a restart the client restarts too (own briefing and shop). v39: the death hold goes off at every mission end.
 // v6 sends loop message 0x400 from the main loop like System Shock 2 (see LoopExtra).
 // v3 adds a detour (see TfcHook below and tfc_stub.asm) that calls the game's own netman StartSynch
 // once per mission load on the game thread, because Thief never calls it, and logs the synch state.
@@ -3991,7 +3992,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
             OpenLog();
             g_verbose = viaArg || FlagFile("tfcoop_debug.txt");   // v19: before the first lines (the log limit reads it)
             unsigned char *img = (unsigned char *)GetModuleHandleW(NULL);
-            Log("tfcoop proxy v38 loaded (%s), image base %p", viaMod ? "tfcoop mod enabled" : "-multiplayer", img);
+            Log("tfcoop proxy v39 loaded (%s), image base %p", viaMod ? "tfcoop mod enabled" : "-multiplayer", img);
             Log("start-up: Saved Games folder %s", SaveDir());
             int ok = 1;
             // the engine stops at start-up with an error dialog when it mounts a <game>\local that isn't there
