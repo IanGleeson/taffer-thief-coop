@@ -1116,7 +1116,7 @@ function coop.refresh()
                     lan = ""
                 end
                 info = '<coop_code>' .. code .. copy .. '</coop_code>'
-                    .. '<coop_help' .. (lan ~= "" and ' class="two"' or '') .. '>Give the other player this code, or use Invite Friend.' .. lan .. "</coop_help>"
+                    .. '<coop_help' .. (lan ~= "" and ' class="two"' or '') .. '>Give the other players this code, or use Invite Friend.' .. lan .. "</coop_help>"
             else
                 -- v18: the router forward (UPnP) matters here: without Steam an address is the only way in
                 local fwd
@@ -1135,8 +1135,8 @@ function coop.refresh()
                 -- v40: the code is then only the host's key, typed with the address (Copy takes both)
                 local key = (st.key ~= nil and st.key ~= "" and st.listing ~= "listed") and st.key or ""
                 local needs = key ~= "" and "this address and the code beside it. " or "this address. "
-                local why = st.steam and "Steam didn't make the game, so the other player needs " .. needs
-                    or "Steam isn't running, so the other player needs " .. needs
+                local why = st.steam and "Steam didn't make the game, so the other players need " .. needs
+                    or "Steam isn't running, so the other players need " .. needs
                 local keytext = key ~= "" and (' <coop_addr_text>code</coop_addr_text> ' .. esc(key)) or ''
                 info = '<coop_code>' .. esc(addrs) .. ' <coop_addr_text>port ' .. port .. '</coop_addr_text>' .. keytext
                     .. '<coop_link onclick="coop.copy()">Copy</coop_link>' .. copied_html() .. '</coop_code>'
