@@ -242,12 +242,14 @@ try {
   }
   if ($args -contains 'ms2') {   # with test=modshots2: player 2 uses the mod items; every copy logs what it sees of them
     $P2 = $pids[1]; $mkA = tgLogSize "tfcoop_$A.log"
-    $nPh = if ($test -eq 'modshots2g') { 1 } else { 5 }   # 2g: the Sleep Dart phase alone
+    $nPh = if (@('modshots2g', 'modshots2v', 'modshots2e') -contains $test) { 1 } else { 5 }   # 2g / 2v / 2e: one phase alone
     for ($ph = 0; $ph -lt $nPh; $ph++) {
       $mk2 = tgLogSize "tfcoop_$P2.log"
       WaitLog $P2 $mk2 "modshots2: phase $ph .* ready" 40 "phase $ph ready"
       $ln = (CoopLog $P2) -split "`n" | Where-Object { $_ -match "modshots2: phase $ph .* ready" } | Select-Object -Last 1
-      if ($ln -match '\(throw\)') { Start-Sleep -Milliseconds 1200; $r = TgP $P2 rhold 300 } else { Start-Sleep -Milliseconds 1500; $r = TgP $P2 lhold 2500 }
+      # fire: 2.5 s for the bow to come up after the selection (and the vine phase's teleport), then a full 2.5 s draw
+      if ($ln -match '\(throw\)') { Start-Sleep -Milliseconds 1200; $r = TgP $P2 rhold 300 } else { Start-Sleep -Milliseconds 2500; $r = TgP $P2 lhold 2500 }
+      "  phase $ph input: $r"
       if ($test -eq 'modshots2g') {   # what the others see at the hit: a burst from player 3, then the host
         TgP $pids[2] front | Out-Null   # to watch live (user): player 3's window in front the moment player 2 has fired
         "--- player 3's window in front for 8 s"

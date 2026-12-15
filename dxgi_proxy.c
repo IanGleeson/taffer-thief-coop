@@ -3910,21 +3910,40 @@ static void __cdecl NetMsgFromHook(void *msg, void *data, unsigned long long siz
     g_msgFrom = from;
 }
 
-// Client shop names (4-player batch, user-reported): cObjectNetworking::IsProxy (RVA_OBJNET_ISPROXY) answers "proxy"
-// for EVERY archetype (obj < 0) on a client in a network game, and cStoredProperty::Set (0x4CE440 in 1.1.7314) then
-// only forwards a change to the host and never sets it here. In a mission that is harmless (the archetypes come with
-// the host's save), but the client's own briefing and shop run in its own copy of the next mission: the mods' names,
-// descriptions, prices and models set on their archetypes at load were dropped (blank shop rows, skull icons, tip
-// scrolls named "Scroll"). Until this copy has synched into the host's mission, an archetype isn't a proxy here: the
-// change is set locally, and HostedHere (still false) keeps it from being broadcast. That world is replaced by the
-// host's mission right after the shop.
-static volatile long g_archLocalLogs;
+// Archetypes are each copy's own (4-player batch; user-reported client shop, then the Item Looks question). The engine
+// networks property changes on archetypes (obj < 0) like those on world objects: cObjectNetworking::IsProxy
+// (RVA_OBJNET_ISPROXY) answers "proxy" for EVERY archetype on a client, so cStoredProperty::Set (0x4CE440 in 1.1.7314)
+// only forwarded a client's change to the host and never set it here; on the host a change was set and broadcast
+// (listener 0x4CED90 -> RVA_PROPNET_SEND) to every client. Found: (1) a client's own briefing and shop run in its own
+// copy of the next mission, where the mods' names, descriptions, prices and models set on their archetypes at load
+// were dropped (blank shop rows, skull icons, tips named "Scroll"; runs s2-s5); (2) in a mission a client's change
+// reached the host and came back to everyone (run il1: a client's Rope Arrow model changed the host's and its own a
+// moment later) - so every per-player archetype change (Item Looks, ThiefEE's cutscene PickDist on "Physical") leaked
+// to all players. Every copy loads the same game data and runs the same mods with the host's settings, so archetypes
+// are now local everywhere: never a proxy (set here), never sent (RVA_PROPNET_SEND refuses obj < 0). World objects
+// are untouched. Audit: our mods change archetypes only in their load-time setup; T1 Fixed none; ThiefEE through
+// SetLocal (already local) plus that cutscene value. Each refused send is logged (first 40, with the property's name),
+// so a change some mod or the game makes only on one copy shows up in the log.
+static volatile long g_archLocalLogs, g_archSendLogs;
 static const unsigned char ISPROXY_BYTES[5] = { 0x48, 0x89, 0x5C, 0x24, 0x08 };   // mov [rsp+8],rbx
 static int __cdecl IsProxyGate(void *objnet, int obj)   // 1: IsProxy returns false (the trampoline's "use result" 3)
 {
     (void)objnet;
-    if (obj >= 0 || SesRole() != 2 || *(volatile int *)(g_img + RVA_SYNCH_DONE)) return 0;
-    if (InterlockedIncrement(&g_archLocalLogs) == 1) Log("net: archetype changes are set here until the synch (client's own briefing and shop; first: %d)", obj);
+    if (obj >= 0) return 0;
+    if (InterlockedIncrement(&g_archLocalLogs) == 1) Log("net: archetypes are this copy's own (first asked: %d)", obj);
+    return 1;
+}
+static const unsigned char PROPSEND_BYTES[5] = { 0x48, 0x89, 0x5C, 0x24, 0x18 };   // mov [rsp+18h],rbx
+static int __cdecl PropSendGate(unsigned char *pn, int obj, void *value, unsigned flags)   // 1: not sent (returns 0)
+{
+    (void)value;
+    if (obj >= 0) return 0;
+    if (InterlockedIncrement(&g_archSendLogs) <= 40) {
+        char name[17] = "?";
+        __try { const char *n = (const char *)(*(unsigned char **)(pn + 0x10) + 8); memcpy(name, n, 16); name[16] = 0; }
+        __except (EXCEPTION_EXECUTE_HANDLER) { strcpy_s(name, sizeof name, "?"); }
+        Log("net: archetype %d property \"%s\" changed here - not sent (flags 0x%X)", obj, name, flags);
+    }
     return 1;
 }
 
@@ -4383,7 +4402,8 @@ static void InstallCombat(unsigned char *img)   // DllMain, co-op on
     int c = EntryDetour(img + RVA_DMG_NETRECV, DMGR_BYTES, (void *)DmgNetRecv, 0, 2, "combat (forwarded damage)");
     int g = EntryDetour(img + RVA_NETMSG_HANDLE, NMH_BYTES, (void *)NetMsgFromHook, 0, 0, "combat (message sender)");   // 4-player review
     Log("combat: message sender hook %d", g);
-    Log("net: client archetype gate %d", EntryDetour(img + RVA_OBJNET_ISPROXY, ISPROXY_BYTES, (void *)IsProxyGate, 0, 3, "net (archetype proxy)"));
+    Log("net: archetypes local: proxy gate %d, send gate %d", EntryDetour(img + RVA_OBJNET_ISPROXY, ISPROXY_BYTES, (void *)IsProxyGate, 0, 3, "net (archetype proxy)"),
+        EntryDetour(img + RVA_PROPNET_SEND, PROPSEND_BYTES, (void *)PropSendGate, 0, 3, "net (archetype send)"));
     int d = EntryDetour(img + RVA_KO_REACTION, KOR_BYTES, (void *)KoReactionHook, 0, 0, "combat (knockout)");
     int e = EntryDetour(img + RVA_DMG_EVENT, DEV_BYTES, (void *)DmgEventHook, 0, 0, "combat (damage events)");
     int f = EntryDetour(img + RVA_SNEAK_FILTER, SNEAK_BYTES, (void *)SneakHook, 0, 0, "combat (sneak attack)");

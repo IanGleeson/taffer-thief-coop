@@ -1322,6 +1322,31 @@ function TfcEyes3Tick(plr)
     if (me == 1 && t == 26) { TfcSlog("eyes3: done"); TfcTestComplete(); }
 }
 
+// test=archprobe (4-player batch, Item Looks question): in a mission, a client changes an archetype (RopeArrow's
+// ModelName, as Item Looks would for that player alone): does it stick on the client, and does it reach the host?
+function TfcArchProbeTick(plr)
+{
+    local t = ::TfcNet.tick, me = Networking.MyPlayerNum(), a = Object.Named("RopeArrow");
+    if (!a) { if (t == 5) TfcSlog("archprobe: no RopeArrow"); return; }
+    local M = function() { local m = "?"; try { m = Property.Get(a, "ModelName") + ""; } catch (e) { m = "err"; } return m; };
+    if (t == 5 && me == 2) {
+        local before = M(), px = "?";
+        try { px = Networking.IsProxy(a) + ""; } catch (e) { px = "err"; }
+        Property.SetSimple(a, "ModelName", (before == "arrow") ? "tpropear" : "arrow");
+        TfcSlog("archprobe t5: client set RopeArrow ModelName: before '" + before + "', after '" + M() + "' (proxy " + px + ")");
+    }
+    if (t == 9 && me == 1) {   // the other way: the host changes an archetype (the send gate keeps it here)
+        local b = Object.Named("Broadhead");
+        if (b) { Property.SetSimple(b, "SalePrice", 999); TfcSlog("archprobe t9: host set Broadhead SalePrice 999"); }
+    }
+    if (t == 3 || t == 8 || t == 12) {
+        local b = Object.Named("Broadhead"), sp = "?";
+        try { sp = Property.Get(b, "SalePrice") + ""; } catch (e) { sp = "err"; }
+        TfcSlog(format("archprobe t%d: player %d sees RopeArrow ModelName '%s', Broadhead SalePrice %s", t, me, M(), sp));
+    }
+    if (me == 1 && t == 14) { TfcSlog("archprobe: done"); TfcTestComplete(); }
+}
+
 function TfcModShots2Tick(plr)
 {
     local t = ::TfcNet.tick, me = TfcMe();
@@ -2171,6 +2196,7 @@ function TfcHudStart(plr)
     twinpick = { tick = TfcTwinPickTick, err = "twinpick" },
     doorsync = { tick = TfcDoorSyncTick, err = "doorsync" },
     eyes3 = { tick = TfcEyes3Tick, err = "eyes3", log = "slog" },   // 4-player review
+    archprobe = { tick = TfcArchProbeTick, err = "archprobe", log = "slog" },   // 4-player batch: client archetype changes in a mission
     autotool = { tick = TfcAutoToolTick, err = "autotool test" },
     climbreal = { tick = TfcClimbRealTick, err = "climbreal", log = "slog" },
     climbrope = { tick = TfcClimbRopeTick, err = "climbrope", log = "slog" },
