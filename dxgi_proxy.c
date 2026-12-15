@@ -232,8 +232,10 @@ static volatile int g_armed = 1, g_nudged = 0;
 // v20: the time between our StartSynch and the synch's end (both copies loading): a partner lost there left
 // this copy paused for good ("PAUSED" and nothing else)
 static volatile int g_synchWithPeer;     // a partner was connected when this mission's synch began
-static volatile int g_partnerOutPre;     // the partner left for the menus before the synch finished
-static volatile ULONGLONG g_outPreSince; // when they went to the menus (End Game); counted out after 10 s
+static volatile int g_partnerOutPre;     // the partner left for the menus before the synch finished (review 2: every other
+                                         // player is out or in the mission - tfc_session.c SesOutPre, per player)
+static int SesOutPre(ULONGLONG now);     // tfc_session.c (review 2)
+static int SesOutPreLink(void);
 static ULONGLONG g_preStuckSince;        // the partner has been in a mission (or loading one) while we wait
 static int g_preAloneLog;
 static int g_noSynchTest = -1;           // test: TFCOOP_NOSYNCH in this copy's environment
@@ -591,7 +593,7 @@ void TfcHook(void *netFromRdi)
             if (SesRole()) {
                 int players = net ? *(volatile int *)((unsigned char *)net + OFF_NET_PLAYERS) : 0;
                 LinkWrite("start");
-                if (g_partnerOutPre) LinkWrite("out");
+                if (SesOutPreLink()) {}   // review 2: each player counted out ("out <num>"; "out" with one)
                 else if (!SesPeer() && players >= 2) LinkWrite("gone");
             }
         }
@@ -702,11 +704,8 @@ static void PreSynchWatch(unsigned char *img, void *net, int playerObj)
     if (g_nudged || !net || !playerObj || !g_playerSince || !SesRole()) { g_preStuckSince = 0; g_preAloneLog = 0; return; }
     ULONGLONG now = GetTickCount64();
     int players = *(volatile int *)((unsigned char *)net + OFF_NET_PLAYERS);
-    if (!g_partnerOutPre && g_outPreSince && now - g_outPreSince > 10000 && SesPartnerState() == 5) {
-        g_partnerOutPre = 1; g_outPreSince = 0;
-        Log("synch: the partner has been in the menus for 10 s - not waiting for them");
-        LinkWrite("out");
-    }
+    // review 2: per player - one in the menus for 10 s is out; the wait ends once the rest are in the mission
+    if (SesOutPre(now) && !g_partnerOutPre) g_partnerOutPre = 1;
     if (g_partnerOutPre || (!SesPeer() && (players >= 2 || g_synchWithPeer))) {
         static ULONGLONG last;
         if (now - last < 1000) return;
@@ -2067,6 +2066,7 @@ typedef struct {
     const char *climbLast, *swimLast;           // the climb / swim pose playing now (NULL outside the mode)
     ULONGLONG climbMove, swimMove, styleMove;   // when the game last said "locomote" to each picker
     unsigned char prevMode;                     // the ghost's player mode the last time (v36)
+    ULONGLONG seen;                             // review 2: last asked for (a full table gives the stalest slot away)
 } AvSt;
 static AvSt g_avm[AVM_MAX];
 static volatile unsigned long g_avPlayed, g_avmFull;
@@ -2074,15 +2074,20 @@ static volatile unsigned long g_avPlayed, g_avmFull;
 static AvSt *AvStFor(int av, int make)
 {
     if (av <= 0) return NULL;
-    AvSt *freeSlot = NULL;
+    AvSt *freeSlot = NULL, *stale = NULL;
+    ULONGLONG now = GetTickCount64();
     for (int i = 0; i < AVM_MAX; i++) {
-        if (g_avm[i].av == av) return &g_avm[i];
+        if (g_avm[i].av == av) { g_avm[i].seen = now; return &g_avm[i]; }
         if (!g_avm[i].av && !freeSlot) freeSlot = &g_avm[i];
+        if (g_avm[i].av && now - g_avm[i].seen > 5000 && (!stale || g_avm[i].seen < stale->seen)) stale = &g_avm[i];
     }
     if (!make) return NULL;
+    // review 2: a player who joined again leaves their old avatar's slot behind (its ghost asks for it until the game
+    // drops it, up to ~50 s): with no free slot, the one nobody asked for longest (5 s or more) is reused
+    if (!freeSlot && stale) { Log("avatar: motion slot of avatar %d (unused %llu s) goes to avatar %d", stale->av, (now - stale->seen) / 1000, av); freeSlot = stale; }
     if (!freeSlot) { if (++g_avmFull <= 5) Log("ERROR avatar: motion table full (%d avatars) - avatar %d plays the game's own motions", AVM_MAX, av); return NULL; }
     memset(freeSlot, 0, sizeof *freeSlot);
-    freeSlot->av = av;
+    freeSlot->av = av; freeSlot->seen = now;
     return freeSlot;
 }
 // "<avatar> <rest>": that avatar's slot (made if new), *rest = the rest of the line; NULL without an avatar number
@@ -3813,7 +3818,9 @@ static int KoSourceFor(int num)
     typedef int (*F)(void *, int);
     if (num > 0 && srv && NetActive()) __try { av = ((F)(*(void ***)srv)[0xD8 / 8])(srv, num); } __except (EXCEPTION_EXECUTE_HANDLER) { av = 0; }
     if (av) for (int i = 0; i < AVM_MAX; i++) if (g_koSrcs[i].av == av && g_koSrcs[i].src) return g_koSrcs[i].src;
-    if (num > 0) Log("combat: no stand-in for player %d's avatar %d - the first one", num, av);
+    // review 2: a known sender without a stand-in yet (a late joiner's first seconds) gets nobody's: the knockout is
+    // dropped (credited through another player's stand-in it went to them)
+    if (num > 0) { Log("combat: no stand-in for player %d's avatar %d yet - their knockout is dropped", num, av); return 0; }
     return g_koSource;
 }
 static void __cdecl CmdKoSource(const char *arg)  // mission script: the stand-in that sources a player's knockouts
@@ -4156,13 +4163,13 @@ static CreditRule g_creditRules[] = {
     { "DrSRobotsKilled", 1, 8 }, { "DrSBackStabs", 1, 8 }, { "DrAchDetected", 1, 4 }, { "DrAchStealHammerDetected", 1, 4 },
     { "AchEscapeUnseen", 1, 1 },
 };
-static int g_stimN; static ULONGLONG g_stimSince;
+static int g_stimN[9]; static ULONGLONG g_stimSince[9];   // review 2: per sending player (0 = not known)
 static volatile long g_refusedLogs;
 static void Refused(const char *what, const char *name, int a, double b)
 {
     if (InterlockedIncrement(&g_refusedLogs) <= 30) Log("ERROR partner message refused: %s (%s %d %.2f)", what, name, a, b);
 }
-static int StimOk(int obj, int stim, float inten)
+static int StimOk(int obj, int stim, float inten, int num)
 {
     // v41 (review): until the script has sent tfcoop_kosrc there is no stand-in source. That's the mission's start-up,
     // not hostile input: such a knockout is dropped without counting toward the limit, and logged once a session.
@@ -4172,8 +4179,9 @@ static int StimOk(int obj, int stim, float inten)
         return 0;
     }
     ULONGLONG now = GetTickCount64();
-    if (now - g_stimSince > 1000) { g_stimSince = now; g_stimN = 0; }
-    if (++g_stimN > 4) { Refused("knockouts too fast", "obj", obj, inten); return 0; }
+    int q = (num > 0 && num < 9) ? num : 0;
+    if (now - g_stimSince[q] > 1000) { g_stimSince[q] = now; g_stimN[q] = 0; }
+    if (++g_stimN[q] > 4) { Refused("knockouts too fast", "obj", obj, inten); return 0; }
     if (!g_koStim || stim != g_koStim) { Refused("not the Knockout stimulus", "stim", stim, inten); return 0; }
     if (!(inten > 0.0f && inten <= 100.0f)) { Refused("knockout intensity out of range", "obj", obj, inten); return 0; }
     if (obj <= 0) { Refused("no object", "obj", obj, inten); return 0; }
@@ -4200,11 +4208,12 @@ static void CombatTick(void)
 {
     int obj, stim, num; float inten;
     while (SesStimTake(&obj, &stim, &inten, &num)) {
-        if (!StimOk(obj, stim, inten)) continue;
+        if (!StimOk(obj, stim, inten, num)) continue;
         // The source is a stand-in kept at that player's avatar (blamed on it through CulpableFor), never the avatar
         // itself: the knockout's effects strip the source's physics - with a player as the source that player could
         // no longer walk (runs k1/k2), with the avatar its body would go. Phase 2: the sender's own stand-in.
         int src = KoSourceFor(num);
+        if (!src) continue;   // review 2: no stand-in for that player yet (logged)
         void **srv = *(void ***)(g_img + RVA_ACTREACT_SRV);
         if (!srv) { Log("ERROR combat: partner's knockout on %d dropped (no ActReact service)", obj); continue; }
         __try {

@@ -113,9 +113,9 @@ local function partner_name(st)
     end
     return "the other player"
 end
--- phase 2b: "is" for one name, "are" for several ("Player 2 and Player 3")
+-- phase 2b: "is" for one name, "are" for several ("Player 2 and Player 3"); review 2: by the count (a name can hold " and ")
 local function partner_is(st)
-    return (st ~= nil and string.find(tostring(st.peername or ""), " and ", 1, true) ~= nil) and "are" or "is"
+    return (st ~= nil and #(st.peers or {}) > 1) and "are" or "is"
 end
 
 function tfcoop.reload_ask(slot, st)
@@ -802,7 +802,18 @@ function tfcoop.stats_rml(st, waited)
     end
     local others = {}
     for _, o in ipairs(st.others or {}) do
-        others[#others + 1] = { name = (o.n ~= nil and o.n ~= "") and o.n or "Partner", p = tfcoop.stats_parse(o.s), live = o.live or { 0, 0, 0 } }
+        others[#others + 1] = { name = (o.n ~= nil and o.n ~= "") and o.n or "Partner", p = tfcoop.stats_parse(o.s), live = o.live or { 0, 0, 0 }, gone = (o.gone == true) }
+    end
+    -- review 2: a player who left and came back has a live entry too: the old one goes (one column each)
+    for i = #others, 1, -1 do
+        if others[i].gone then
+            for _, q in ipairs(others) do
+                if not q.gone and q.name == others[i].name then
+                    table.remove(others, i)
+                    break
+                end
+            end
+        end
     end
     if #others == 0 and st.pstats ~= nil and st.pstats ~= "" then   -- they left, their numbers kept (the session's last)
         others[1] = { name = (st.peername ~= nil and st.peername ~= "") and st.peername or "Partner", p = tfcoop.stats_parse(st.pstats), live = { 0, 0, 0 } }
@@ -815,8 +826,16 @@ function tfcoop.stats_rml(st, waited)
         for _, q in ipairs(st.peers or {}) do
             if q.n == o.name then here = not q.pg end
         end
-        if st.role == 2 and st.peer then here = true end   -- a client only sees the host's connection
-        o.left = (o.p == nil) and not here
+        if st.role == 2 and st.peer then   -- a client: the host, and whoever is on the host's roster (review 2)
+            here = true
+            if st.roster ~= nil and #st.roster > 0 then
+                here = false
+                for _, r in ipairs(st.roster) do
+                    if r.n == o.name then here = true end
+                end
+            end
+        end
+        o.left = o.gone or ((o.p == nil) and not here)
     end
     local VAL = ' style="width: ' .. ((#others <= 1) and 230 or (#others == 2) and 190 or 160) .. 'dp;"'
     local function yn(v) return (v or 0) ~= 0 and "Yes" or "No" end
