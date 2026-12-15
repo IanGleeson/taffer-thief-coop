@@ -3868,7 +3868,7 @@ static void __cdecl FxDispatchHook(unsigned char *table, unsigned idx, unsigned 
             __except (EXCEPTION_EXECUTE_HANDLER) { g_koAirAt = 0; }
         }
         SesStimSend(target, stim, inten);
-        Log("combat: our knockout on %d (stimulus %d, %.2f, by %d) goes to its owner", target, stim, inten, src);
+        Log("combat: our knockout on %d (stimulus %d, %.4f, by %d) goes to its owner", target, stim, inten, src);
     } __except (EXCEPTION_EXECUTE_HANDLER) {}
 }
 
@@ -4183,7 +4183,9 @@ static int StimOk(int obj, int stim, float inten, int num)
     if (now - g_stimSince[q] > 1000) { g_stimSince[q] = now; g_stimN[q] = 0; }
     if (++g_stimN[q] > 4) { Refused("knockouts too fast", "obj", obj, inten); return 0; }
     if (!g_koStim || stim != g_koStim) { Refused("not the Knockout stimulus", "stim", stim, inten); return 0; }
-    if (!(inten > 0.0f && inten <= 100.0f)) { Refused("knockout intensity out of range", "obj", obj, inten); return 0; }
+    // review 2: 0 is a real knockout - the sender's game had already picked the Knockout effect for it (run r2g: a
+    // blackjack swing came as 0.0000 and was refused, the next as ~0 went through). NaN fails both tests.
+    if (!(inten >= 0.0f && inten <= 100.0f)) { Refused("knockout intensity out of range", "obj", obj, inten); return 0; }
     if (obj <= 0) { Refused("no object", "obj", obj, inten); return 0; }
     int ai = 0, proxy = 1;
     __try { ai = ((int (*)(int))(g_img + RVA_IS_AI))(obj); proxy = IsProxyObj(obj); } __except (EXCEPTION_EXECUTE_HANDLER) { ai = 0; }
@@ -4219,7 +4221,7 @@ static void CombatTick(void)
         __try {
             typedef int (*SF)(void *, int, int, float, int);
             int r = ((SF)(*(void ***)srv)[0x30 / 8])(srv, obj, stim, inten, src);
-            Log("combat: the partner's knockout on %d run here (stimulus %d, %.2f, stand-in source %d) -> %d", obj, stim, inten, src, r);
+            Log("combat: the partner's knockout on %d run here (stimulus %d, %.4f, stand-in source %d) -> %d", obj, stim, inten, src, r);
         } __except (EXCEPTION_EXECUTE_HANDLER) { Log("ERROR combat: stimulating %d failed", obj); }
     }
     M05Watch();
