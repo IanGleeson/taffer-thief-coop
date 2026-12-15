@@ -3,7 +3,11 @@
 
    Text roles (v32): four sizes - 44 title, 30 status and big values, 25 body and rows, 20 small print.
    Colours: cream #e8dcc0 / tan #b8ab8c body, grey #857f74 help, amber #f0b040 warning, red #e05a4a error,
-   green #8fd66a all right. */
+   green #8fd66a all right.
+
+   v39: text set through inner_rml is drawn for a frame or two without its font, and text without a font takes no
+   height: a rebuilt block shrank to nothing for that moment and everything under it jumped up and back. Every
+   one-line text block keeps its line's height (min-height = its line-height); fixed rows already did. */
 
 coop_panel {
     position: absolute;
@@ -124,6 +128,7 @@ coop_addr_text {
 /* v32: the host's join code (or address) on a line of its own, big: the one thing read out to the other player */
 coop_code {
     display: block;
+    height: 48dp;   /* v39: the same while its text waits for the font */
     font-size: 30dp;
     line-height: 48dp;
     color: #ffffff;
@@ -203,6 +208,7 @@ coop_rowval {
 /* v32: a section's name over a thin rule (Steam friends, Open games, Recent, the Settings groups, Rules) */
 coop_heading {
     display: block;
+    min-height: 30dp;   /* v39 */
     margin-top: 18dp;
     margin-bottom: 8dp;
     padding-bottom: 4dp;
@@ -242,10 +248,16 @@ coop_lists coop_heading {
 /* v32: small grey print: hints, what a list means, where a search is */
 coop_help {
     display: block;
+    min-height: 30dp;   /* v39 */
     margin-top: 8dp;
     font-size: 20dp;
     line-height: 30dp;
     color: #857f74;
+}
+
+/* v39: the host's two lines under the join code (code, then this PC's network address) */
+coop_help.two {
+    min-height: 60dp;
 }
 
 /* v32: the game's rules as a list (host and client pages): name on the left, choice beside it */
@@ -257,6 +269,7 @@ coop_summary {
 
 coop_sumrow {
     display: block;
+    min-height: 30dp;   /* v39 */
 }
 
 coop_sumkey {
@@ -356,6 +369,7 @@ coop_modtable {
 
 coop_modrow {
     display: block;
+    min-height: 30dp;   /* v39 */
     color: #b8ab8c;
 }
 

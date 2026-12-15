@@ -94,6 +94,7 @@ Copy-Item "$SRC\mods-src\_coop\dxgi.dll" "$G\dxgi.dll" -Force
 [System.IO.File]::WriteAllText("$G\steam_appid.txt", "4200960")
 Remove-Item "$SG\tfcoop_*.log" -ErrorAction SilentlyContinue
 Remove-Item "$SG\tfcoop_last.txt", "$SG\tfcoop_recent.txt" -ErrorAction SilentlyContinue   # empty address field: the run types it
+if ($args -contains 'recentseed') { [System.IO.File]::WriteAllText("$SG\tfcoop_recent.txt", "10.0.0.99`tOld Friend`r`n192.168.1.50:5069`tLAN party`r`n"); "recentseed: two recent hosts (the Join page's Recent list)" }   # v39
 $CFG = "$SG\tp_coop.json"; $CFGB = "$Q\tp_coop.json.$tag.bak"; $hadCfg = Test-Path $CFG; if ($hadCfg) { Copy-Item $CFG $CFGB -Force }   # the Settings page writes it
 # v29 openlist: the host lists its game (open games list); the client's Join page should find it (same account: greyed "your own game")
 if ($args -contains 'openlist') { [System.IO.File]::WriteAllText($CFG, '{ "settings": { "listing": "listed" } }') }
@@ -206,7 +207,9 @@ try {
     }
     foreach ($opt in $args) { if ("$opt" -match '^addr=(.+)$') { $addr = $Matches[1] } }   # addr=: type another address
     "--- client: Co-op > Join > $addr > Connect"
-    OpenCoop $B; KeyP $B down 1; KeyP $B enter; Start-Sleep -Milliseconds 500
+    OpenCoop $B; KeyP $B down 1; KeyP $B enter
+    if ($burst) { Burst $B 'joinburst_' }   # v39: pictures every ~0.1 s after Join
+    Start-Sleep -Milliseconds 500
     Shot $B 'client_form'
     if ($args -contains 'emptyjoin') {   # v32: Enter with nothing typed: the red notice line
       KeyP $B enter; Start-Sleep -Milliseconds 700; Shot $B 'client_empty'
@@ -217,6 +220,7 @@ try {
       Start-Sleep -Milliseconds 800; Shot $B 'client_openlist'
       $ol = (CoopLog $B) -split "`n" | Select-String 'open games|lobby search'; "  client: $($ol -join ' / ')"
     }
+    if ($args -contains 'recentseed') { KeyP $B '14F'; KeyP $B '0E' 40 }   # v39: the seeded last host filled the field: End, then Backspace
     TgP $B type $addr | Out-Null
     $markB = tgLogSize "tfcoop_$B.log"; $markA = tgLogSize "tfcoop_$A.log"
     KeyP $B enter                          # v18: Enter in the field connects (Tab landed on a LAN row)

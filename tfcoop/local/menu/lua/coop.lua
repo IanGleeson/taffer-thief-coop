@@ -1007,8 +1007,9 @@ function coop.refresh()
         show(doc, "coop_join", false)
         if st.role == 1 then
             set_status(doc, esc(st.msg), status_tone(st))
-        else   -- v32: the first moment after Host, before the proxy has started (its line was still empty)
-            set_status(doc, "Setting up the game...")
+        else   -- v32: the first moment after Host, before the proxy has started (its line was still empty). v39: the
+            -- proxy's own words, so the line isn't redrawn (and blank for a frame) when they arrive
+            set_status(doc, "Waiting for a player to join.")
         end
         set_html(doc, "coop_players", players_html(st))
         local addrs = st.addrs
@@ -1028,9 +1029,16 @@ function coop.refresh()
             if not no_steam then
                 local code = have_code and esc(st.code) or '<coop_addr_text>...</coop_addr_text>'
                 local copy = have_code and ('<coop_link onclick="coop.copy_code()">Copy</coop_link>' .. copied_html()) or ''
-                local lan = st.addrs ~= nil and st.addrs ~= "" and (" On your network they can also use " .. esc(st.addrs) .. ".") or ""
+                -- v39: the network address has its own line from the first frame ("..." until the proxy has
+                -- hosted): added to the end of the first line it made that line wrap a moment after Host, a jump
+                local lan = "<br/>On your network they can also use ..."
+                if st.addrs ~= nil and st.addrs ~= "" then
+                    lan = "<br/>On your network they can also use " .. esc(st.addrs) .. "."
+                elseif st.role == 1 then   -- hosting and this PC has no address to give
+                    lan = ""
+                end
                 info = '<coop_code>' .. code .. copy .. '</coop_code>'
-                    .. "<coop_help>Give the other player this code, or use Invite Friend." .. lan .. "</coop_help>"
+                    .. '<coop_help' .. (lan ~= "" and ' class="two"' or '') .. '>Give the other player this code, or use Invite Friend.' .. lan .. "</coop_help>"
             else
                 -- v18: the router forward (UPnP) matters here: without Steam an address is the only way in
                 local fwd
@@ -1181,7 +1189,7 @@ function coop.refresh()
                     lists = lists .. '<coop_row onclick="coop.join_to(\'' .. esc(a) .. '\')">' .. esc(h.n)
                         .. '<coop_rowval>' .. esc(note) .. '</coop_rowval></coop_row>'
                 end
-            elseif st.scanning then
+            else   -- v39: from the first frame, not once the proxy reports the search (it pushed Recent down)
                 lists = lists .. '<coop_heading>On this network</coop_heading><coop_help>Looking for hosts...</coop_help>'
             end
             if st.recent ~= nil and #st.recent > 0 then
