@@ -28,6 +28,19 @@
 
 // ---- helpers shared by the tests ----------------------------------------------------------------------
 
+// 4-player phase 1: the tests are written for two players. "The partner" is the other player's record (with more
+// players, the lowest-numbered one); zz_coop_net.nut has a record per player (::TfcPeers).
+function TfcPartnerPeer()
+{
+    if (!::TfcPeers.len()) try { TfcPeerScan(); } catch (e) { TfcQuiet(e, __WHERE__); }
+    local best = null;
+    foreach (n, P in ::TfcPeers) if (best == null || n < best.num) best = P;
+    return best;
+}
+function TfcPartnerAvatar() { local P = TfcPartnerPeer(); return (P != null) ? P.av : 0; }
+function TfcPartnerAway() { local P = TfcPartnerPeer(); return P != null && P.away; }
+function TfcTestAvTags(what) { local av = TfcPartnerAvatar(); if (av) Debug.Command("tfcoop_avtags", av + " " + what); }
+
 // The AI nearest to `from` (archetype `kind`, never an avatar) that passes ok(i) when given: [id, ft]; [0, 1e9] = none.
 function TfcTestNearest(from, ok = null, kind = "Human")
 {
@@ -1785,20 +1798,20 @@ function TfcAvAnimTick(plr)
     local av = TfcPartnerAvatar();
     if (i >= ::TFC_AVANIM.len() || !av) {
         // an empty list (test=swings: the real game drives the avatar) must not cut off the ready stance (v19)
-        if (i == ::TFC_AVANIM.len()) { if (i > 0) Debug.Command("tfcoop_avtags", "off"); TfcAvAnimSay("done"); }
+        if (i == ::TFC_AVANIM.len()) { if (i > 0) TfcTestAvTags("off"); TfcAvAnimSay("done"); }
         return;
     }
     local kind = ::TFC_AVANIM[i][0], arg = ::TFC_AVANIM[i][1], res = "";
     if (kind == "skinsw" || kind == "skinbw") {   // test=skins: the gallery
         local sk = ::TFC_SKINS[arg.tointeger()], bow = kind == "skinbw";
-        Debug.Command("tfcoop_avtags", "off");
-        TfcAvLook(av, sk, bow ? "bow" : "sword");
-        TfcAvHeld(av, "bow", (bow && sk[3] == sk[2]) ? "bow" : "", 9, "");   // the Hammerite draws the attached bow
-        if (bow) Debug.Command("tfcoop_avtags", "once rangedcombat, withbow");
+        TfcTestAvTags("off");
+        TfcAvLook(TfcPartnerPeer(), sk, bow ? "bow" : "sword");
+        TfcAvHeld(TfcPartnerPeer(), "bow", (bow && sk[3] == sk[2]) ? "bow" : "", 9, "");   // the Hammerite draws the attached bow
+        if (bow) TfcTestAvTags("once rangedcombat, withbow");
         TfcAvAnimSay(format("phase %d %s %s (%s) model %s", i + 1, kind, sk[0], sk[1], bow ? sk[3] : sk[2]));
         return;
     }
-    if (kind != "tags" && kind != "swing" && ["carrybow", "carryhead"].find(::TFC_TEST) == null) Debug.Command("tfcoop_avtags", "off");   // carrybow: the game drives the avatar
+    if (kind != "tags" && kind != "swing" && ["carrybow", "carryhead"].find(::TFC_TEST) == null) TfcTestAvTags("off");   // carrybow: the game drives the avatar
     if (kind == "kogod") {   // knock out the guard nearest the avatar (the real one), note his motion as he falls
         local best = TfcTestNearest(Object.Position(av))[0];
         ActReact.Stimulate(best, Object.Named("Knockout"), 10.0, 0);
@@ -1822,8 +1835,8 @@ function TfcAvAnimTick(plr)
         local w = split(arg, " ");
         foreach (m in A.made) if (Object.Exists(m)) Object.Destroy(m);
         A.made = [];
-        ::TfcAv.applied = "";
-        res = TfcAvLook(av, TfcSkinRow(w[0]), w[1]);
+        TfcPartnerPeer().applied = "";
+        res = TfcAvLook(TfcPartnerPeer(), TfcSkinRow(w[0]), w[1]);
     } else if (kind == "sound") {
         local ok = "?";
         try { ok = Sound.PlaySchemaAtObject(av, Object.Named(arg), av) + ""; } catch (e) { ok = "error " + e; }
@@ -1876,15 +1889,15 @@ function TfcAvAnimTick(plr)
         Debug.Command("tfcoop_attachxf", A.carryLink + " " + xf);
         res = view + " view";
     } else if (kind == "cpose") {   // the partner's carried body posed and placed another way: "<motion>|<attachxf>"
-        local w = split(arg, "|"), T = ::TfcAv;
+        local w = split(arg, "|"), T = TfcPartnerPeer();
         ::TFC_CARRY_POSE = w[0]; ::TFC_CARRY_XF = w[1];
         Debug.Command("tfcoop_pose", T.standin + " " + w[0]);
         try { Physics.DeregisterModel(T.standin); } catch (e) { TfcQuiet(e, __WHERE__); }
         Debug.Command("tfcoop_attachxf", T.carryLink + " " + w[1]);
         res = "stand-in " + T.standin + " link " + T.carryLink;
     } else if (kind == "cxf") {   // the partner's carried body (TfcAvCarryAttach's link) placed another way
-        Debug.Command("tfcoop_attachxf", ::TfcAv.carryLink + " " + arg);
-        res = "carry link " + ::TfcAv.carryLink;
+        Debug.Command("tfcoop_attachxf", TfcPartnerPeer().carryLink + " " + arg);
+        res = "carry link " + TfcPartnerPeer().carryLink;
     } else if (kind == "xf") {
         Debug.Command("tfcoop_attachxf", A.carryLink + " " + arg);
         res = "link " + A.carryLink;
@@ -1899,7 +1912,7 @@ function TfcAvAnimTick(plr)
         res += "attached at joint " + LinkTools.LinkGetData(l, "Joint") + ", AI_Mode " + Property.Get(o, "AI_Mode");
     }
     try {
-        if (kind == "tags") Debug.Command("tfcoop_avtags", arg);
+        if (kind == "tags") TfcTestAvTags(arg);
         else if (kind == "puppet") res = "PlayMotion -> " + Puppet.PlayMotion(av, arg);
         else if (kind == "meshtex" && arg == "copy") {
             Property.CopyFrom(av, "MeshTex", Object.Named("TFC_MeshTexTest"));
@@ -1914,7 +1927,7 @@ function TfcAvAnimTick(plr)
         } else if (kind == "actortags") {
             try { Property.SetSimple(av, "MotActorTagList", arg); } catch (e) { res += "(set: " + e + ") "; }
             res += "possessed " + Property.Possessed(av, "MotActorTagList") + " value " + Property.Get(av, "MotActorTagList");
-            Debug.Command("tfcoop_avtags", "once meleecombat, attack, direction 0");
+            TfcTestAvTags("once meleecombat, attack, direction 0");
         } else if (kind == "attach" || kind == "attachw") {
             foreach (m in A.made) if (Object.Exists(m)) Object.Destroy(m);
             A.made = [];
@@ -2021,6 +2034,48 @@ function TfcHudStart(plr)
 //   start(plr)  once both players are in, tick 8 or later (a name with no entry gets TfcPlaceTest: lever, locker)
 //   tick(plr)   every second; err: its error label, log: "net" (script log, the default), "slog" (proxy log) or "both"
 ::TfcTest <- { tests = {
+    // 4-player research (mpn_run.ps1, console session, every copy loads File 6): engine player number 2 walks the
+    // 8 s cycle, 3 steps aside once more (both clients' spread puts them on one spot); every copy logs each player's
+    // object and position and three Bafford guards every 2 ticks, by the ENGINE's numbers (not TfcMe)
+    // phase 1 (per-player records): each copy also logs its records of the others (TfcPeerScan) every 4 ticks; at t14
+    // player 3 fires a broadhead from its eye by script (shot twins keyed by shooter, on both other copies); at t24
+    // player 2 dies: with onDeath "endMission" (default) the mission fails on every copy (user, 2026-12-15)
+    nplayers = { start = function(plr) {
+        local n = Networking.MyPlayerNum();
+        if (n == 2) { ::TfcNet.walkStep <- 0; SetOneShotTimer("TfcWalk", 0.05); TfcSlog("np: player 2 starts walking"); }
+        if (n == 3) TfcSpreadStep(plr, 0, "np: player 3 steps off player 2's spot", 1);
+    }, tick = function(plr) {
+        local t = ::TfcNet.tick, me = Networking.MyPlayerNum();
+        if (t % 4 == 0) {
+            local r = format("np peers t%d (me %d):", t, me);
+            foreach (P in TfcPeersHere()) r += format(" [%d av %d %s %s%s%s]", P.num, P.av, P.skin, P.weap, P.dead ? " dead" : "", P.live ? " live" : "");
+            foreach (n, P in ::TfcPeers) if (P.away) r += format(" [%d AWAY]", n);
+            TfcSlog(r);
+        }
+        if (t == 14 && me == 3) {
+            local arch = 0, used = "";
+            foreach (nm in ["broadhead", "Broadhead", "ArrowBroadhead"]) if (!arch) { arch = Object.Named(nm); used = nm; }
+            if (!arch) { TfcSlog("np: no broadhead archetype"); }
+            else {
+                local cp = Camera.GetPosition(), f = Object.ObjectToWorld(plr, vector(1, 0, 0)) - Object.Position(plr);
+                local o = Object.BeginCreate(arch);
+                Object.Teleport(o, cp + f, vector(0, 0, Object.Facing(plr).z));
+                Object.EndCreate(o);
+                try { Physics.SetVelocity(o, f * 60.0); } catch (e) { TfcSlog("np: arrow velocity " + e); }
+                TfcSlog("np: player 3 fired " + used + " " + o);
+            }
+        }
+        if (t == 24 && me == 2) { TfcSlog("np: player 2 dies now"); Damage.Damage(plr, 0, 100, 0); }
+        if (t % 2) return;
+        local s = format("np t%d: me %d of %d |", t, me, Networking.NumPlayers());
+        for (local i = 1; i <= 6; i++) {
+            local o = 0;
+            try { o = Networking.PlayerNumToObj(i); } catch (e) { TfcQuiet(e, __WHERE__); }
+            if (o) { local p = Object.Position(o); s += format(" p%d=%d(%.1f %.1f %.1f)", i, o, p.x, p.y, p.z); }
+        }
+        foreach (g in [252, 286, 302]) if (Object.Exists(g)) { local p = Object.Position(g); s += format(" g%d(%.1f %.1f)", g, p.x, p.y); }
+        TfcSlog(s);
+    }, err = "nplayers", log = "slog" },
     walk = { start = function(plr) {
         // avatar test: the client walks itself (pushed by velocity, so physics keeps it on the floor),
         // the host stays put and watches the client's avatar; no input needed

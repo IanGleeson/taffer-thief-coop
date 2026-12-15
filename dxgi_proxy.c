@@ -66,10 +66,11 @@ FWD(SetAppCompatStringPointer)
 FWD(UpdateHMDEmulationStatus)
 
 // v40: the join check is "players < limit" with the host counted (decompiled, devlog v21); System Shock 2 writes its 4
-// for four players in all. Co-op is for two, plus one slot of slack (v41, review): a partner who crashed and joins
-// again isn't refused while the engine still lists their old player. A fourth DirectPlay player is refused by the game
-// itself; the session layer (one partner, S.peer) refuses a second partner anyway.
-#define MAX_PLAYERS      3
+// for four players in all. 4-player research (phase 0, 15 December 2026): 4 players plus one slot of slack (a player
+// who crashed and joins again isn't refused while the engine still lists their old player). The netman has its own
+// limit of 4 (net+0x250, constructor), enough for 4 players but not for that rejoin yet; the session layer (one
+// partner, S.peer) still refuses a second partner from the Co-op page.
+#define MAX_PLAYERS      5
 // RVA_LIMIT_BYTE: session object (RVA_SESSION) + 0x54
 // RVA_LIMIT_CHECK: movzx ecx, byte ptr [rip+...] -> the limit byte
 // net state read for the log (from static analysis of 1.1.7314; meanings partly inferred)
@@ -1256,13 +1257,16 @@ static void EconSync(void)
             if (role || QuestExists(q, "tp_coop_role"))
                 if (!QuestExists(q, "tp_coop_role") || QuestGet(q, "tp_coop_role") != role) QuestPut(q, "tp_coop_role", role, 1);
             int sync = (g_nudged && !g_missionEnded && *(volatile int *)(g_img + RVA_PLAYER_OBJ)) ? 1 : 0;
-            if (inSession || QuestExists(q, "tp_coop_sync"))
+            // 4-player phase 1: also in a network game made without the Co-op page (console net_host / net_client, the
+            // 3- and 4-copy test runs): the script's in-sync checks follow the engine's synch, not the session
+            int netOn = *(volatile int *)(g_img + RVA_NET_ACTIVE) != 0;
+            if (inSession || netOn || QuestExists(q, "tp_coop_sync"))
                 if (!QuestExists(q, "tp_coop_sync") || QuestGet(q, "tp_coop_sync") != sync) QuestPut(q, "tp_coop_sync", sync, 1);
             if (!sync) DustClear("mission over");   // v25: object ids mean nothing in the next mission
             // the HUD's screen pixels per canvas unit (x1000) for the script: DrawSubBitmap clips a bitmap's source
             // rectangle at the bitmap's size in SCREEN pixels, so the script picks letter / arrow sheets no denser
             int hud = HudScale1000();
-            if (hud && (inSession || QuestExists(q, "tp_coop_hudscale")))
+            if (hud && (inSession || netOn || QuestExists(q, "tp_coop_hudscale")))
                 if (!QuestExists(q, "tp_coop_hudscale") || QuestGet(q, "tp_coop_hudscale") != hud) QuestPut(q, "tp_coop_hudscale", hud, 1);
             // v24: Grave Dust can spare one player (tfcoop_dust) - the script uses it when this is 1
             if (g_dustHooks && (inSession || QuestExists(q, "tp_coop_dust")))
@@ -1550,6 +1554,7 @@ static void __cdecl CmdBodyFall(const char *arg);
 static void __cdecl CmdAvTags(const char *arg);
 static void __cdecl CmdClimbTo(const char *arg);   // v30
 static void __cdecl CmdAvStyle(const char *arg);   // v31
+static void __cdecl CmdAvForget(const char *arg);   // 4-player phase 1
 static void InstallLockKnobs(unsigned char *img);   // v35
 static void __cdecl CmdKnob(const char *arg);   // v35
 static void __cdecl CmdAttachXf(const char *arg);
@@ -1574,8 +1579,8 @@ static DarkCmd g_cmds[] = {   // v40: sized by its entries
     { "tfcoop_ids",        5, 0, (void *)CmdIds,       "Co-op (mission script): the Knockout stimulus id", 0xFFFFFFFFull },
     { "tfcoop_melee",      5, 0, (void *)CmdMelee,     "Co-op (mission script): our melee weapons' object ids", 0xFFFFFFFFull },
     { "tfcoop_dust",       5, 0, (void *)CmdDust,      "Co-op (mission script, host): <undead team> <player>[:<undead it hurt>,...] ... - players the undead leave alone", 0xFFFFFFFFull },
-    { "tfcoop_credit",     5, 0, (void *)CmdCredit,    "Co-op (mission script, host): the partner was detected (their stats)", 0xFFFFFFFFull },
-    { "tfcoop_kosrc",      5, 0, (void *)CmdKoSource,  "Co-op (mission script): the stand-in object that sources the partner's knockouts", 0xFFFFFFFFull },
+    { "tfcoop_credit",     5, 0, (void *)CmdCredit,    "Co-op (mission script, host): <flag> [<player number>] - that player was detected (their stats)", 0xFFFFFFFFull },
+    { "tfcoop_kosrc",      5, 0, (void *)CmdKoSource,  "Co-op (mission script): <avatar> <stand-in> - the object that sources that player's knockouts here (0: none)", 0xFFFFFFFFull },
     { "tfcoop_frob",       5, 0, (void *)CmdFrob,      "Co-op (tests): the local player frobs a world object as with the Use button: tfcoop_frob <obj>", 0xFFFFFFFFull },
     { "tfcoop_drop",       0, 0, (void *)CmdDrop,      "Co-op (tests): the local player drops what is in hand, as with the Drop key", 0xFFFFFFFFull },
     { "tfcoop_takeover",   5, 0, (void *)CmdTakeover,  "Co-op (mission script, host): a body the partner picked up stays ours", 0xFFFFFFFFull },
@@ -1585,9 +1590,10 @@ static DarkCmd g_cmds[] = {   // v40: sized by its entries
     { "tfcoop_pose",       5, 0, (void *)CmdPose,      "Co-op (mission script): a creature without AI plays motion tags: tfcoop_pose <obj> <tags>", 0xFFFFFFFFull },
     { "tfcoop_attachxf",   5, 0, (void *)CmdAttachXf,  "Co-op (mission script): placement of a CreatureAttachment: <link> <x> <y> <z> <heading> <pitch> <bank>", 0xFFFFFFFFull },
     { "tfcoop_knob",       5, 0, (void *)CmdKnob,      "Co-op (mission script): the partner's lock knob angle on our copy: tfcoop_knob <lock> <permille>", 0xFFFFFFFFull },
-    { "tfcoop_climbto",    5, 0, (void *)CmdClimbTo,   "Co-op (mission script): the partner's avatar faces <x> <y> while climbing (\"-\" = nothing near)", 0xFFFFFFFFull },
-    { "tfcoop_avtags",     5, 0, (void *)CmdAvTags,    "Co-op (mission script): the partner's avatar plays motion tags: tfcoop_avtags once|hold|off <tags>, seq <once>|<then held>, then <held>", 0xFFFFFFFFull },
-    { "tfcoop_avstyle",    5, 0, (void *)CmdAvStyle,   "Co-op (mission script): how the partner's avatar stands and walks: tfcoop_avstyle carry|bow|off", 0xFFFFFFFFull },
+    { "tfcoop_climbto",    5, 0, (void *)CmdClimbTo,   "Co-op (mission script): <avatar> <x> <y> [rope] - that avatar faces the point while climbing (<avatar> - = nothing near)", 0xFFFFFFFFull },
+    { "tfcoop_avtags",     5, 0, (void *)CmdAvTags,    "Co-op (mission script): an avatar plays motion tags: tfcoop_avtags <avatar> once|hold|off <tags>, seq <once>|<then held>, then <held>", 0xFFFFFFFFull },
+    { "tfcoop_avstyle",    5, 0, (void *)CmdAvStyle,   "Co-op (mission script): how an avatar stands and walks: tfcoop_avstyle <avatar> carry|bow|off", 0xFFFFFFFFull },
+    { "tfcoop_avforget",   5, 0, (void *)CmdAvForget,  "Co-op (mission script): <avatar> - its player left: its motion state goes", 0xFFFFFFFFull },
 };
 
 // The Kex console (kex.execute from the menu's Lua, the ~ console) has its own command list and doesn't
@@ -2002,55 +2008,111 @@ static void __cdecl CmdBodyFall(const char *arg)   // mission script: this body 
     for (int i = 0; i < 16; i++) if (!g_bodyFall[i] || g_bodyFall[i] == o) { g_bodyFall[i] = o; return; }
 }
 
-// Avatar motion tests (v17 research): the partner's avatar (a player ghost) plays the given tags, once (the
-// original picks again when the motion is done) or held (played again each time it ends).
-// v31: "seq <A>|<B>" plays A once, then holds B (the bow: the draw, then the aim); "then <B>" changes what is held
-// after it (or, once B is held, switches to it at once): the aim follows the partner's view while they hold the draw.
-static char g_avTags[128], g_avNext[128];
-static volatile int g_avNew, g_avHold, g_avOnce, g_avKick;
-static volatile unsigned long g_avPlayed;
-static void __cdecl CmdAvTags(const char *arg)
+// Avatar motions. Each other player's avatar (a player ghost) has its own state here (4-player phase 1, 15 December
+// 2026: one global state was for the one partner). The mission script names the avatar first in every command:
+//   tfcoop_avtags <avatar> once|hold|off <tags>, seq <once>|<then held>, then <held>
+//     v17: once = until the motion ends (the game picks again then), hold = played again each time it ends;
+//     v31: seq plays A once, then holds B (the bow: the draw, then the aim); then changes what is held after it (or,
+//     once B is held, switches to it at once): the aim follows the other player's view while they hold the draw.
+//   tfcoop_avstyle <avatar> carry|bow|off   v31: how it stands and walks while it carries a body or holds a bow: the
+//     game's "stand" and "locomote" picks become our motions (make_poses.py: tfccstnd / tfccwalk, tfcbstnd / tfcbwalk);
+//     crouching, jumping and leaning keep the game's own.
+//   tfcoop_climbto <avatar> <x> <y> [rope] | <avatar> -   v30: what it climbs (see ClimbFace)
+//   tfcoop_avforget <avatar>   the player left: the slot is free again
+// The ghost tag picker (GhostTagsHook) looks each player ghost up by its object. Script commands and the picker both
+// run on the game thread.
+#define AVM_MAX 8   // 3 other players, plus old avatars of players who joined again
+typedef struct {
+    int av;                       // the avatar object (0 = a free slot)
+    char tags[128], next[128];    // what plays; what is held after it (seq)
+    int fresh, hold, once, kick;  // a new motion to start; held; played once (kept until it ends); ask the game afresh
+    int style;                    // 0 none, 1 carry, 2 bow
+    const char *styleCur;         // the style's motion playing now (NULL: the game's, or climbing)
+    int climbOn, climbRope;       // facing a climbable (v30); it is a rope or a vine (v36: the rope motions)
+    float climbX, climbY;
+    const char *climbLast, *swimLast;           // the climb / swim pose playing now (NULL outside the mode)
+    ULONGLONG climbMove, swimMove, styleMove;   // when the game last said "locomote" to each picker
+    unsigned char prevMode;                     // the ghost's player mode the last time (v36)
+} AvSt;
+static AvSt g_avm[AVM_MAX];
+static volatile unsigned long g_avPlayed, g_avmFull;
+
+static AvSt *AvStFor(int av, int make)
+{
+    if (av <= 0) return NULL;
+    AvSt *freeSlot = NULL;
+    for (int i = 0; i < AVM_MAX; i++) {
+        if (g_avm[i].av == av) return &g_avm[i];
+        if (!g_avm[i].av && !freeSlot) freeSlot = &g_avm[i];
+    }
+    if (!make) return NULL;
+    if (!freeSlot) { if (++g_avmFull <= 5) Log("ERROR avatar: motion table full (%d avatars) - avatar %d plays the game's own motions", AVM_MAX, av); return NULL; }
+    memset(freeSlot, 0, sizeof *freeSlot);
+    freeSlot->av = av;
+    return freeSlot;
+}
+// "<avatar> <rest>": that avatar's slot (made if new), *rest = the rest of the line; NULL without an avatar number
+static AvSt *AvStArg(const char *arg, const char **rest, const char *cmd)
 {
     const char *p = arg ? arg : "";
     while (*p == ' ') p++;
+    int av = atoi(p);
+    if (av <= 0) { Log("ERROR %s: no avatar object first ('%s')", cmd, arg ? arg : ""); return NULL; }
+    while (*p && *p != ' ') p++;
+    while (*p == ' ') p++;
+    *rest = p;
+    return AvStFor(av, 1);
+}
+
+static void __cdecl CmdAvTags(const char *arg)
+{
+    const char *p;
+    AvSt *m = AvStArg(arg, &p, "tfcoop_avtags");
+    if (!m) return;
     int hold = !strncmp(p, "hold", 4), off = !strncmp(p, "off", 3), seq = !strncmp(p, "seq", 3), then = !strncmp(p, "then", 4);
     while (*p && *p != ' ') p++;
     while (*p == ' ') p++;
     if (off || !*p) {
-        if (g_avTags[0]) g_avKick = 1;   // v31: the game's own pick (or the style's) at once, not when the held motion ends
-        g_avHold = 0; g_avNew = 0; g_avOnce = 0; g_avTags[0] = 0; g_avNext[0] = 0; Log("avatar: motion test off"); return;
+        if (m->tags[0]) m->kick = 1;   // v31: the game's own pick (or the style's) at once, not when the held motion ends
+        m->hold = 0; m->fresh = 0; m->once = 0; m->tags[0] = 0; m->next[0] = 0; Log("avatar: %d motion test off", m->av); return;
     }
     if (then) {
-        if (g_avNext[0]) { strncpy_s(g_avNext, sizeof g_avNext, p, _TRUNCATE); return; }   // a seq queued or still in its first part
-        if (!g_avHold || !strcmp(g_avTags, p)) return;   // nothing held (it was let go), or no change
-        strncpy_s(g_avTags, sizeof g_avTags, p, _TRUNCATE); g_avNew = 1;
+        if (m->next[0]) { strncpy_s(m->next, sizeof m->next, p, _TRUNCATE); return; }   // a seq queued or still in its first part
+        if (!m->hold || !strcmp(m->tags, p)) return;   // nothing held (it was let go), or no change
+        strncpy_s(m->tags, sizeof m->tags, p, _TRUNCATE); m->fresh = 1;
         return;
     }
-    g_avNext[0] = 0;
+    m->next[0] = 0;
     if (seq) {
         const char *bar = strchr(p, '|');
         if (!bar) { Log("avatar: seq without '|': '%s'", p); return; }
-        size_t n = (size_t)(bar - p); if (n > sizeof g_avTags - 1) n = sizeof g_avTags - 1;
-        memcpy(g_avTags, p, n); g_avTags[n] = 0;
-        strncpy_s(g_avNext, sizeof g_avNext, bar + 1, _TRUNCATE);
-        g_avHold = 0; g_avNew = 1;
-        Log("avatar: next motion '%s', then '%s' held", g_avTags, g_avNext);
+        size_t n = (size_t)(bar - p); if (n > sizeof m->tags - 1) n = sizeof m->tags - 1;
+        memcpy(m->tags, p, n); m->tags[n] = 0;
+        strncpy_s(m->next, sizeof m->next, bar + 1, _TRUNCATE);
+        m->hold = 0; m->fresh = 1;
+        Log("avatar: %d next motion '%s', then '%s' held", m->av, m->tags, m->next);
         return;
     }
-    strncpy_s(g_avTags, sizeof g_avTags, p, _TRUNCATE);
-    g_avHold = hold; g_avNew = 1;
-    Log("avatar: next motion '%s' (%s)", g_avTags, hold ? "held" : "once");
+    strncpy_s(m->tags, sizeof m->tags, p, _TRUNCATE);
+    m->hold = hold; m->fresh = 1;
+    Log("avatar: %d next motion '%s' (%s)", m->av, m->tags, hold ? "held" : "once");
 }
 
-// v31: how the partner's avatar stands and walks while it carries a body or holds a bow: the game's "stand" and
-// "locomote" picks become our motions (make_poses.py: tfccstnd / tfccwalk, tfcbstnd / tfcbwalk). Crouching, jumping
-// and leaning keep the game's own.
-static volatile int g_avStyle;   // 0 none, 1 carry, 2 bow
-static const char *g_avStyleCur;   // the style motion the partner's avatar plays now (NULL: the game's, or climbing)
 static void __cdecl CmdAvStyle(const char *arg)
 {
-    int st = !arg ? 0 : !strncmp(arg, "carry", 5) ? 1 : !strncmp(arg, "bow", 3) ? 2 : 0;
-    if (st != g_avStyle) { g_avStyle = st; g_avKick = 1; Log("avatar: style %s", st == 1 ? "carry" : st == 2 ? "bow" : "off"); }
+    const char *p;
+    AvSt *m = AvStArg(arg, &p, "tfcoop_avstyle");
+    if (!m) return;
+    int st = !strncmp(p, "carry", 5) ? 1 : !strncmp(p, "bow", 3) ? 2 : 0;
+    if (st != m->style) { m->style = st; m->kick = 1; Log("avatar: %d style %s", m->av, st == 1 ? "carry" : st == 2 ? "bow" : "off"); }
+}
+
+static void __cdecl CmdAvForget(const char *arg)
+{
+    AvSt *m = AvStFor(arg ? atoi(arg) : 0, 0);
+    if (!m) return;
+    Log("avatar: %d forgotten (its player left)", m->av);
+    memset(m, 0, sizeof *m);
 }
 
 // v17: where an object attached to a creature joint sits. The CreatureAttachment relation ([0x1507D80],
@@ -2485,23 +2547,24 @@ static int AvMotReady(void)
 
 // v30: a climbing partner's avatar faces what it climbs. The engine turns a player ghost to the partner's view, so
 // looking round on a ladder turned the avatar away from it (hands-on run crh2). The mission script sends the
-// nearest ladder or rope to the partner's avatar (tfcoop_climbto x y, or "-"); while the ghost is in climbing mode
+// nearest ladder or rope to each other player's avatar (tfcoop_climbto <avatar> x y, or <avatar> -); while the ghost is in climbing mode
 // its headings are set toward it: a ghost state (received +0x0C, predicted +0x3C) has the heading as a 16-bit angle
 // at +0x1C (0 = +x, counter-clockwise) and its turn rate at +0x1A (steering 0x1918D0). Set in GhostTagsHook (each
 // frame, after the steering) and after every received heartbeat (GhostRecvWrap), so the view never shows through.
-static volatile int g_climbToOn, g_climbRope;   // v36: g_climbRope = what it climbs is a rope (or a vine): the rope motions
-static volatile float g_climbToX, g_climbToY;
 static void __cdecl CmdClimbTo(const char *arg)
 {
+    const char *p;
+    AvSt *m = AvStArg(arg, &p, "tfcoop_climbto");
+    if (!m) return;
     float x = 0, y = 0;
-    if (arg && sscanf_s(arg, "%f %f", &x, &y) == 2) { g_climbToX = x; g_climbToY = y; g_climbToOn = 1; g_climbRope = strstr(arg, "rope") != NULL; }
-    else { g_climbToOn = 0; g_climbRope = 0; }
+    if (sscanf_s(p, "%f %f", &x, &y) == 2) { m->climbX = x; m->climbY = y; m->climbOn = 1; m->climbRope = strstr(p, "rope") != NULL; }
+    else { m->climbOn = 0; m->climbRope = 0; }
 }
-static void ClimbFace(unsigned char *g)
+static void ClimbFace(unsigned char *g, AvSt *m)
 {
-    if (!g_climbToOn || g[OFF_GHOST_MODE] != 3 || !OFF_GSTATE_TURN || !OFF_GSTATE_HEAD) return;   // v41: optional offsets
+    if (!m || !m->climbOn || g[OFF_GHOST_MODE] != 3 || !OFF_GSTATE_TURN || !OFF_GSTATE_HEAD) return;   // v41: optional offsets
     float *pp = (float *)(g + OFF_GHOST_PRED);
-    float dx = g_climbToX - pp[0], dy = g_climbToY - pp[1];
+    float dx = m->climbX - pp[0], dy = m->climbY - pp[1];
     if (dx * dx + dy * dy < 0.0025f) return;   // right on the line: keep what it has
     unsigned short h = (unsigned short)(int)(atan2((double)dy, (double)dx) * (65536.0 / 6.283185307179586));
     unsigned char *ps = g + OFF_GHOST_PRED, *rs = g + OFF_GHOST_RECV;
@@ -2512,7 +2575,6 @@ static void ClimbFace(unsigned char *g)
 typedef char *(*GhostTagsFn)(unsigned char *, int);
 static GhostTagsFn g_ghostTagsOrig;   // the original picker (its first bytes in our trampoline, then a jump back)
 static volatile unsigned long g_climbPoses;
-static const char *g_climbLast, *g_swimLast;   // the climb / swim pose playing now (the game asks every frame; NULL outside the mode)
 
 static ULONG_PTR __cdecl GhostTagsHook(unsigned char *g, int motionDone)
 {
@@ -2526,82 +2588,81 @@ static ULONG_PTR __cdecl GhostTagsHook(unsigned char *g, int motionDone)
         return (ULONG_PTR)g_deadTags;
     }
     if (g[OFF_GHOST_MODE] != 7) {   // not a dead player ghost: the original, unless a motion test runs
+        AvSt *m = AvStFor(*(int *)g, 1);   // this player's own state (4-player phase 1)
+        if (!m) return 0;
         // v36 (review): leaving the water or a ladder / rope asks the game for a fresh pick at once (it asks for the same
         // "stand" / "locomote" there as on land, so the stroke or the climb went on for up to 2 s), and each of the two
         // pickers forgets its last pose outside its own mode (water -> ladder -> water kept the old pose)
-        static unsigned char prevMode;
-        if (g[OFF_GHOST_MODE] != prevMode) { if (prevMode == 2 || prevMode == 3) g_avKick = 1; prevMode = g[OFF_GHOST_MODE]; }
-        if (g[OFF_GHOST_MODE] != 3) g_climbLast = NULL;
-        if (g[OFF_GHOST_MODE] != 2) g_swimLast = NULL;
+        unsigned char mode = g[OFF_GHOST_MODE];
+        if (mode != m->prevMode) { if (m->prevMode == 2 || m->prevMode == 3) m->kick = 1; m->prevMode = mode; }
+        if (mode != 3) m->climbLast = NULL;
+        if (mode != 2) m->swimLast = NULL;
         // v34: swimming or climbing, the water's / ladder's motions win over the script's (the sword's ready stance
         // would stand the swimmer upright); what the script holds comes back on land
-        if ((g[OFF_GHOST_MODE] == 2 || g[OFF_GHOST_MODE] == 3) && AvMotReady()) { g_avNew = 0; g_avOnce = 0; g_avNext[0] = 0; }
-        else if (g_avNew) {
-            g_avNew = 0;
-            if (++g_avPlayed <= 200) Log("avatar: %d plays '%s' (motion done %d)", *(int *)g, g_avTags, motionDone);
-            g_avOnce = !g_avHold;
-            return (ULONG_PTR)g_avTags;
+        if ((mode == 2 || mode == 3) && AvMotReady()) { m->fresh = 0; m->once = 0; m->next[0] = 0; }
+        else if (m->fresh) {
+            m->fresh = 0;
+            if (++g_avPlayed <= 200) Log("avatar: %d plays '%s' (motion done %d)", m->av, m->tags, motionDone);
+            m->once = !m->hold;
+            return (ULONG_PTR)m->tags;
         }
-        if (g_avOnce) {   // keep it until it ends (the original would cut it off with "stand" right away)
+        if (m->once) {   // keep it until it ends (the original would cut it off with "stand" right away)
             if (!motionDone) return 1;
-            g_avOnce = 0;
-            if (g_avNext[0]) {   // v31: seq: now the held part
-                strncpy_s(g_avTags, sizeof g_avTags, g_avNext, _TRUNCATE); g_avNext[0] = 0; g_avHold = 1;
-                if (++g_avPlayed <= 200) Log("avatar: %d holds '%s'", *(int *)g, g_avTags);
-                return (ULONG_PTR)g_avTags;
+            m->once = 0;
+            if (m->next[0]) {   // v31: seq: now the held part
+                strncpy_s(m->tags, sizeof m->tags, m->next, _TRUNCATE); m->next[0] = 0; m->hold = 1;
+                if (++g_avPlayed <= 200) Log("avatar: %d holds '%s'", m->av, m->tags);
+                return (ULONG_PTR)m->tags;
             }
             motionDone = 1;   // v31: the game (or the style) picks now
         }
-        if (g_avHold && g_avTags[0] && g[OFF_GHOST_MODE] != 2 && g[OFF_GHOST_MODE] != 3) return motionDone ? (ULONG_PTR)g_avTags : 1;
+        if (m->hold && m->tags[0] && mode != 2 && mode != 3) return motionDone ? (ULONG_PTR)m->tags : 1;
         // v30: climbing (player mode 3): the original says "stand" or "locomote, climbing"; ours instead
-        if (g[OFF_GHOST_MODE] == 3) ClimbFace(g);   // v30
-        if (AvMotReady() && g[OFF_GHOST_MODE] == 3 && g_ghostTagsOrig) {
+        if (mode == 3) ClimbFace(g, m);   // v30
+        if (AvMotReady() && mode == 3 && g_ghostTagsOrig) {
             const char *o = g_ghostTagsOrig(g, motionDone);
             if (!o) return 1;
             // the game's moving / still flickers while climbing (run crh3: 0.2-0.6 s apart) and every change restarts the
             // motion with a blend: the loop goes on until half a second without "moving"
-            static ULONGLONG lastMove;
             ULONGLONG now = GetTickCount64();
-            if (strstr(o, "locomote")) lastMove = now;
-            int rope = g_climbToOn && g_climbRope;   // v36
-            const char *t = (now - lastMove < 500) ? (rope ? "tfcrope" : "tfcclimb") : (rope ? "tfcropeh" : "tfchang");
-            g_avStyleCur = NULL;   // v31: off the ladder the style's motion starts afresh
-            if (t == g_climbLast && !motionDone) return 1;   // v31 (review): already playing it - the game's moving/still flicker restarted the loop
-            if (t != g_climbLast && ++g_climbPoses <= 200) Log("climb: avatar %d plays '%s' (the game asked '%s')", *(int *)g, t, o);
-            g_climbLast = t;
+            if (strstr(o, "locomote")) m->climbMove = now;
+            int rope = m->climbOn && m->climbRope;   // v36
+            const char *t = (now - m->climbMove < 500) ? (rope ? "tfcrope" : "tfcclimb") : (rope ? "tfcropeh" : "tfchang");
+            m->styleCur = NULL;   // v31: off the ladder the style's motion starts afresh
+            if (t == m->climbLast && !motionDone) return 1;   // v31 (review): already playing it - the game's moving/still flicker restarted the loop
+            if (t != m->climbLast && ++g_climbPoses <= 200) Log("climb: avatar %d plays '%s' (the game asked '%s')", m->av, t, o);
+            m->climbLast = t;
             return (ULONG_PTR)t;
         }
         // v34: swimming (player mode 2): the original says "stand" or "locomote" as on land; ours instead: treading water
         // still, the breaststroke moving. The moving / still flicker is held over as for climbing.
-        if (AvMotReady() && g[OFF_GHOST_MODE] == 2 && g_ghostTagsOrig) {
+        if (AvMotReady() && mode == 2 && g_ghostTagsOrig) {
             const char *o = g_ghostTagsOrig(g, motionDone);
             if (!o) return 1;
-            static ULONGLONG lastMove;
             ULONGLONG now = GetTickCount64();
-            if (strstr(o, "locomote")) lastMove = now;
-            const char *t = (now - lastMove < 500) ? "tfcswim" : "tfctread";
-            g_avStyleCur = NULL;   // out of the water the style's motion starts afresh
-            if (t == g_swimLast && !motionDone) return 1;
-            if (t != g_swimLast && ++g_climbPoses <= 200) Log("swim: avatar %d plays '%s' (the game asked '%s')", *(int *)g, t, o);
-            g_swimLast = t;
+            if (strstr(o, "locomote")) m->swimMove = now;
+            const char *t = (now - m->swimMove < 500) ? "tfcswim" : "tfctread";
+            m->styleCur = NULL;   // out of the water the style's motion starts afresh
+            if (t == m->swimLast && !motionDone) return 1;
+            if (t != m->swimLast && ++g_climbPoses <= 200) Log("swim: avatar %d plays '%s' (the game asked '%s')", m->av, t, o);
+            m->swimLast = t;
             return (ULONG_PTR)t;
         }
         // v31: a style (carrying a body, the bow at rest): the game's stand / walk become ours. A held motion that was
-        // let go (g_avKick) or a style change asks the game for a fresh pick at once.
-        int kick = g_avKick; g_avKick = 0;
-        if (g_avStyle && g_ghostTagsOrig && AvMotReady()) {
+        // let go (kick) or a style change asks the game for a fresh pick at once.
+        int kick = m->kick; m->kick = 0;
+        if (m->style && g_ghostTagsOrig && AvMotReady()) {
             static const char *const stand[3] = { NULL, "tfccstnd", "tfcbstnd" }, *const walk[3] = { NULL, "tfccwalk", "tfcbwalk" };
-            static ULONGLONG lastMove;
             const char *o = g_ghostTagsOrig(g, motionDone || kick);
             if (!o) return 1;
-            if (strstr(o, "crouching") || strstr(o, "jumping") || strstr(o, "leaning") || strstr(o, "climbing")) { g_avStyleCur = NULL; return (ULONG_PTR)o; }
+            if (strstr(o, "crouching") || strstr(o, "jumping") || strstr(o, "leaning") || strstr(o, "climbing")) { m->styleCur = NULL; return (ULONG_PTR)o; }
             ULONGLONG now = GetTickCount64();
-            if (strstr(o, "locomote")) lastMove = now;
+            if (strstr(o, "locomote")) m->styleMove = now;
             // the game's moving / still can flicker at walking pace (as while climbing): still after 0.3 s without moving
-            const char *t = (now - lastMove < 300) ? walk[g_avStyle] : stand[g_avStyle];
-            if (t == g_avStyleCur && !motionDone && !kick) return 1;   // already playing it: no restart
-            if (t != g_avStyleCur && ++g_climbPoses <= 200) Log("avatar: %d plays '%s' (the game asked '%s')", *(int *)g, t, o);
-            g_avStyleCur = t;
+            const char *t = (now - m->styleMove < 300) ? walk[m->style] : stand[m->style];
+            if (t == m->styleCur && !motionDone && !kick) return 1;   // already playing it: no restart
+            if (t != m->styleCur && ++g_climbPoses <= 200) Log("avatar: %d plays '%s' (the game asked '%s')", m->av, t, o);
+            m->styleCur = t;
             return (ULONG_PTR)t;
         }
         if (kick && g_ghostTagsOrig) { const char *o = g_ghostTagsOrig(g, 1); return o ? (ULONG_PTR)o : 1; }
@@ -3420,7 +3481,7 @@ static void __cdecl GhostRecvWrap(int obj, int seq, int standOn, void *msg, shor
     unsigned type = *(unsigned *)(g + OFF_GHOST_TYPE) & 3;
     if (type != 1 && type != 3) return;   // AIs and players (objects bounce and roll: left alone)
     float *recv = (float *)(g + OFF_GHOST_RECV), *pp = (float *)(g + OFF_GHOST_PRED), *pv = (float *)(g + OFF_GHOST_PREDVEL);
-    if (type == 3) ClimbFace(g);   // v30: a climbing partner keeps facing the ladder or rope
+    if (type == 3) ClimbFace(g, AvStFor(obj, 0));   // v30: a climbing player keeps facing the ladder or rope
     if (memcmp(recv, pp, 12) != 0) return;   // an older heartbeat it turned away: the prediction wasn't replaced
     for (int i = 0; i < 3; i++) pp[i] += pv[i] * lead;
     if (++g_recvComp == 1) Log("ghost: first received heartbeat moved on by its age (%.0f ms, obj %d)", lead * 1000.0f, obj);
@@ -3645,17 +3706,32 @@ static int IsProxyObj(int obj)
     return on ? (*(F **)on)[0x38 / 8](on, obj) : 0;
 }
 static int CulpritRoot(int obj) { return obj ? ((int (*)(int))(g_img + RVA_CULPRIT_ROOT))(obj) : 0; }
-static int PartnerAvatar(void)
+// 4-player phase 1: whose avatar obj is - the engine player number of another player (the same on every copy), or 0
+// (not an avatar, or our own player). PlayerNumToObj answers 0 for a number nobody has.
+static int AvatarNum(int obj)
 {
     void **srv = *(void ***)(g_img + RVA_NETWORKING_SRV);
+    if (obj <= 0 || !srv || !NetActive() || obj == *(volatile int *)(g_img + RVA_PLAYER_OBJ)) return 0;
+    typedef int (*F)(void *, int);
+    int me = MyNum();
+    for (int num = 1; num <= AVM_MAX; num++) if (num != me && ((F)(*(void ***)srv)[0xD8 / 8])(srv, num) == obj) return num;
+    return 0;
+}
+// the other players' avatars: how many there are, *only = the avatar when there is exactly one
+static int OtherAvatars(int *only)
+{
+    void **srv = *(void ***)(g_img + RVA_NETWORKING_SRV);
+    *only = 0;
     if (!srv || !NetActive()) return 0;
     typedef int (*F)(void *, int);
-    if (MyNum() != 1) return ((F)(*(void ***)srv)[0xD8 / 8])(srv, 1);
-    // v42: the host takes the highest-numbered player with an avatar - a client who joined again while its old game
-    // was still listed here is player 3 (run rj3)
-    int av = 0, player = *(volatile int *)(g_img + RVA_PLAYER_OBJ);
-    for (int num = 2; num <= 3; num++) { int a = ((F)(*(void ***)srv)[0xD8 / 8])(srv, num); if (a && a != player) av = a; }
-    return av;
+    int me = MyNum(), player = *(volatile int *)(g_img + RVA_PLAYER_OBJ), n = 0;
+    for (int num = 1; num <= AVM_MAX; num++) {
+        if (num == me) continue;
+        int a = ((F)(*(void ***)srv)[0xD8 / 8])(srv, num);
+        if (a && a != player) { n++; *only = a; }
+    }
+    if (n != 1) *only = 0;
+    return n;
 }
 static int IsOwnShot(int obj)
 {
@@ -3679,14 +3755,28 @@ static void __cdecl CmdOwnShot(const char *arg)   // mission script: a shot with
     int o = arg ? atoi(arg) : 0;
     if (o) g_ownShots[InterlockedIncrement(&g_ownShotN) & 63] = o;
 }
-static void __cdecl CmdCredit(const char *arg)    // mission script (host): a flag the partner earned here (seen by an AI)
+static void __cdecl CmdCredit(const char *arg)    // mission script (host): "<flag> [<player number>]" a flag another player earned here (seen by an AI)
 {
-    if (arg && (!strcmp(arg, "DrAchDetected") || !strcmp(arg, "DrAchStealHammerDetected"))) { SesCreditSend(arg, 1); Log("combat: credit to the partner: %s", arg); }
+    char name[40] = ""; int num = 0;
+    if (!arg || sscanf_s(arg, "%39s %d", name, (unsigned)sizeof name, &num) < 1) return;
+    if (!strcmp(name, "DrAchDetected") || !strcmp(name, "DrAchStealHammerDetected")) { SesCreditSend(num, name, 1); Log("combat: credit to player %d: %s", num, name); }
 }
-static void __cdecl CmdKoSource(const char *arg)  // mission script: the stand-in that sources the partner's knockouts
+// 4-player phase 1: one stand-in per other player's avatar ("<avatar> <stand-in>"; 0 = none). g_koSource is the
+// first one: the session has one partner until phase 2 gives each knockout its sender.
+static struct { int av, src; } g_koSrcs[AVM_MAX];
+static void __cdecl CmdKoSource(const char *arg)  // mission script: the stand-in that sources a player's knockouts
 {
-    int o = arg ? atoi(arg) : 0;
-    if (o != g_koSource) { g_koSource = o; Log("combat: knockouts from the partner are sourced by stand-in %d", o); }
+    int av = 0, o = 0;
+    if (!arg || sscanf_s(arg, "%d %d", &av, &o) != 2 || av <= 0) { Log("ERROR tfcoop_kosrc: '%s' is not <avatar> <stand-in>", arg ? arg : ""); return; }
+    int slot = -1;
+    for (int i = 0; i < AVM_MAX; i++) if (g_koSrcs[i].av == av) slot = i;
+    for (int i = 0; i < AVM_MAX && slot < 0; i++) if (!g_koSrcs[i].av) slot = i;
+    if (slot < 0) { Log("ERROR combat: no room for avatar %d's knockout stand-in", av); return; }
+    if (g_koSrcs[slot].src != o) Log("combat: knockouts from avatar %d are sourced by stand-in %d", av, o);
+    g_koSrcs[slot].av = o ? av : 0; g_koSrcs[slot].src = o;
+    int first = 0;
+    for (int i = 0; i < AVM_MAX && !first; i++) if (g_koSrcs[i].av) first = g_koSrcs[i].src;
+    g_koSource = first;
 }
 static void __cdecl CmdIds(const char *arg)       // mission script: "<Knockout stimulus>"
 {
@@ -3753,9 +3843,12 @@ static int __cdecl DmgNetRecv(int victim, int culprit, void *dmg)
 {
     (void)dmg;
     if (culprit) return culprit;
-    int av = 0;
-    __try { av = PartnerAvatar(); } __except (EXCEPTION_EXECUTE_HANDLER) { av = 0; }
+    // 4-player phase 1: the sender isn't known here yet (phase 2): with one other player it is theirs, with more it
+    // stays unblamed
+    int av = 0, n = 0;
+    __try { n = OtherAvatars(&av); } __except (EXCEPTION_EXECUTE_HANDLER) { av = 0; }
     if (av) CombatLog("combat: damage from the other player on %d: blamed on their avatar %d", victim, av, 0);
+    else if (n > 1) CombatLog("combat: damage from another player on %d: %d other players, left unblamed", victim, n, 0);
     return av ? av : culprit;
 }
 
@@ -3864,8 +3957,8 @@ static void __cdecl KoReactionHook(void *ev, int *par)
     (void)ev;
     if (!NetActive() || !par) return;
     __try {
-        int av = PartnerAvatar();
-        if (av && CulpritRoot(par[1]) == av) { SesCreditSend("DrSKnockout", 1); Log("combat: the partner knocked out %d", par[0]); }
+        int num = AvatarNum(CulpritRoot(par[1]));
+        if (num) { SesCreditSend(num, "DrSKnockout", 1); Log("combat: player %d knocked out %d", num, par[0]); }
     } __except (EXCEPTION_EXECUTE_HANDLER) {}
 }
 static void __cdecl DmgEventHook(unsigned char *ev)
@@ -3874,12 +3967,12 @@ static void __cdecl DmgEventHook(unsigned char *ev)
     __try {
         int kind = *(int *)(ev + 0x10), victim = *(int *)(ev + 0x14), culprit = *(int *)(ev + 0x18);
         if (kind != 2 && kind != 4) return;
-        int av = PartnerAvatar();
-        if (!av || CulpritRoot(culprit) != av || victim == av) return;
+        int num = AvatarNum(CulpritRoot(culprit));
+        if (!num || AvatarNum(victim)) return;
         if (!((int (*)(int))(g_img + RVA_IS_AI))(victim)) return;   // guards and other AIs only (no friendly fire)
         if (kind == 2) {
             int amt = **(int **)(ev + 0x20);
-            if (amt > 0) SesCreditSend("DrSDmgDealt", amt);
+            if (amt > 0) SesCreditSend(num, "DrSDmgDealt", amt);
             return;
         }
         const char *stat = "DrSKills";
@@ -3890,8 +3983,8 @@ static void __cdecl DmgEventHook(unsigned char *ev)
             if (prop) got = ((G)(*(void ***)prop)[0xA0 / 8])(prop, victim, &v);
             stat = (got && (v & 1)) ? "DrSInnocent" : (got && (v & 0x10)) ? "DrSRobotsKilled" : "DrSKills";
         }
-        SesCreditSend(stat, 1);
-        Log("combat: the partner killed %d (%s)", victim, stat);
+        SesCreditSend(num, stat, 1);
+        Log("combat: player %d killed %d (%s)", num, victim, stat);
     } __except (EXCEPTION_EXECUTE_HANDLER) {}
 }
 
@@ -3907,8 +4000,9 @@ static void __cdecl SneakHook(int victim, int culprit, int *dmg)
 {
     if (!NetActive() || !dmg || *dmg <= 0 || !culprit || *(volatile int *)(g_img + RVA_DMG_FROMNET)) return;
     __try {
-        int av = PartnerAvatar();
-        if (!av || (culprit != av && CulpritRoot(culprit) != av) || IsProxyObj(victim)) return;   // our own objects only (damage on a proxy stays local)
+        int num = AvatarNum(culprit);
+        if (!num) num = AvatarNum(CulpritRoot(culprit));
+        if (!num || IsProxyObj(victim)) return;   // another player's, on our own objects only (damage on a proxy stays local)
         void **prop = *(void ***)(g_img + RVA_AWARE_PROP);
         int *data = NULL;
         typedef int (*G)(void *, int, int **, int);
@@ -3917,8 +4011,8 @@ static void __cdecl SneakHook(int victim, int culprit, int *dmg)
         if (!data || *data >= 2) return;
         int before = *dmg;
         *dmg = ((*(volatile int *)(g_img + RVA_SNEAK_BONUS) + 100) * *dmg) / 100;
-        SesCreditSend("DrSBackStabs", 1);
-        CombatLog("combat: the partner's sneak attack on %d: %d -> %d", victim, before, *dmg);
+        SesCreditSend(num, "DrSBackStabs", 1);
+        CombatLog("combat: a sneak attack by player %d: %d -> %d", num, before, *dmg);
     } __except (EXCEPTION_EXECUTE_HANDLER) {}
 }
 
@@ -3959,7 +4053,7 @@ static int __cdecl M05EscapeWin(void *self)
 {
     (void)self;
     if (!NetActive() || !SesPeer()) return 0;
-    if (SesRole() == 1) { SesCreditSend("AchEscapeUnseen", 1); Log("ach: Assassins - the host's \"no one saw you leave\" win; the client is told"); return 0; }
+    if (SesRole() == 1) { SesCreditSend(0, "AchEscapeUnseen", 1); Log("ach: Assassins - the host's \"no one saw you leave\" win; the clients are told"); return 0; }
     Log("ach: Assassins - the client's own \"no one saw you leave\" path skipped (the host's copy decides)");
     return 1;   // gate: the original doesn't run (it returns nothing)
 }

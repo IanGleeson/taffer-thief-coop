@@ -58,6 +58,14 @@ CreateArch "Default Avatar" "Default Avatar 4"
 {
 }
 
+CreateArch "Default Avatar" "Default Avatar 5"
+{
+}
+
+CreateArch "Default Avatar" "Default Avatar 6"
+{
+}
+
 // v17: what the partner carries, as seen on this machine: a plain creature (no AI, no sounds) with the carried
 // body's model, posed with the body's own knocked-out motion and attached across the partner avatar's shoulders.
 CreateArch "Object" "TFC_BodyStandIn"

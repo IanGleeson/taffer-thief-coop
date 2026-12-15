@@ -2627,8 +2627,11 @@ static int SesStimTake(int *obj, int *stim, float *inten)
     SesUnlock();
     return got;
 }
-static void SesCreditSend(const char *name, int amount)
+// num: the engine player number the credit is for (0 = every client). 4-player phase 1: the session still has one
+// partner, who gets every credit; phase 2 sends it to that player's own connection.
+static void SesCreditSend(int num, const char *name, int amount)
 {
+    (void)num;
     SesLock();
     if (S.nCreditOut < 32 && strlen(name) < sizeof S.creditOut[0].name) { strcpy_s(S.creditOut[S.nCreditOut].name, sizeof S.creditOut[0].name, name); S.creditOut[S.nCreditOut].amount = amount; S.nCreditOut++; }
     SesUnlock();
