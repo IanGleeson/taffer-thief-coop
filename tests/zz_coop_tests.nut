@@ -1279,6 +1279,32 @@ function TfcMs2Find(arch)
     for (local i = 2; i < 12000; i++) if (Object.Exists(i) && Object.InheritsFrom(i, a) && !Link.AnyExist("Contains", 0, i)) s += format(" %d at %s", i, Object.Position(i) + "");
     return s == "" ? " none" : s;
 }
+// test=eyes3 (4-player review, mpn_run.ps1 n=3 menu mods eyes): players 2 and 3 each throw a Glass Eye. The host
+// keeps a stand-in per client eye (keyed "<num>:<eye>"; before the fix each client's report destroyed the other's).
+// The host logs its stand-ins at t16, t20 and t24: two, with the same ids each time; then ends the mission.
+function TfcEyes3Tick(plr)
+{
+    local t = ::TfcNet.tick, me = Networking.MyPlayerNum();
+    if (me == 2 || me == 3) {
+        if (t == 5) { local a = Object.Named("TP_GlassEye"); if (a) Container.Add(Object.Create(a), plr, 0, 1); else TfcSlog("eyes3: no TP_GlassEye archetype"); }
+        if (t == 7) Object.Teleport(plr, Object.ObjectToWorld(plr, vector(me == 2 ? 6.0 : 3.0, me == 2 ? 0.0 : 4.0, 0)), Object.Facing(plr));
+        if (t == 9) {
+            foreach (l in Link.GetAll("Contains", plr)) { local o = sLink(l).dest; if (Object.InheritsFrom(o, "TP_GlassEye")) { DarkUI.InvSelect(o); break; } }
+            TfcSlog("eyes3: ready (throw)");
+        }
+        if (t == 16) TfcSlog("eyes3 t16: my eyes in the world:" + TfcMs2Find("TP_GlassEye"));
+    }
+    if (me == 1 && (t == 16 || t == 20 || t == 24)) {
+        local s = "", n = 0, a = Object.Named("TP_GlassEye");
+        if (a) for (local i = 2; i < 12000; i++) if (Object.Exists(i) && Object.InheritsFrom(i, a)) {
+            local nm = Object.GetName(i);
+            if (nm != null && nm.find("TP_EyeStandIn_") == 0) { n++; s += " " + i; }
+        }
+        TfcSlog(format("eyes3 t%d: host stand-ins %d:%s", t, n, s));
+    }
+    if (me == 1 && t == 26) { TfcSlog("eyes3: done"); TfcTestComplete(); }
+}
+
 function TfcModShots2Tick(plr)
 {
     local t = ::TfcNet.tick, me = TfcMe();
@@ -2124,6 +2150,7 @@ function TfcHudStart(plr)
     carryk = { tick = TfcCarryKTick, err = "carryk" }, ["carry*"] = {},
     twinpick = { tick = TfcTwinPickTick, err = "twinpick" },
     doorsync = { tick = TfcDoorSyncTick, err = "doorsync" },
+    eyes3 = { tick = TfcEyes3Tick, err = "eyes3", log = "slog" },   // 4-player review
     autotool = { tick = TfcAutoToolTick, err = "autotool test" },
     climbreal = { tick = TfcClimbRealTick, err = "climbreal", log = "slog" },
     climbrope = { tick = TfcClimbRopeTick, err = "climbrope", log = "slog" },

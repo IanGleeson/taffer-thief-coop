@@ -66,7 +66,10 @@ enum { M_HELLO = 1, M_START_SAVE = 2, /* 3 was M_START_MISSION, never sent (v40:
        M_SEAT = 27,       // phase 2 host -> client: int seat (2-4), names the client's files (tfcoop_link_p<seat>.txt, ...)
        M_ME = 28,         // phase 2 client -> host: int, our engine player number (net+0x200), once the game's session has one
        M_ROSTER = 29,     // phase 2 host -> clients: "<num> <seat> <name>\n" per player (the host first): names for the scripts
-       M_PSTATS = 30 };   // phase 2b host -> clients: another client's mission stats, "<seat>\n<name>\n<stats>" (the stats page)
+       M_PSTATS = 30,
+       M_LJOPEN = 31 };   // 4-player batch, host -> the clients already in the game: a player joins our running mission -
+                          // their game lets new players in too (each copy's synch closed it, net+1C8; otherwise a client's
+                          // game ignores the newcomer and the reloaded mission's synch waits for them for good, run b1)   // phase 2b host -> clients: another client's mission stats, "<seat>\n<name>\n<stats>" (the stats page)
 #define TFC_MAX_PEERS    3   // phase 2: clients on the host (4 players); a client has one peer, the host
 enum { R_NONE = 0, R_HOST = 1, R_CLIENT = 2 };
 #define TFC_PRE_HELLO_MAX  16384   // v19: before the handshake passes, nothing bigger than a hello is taken
@@ -1697,6 +1700,13 @@ static void LateJoinAccept(void)   // session thread; g_cur = the joiner
     SesSet("ready", "%s is joining your mission.", name); SesUnlock();
     GameReq(GR_LJ_OPEN, 1);
     LinkWriteAs("joining", name);
+    {   // 4-player batch: the clients already in the game let the joiner's game in too - before the joiner hears "join now"
+        int sv = g_cur, n = 0;
+        for (g_cur = 0; g_cur < TFC_MAX_PEERS; g_cur++)
+            if (g_cur != g_ljPeer && CUR.s != INVALID_SOCKET && CUR.hello) { SendMsg(M_LJOPEN, NULL, 0); n++; }
+        g_cur = sv;
+        if (n) Log("latejoin: %d other player(s) told to let them in too", n);
+    }
     SendMsg(M_NETGO, NULL, 0);
     _snprintf_s(t, sizeof t, _TRUNCATE, "Joining %s's mission. Their game saves it and loads it for both of you.", me);
     SendMsg(M_NOTE, t, (unsigned)strlen(t));
@@ -1781,7 +1791,7 @@ static int MsgAllowed(int type, int peer, int role)
     if (!peer) return 0;
     switch (type) {
     case M_START_SAVE: case M_NOTE: case M_INFO: case M_SETTINGS: case M_FRESH:
-    case M_GEARLOAD: case M_END: case M_CFG: case M_RELOAD: case M_NETGO: case M_SEAT: case M_ROSTER: case M_PSTATS:
+    case M_GEARLOAD: case M_END: case M_CFG: case M_RELOAD: case M_NETGO: case M_SEAT: case M_ROSTER: case M_PSTATS: case M_LJOPEN:
         return role == R_CLIENT;   // from the host
     case M_READY: case M_GEAR: case M_LOADFAIL: case M_ME:
         return role == R_HOST;     // from the client
@@ -1827,6 +1837,11 @@ static void HandleMsg(int type, const char *p, unsigned len)
         memcpy(t, p, m); t[m] = 0;
         for (char *q = t; *q; q++) if ((unsigned char)*q < 32 && *q != '\n') *q = ' ';
         SesLock(); if (strcmp(S.roster, t)) { strcpy_s(S.roster, sizeof S.roster, t); S.dirty = 1; } SesUnlock();
+        return;
+    }
+    if (type == M_LJOPEN) {   // 4-player batch, client: another player joins the host's running mission
+        GameReq(GR_LJ_OPEN, 0);   // the game thread clears net+1C8 (LateJoinTick); our next synch closes it again
+        Log("latejoin: another player joins the host's mission - our game lets them in too");
         return;
     }
     if (type == M_NETGO) {   // v42 client: the game's own session may be joined now (the Co-op page runs net_client)

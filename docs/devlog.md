@@ -4,6 +4,18 @@ The working notes behind the mod: what each version does, how it was tested and 
 
 ## Status by step
 
+### Four players: 3-copy test batch (15 December 2026)
+
+New `mpn_run.ps1` options (menu sessions): `<setting>=<value>` (tp_coop.json for the run, put back), `late` (the last copy joins the running mission), `leave=<n> [leaveat=<s>]` (that player's game killed), `reload [restart]`, `mods` (tptools staged: the branch's tools, not the installed kpf), `eyes` (test=eyes3: players 2 and 3 throw Glass Eyes), `ms2` (test=modshots2), `pick` (test=econ), `next`; `darkscript.log` kept per run. Runs (3 copies, Bafford, File 6):
+- **Late join of a third player - FIXED (proxy):** b1 stranded player 2 (black screen, PAUSED, synch open for good). The netman's system-message loop 0x4AA1D0 adds a DPlay "create player" only while net+1C8 (joins closed, set by each copy's own synch) is 0; on a client a newcomer is otherwise ignored (no count, no refusal), so player 2's reloaded mission waited for player 3 for ever. Now the host tells the clients already in the game (M_LJOPEN = 31, sent before the joiner's M_NETGO) and each clears its own flag (GR_LJ_OPEN 0); its next synch sets it again. b1b: all three synched, player 2 counts 3 players.
+- b2 quick save + quick load (all three reloaded) and Restart (each client its own briefing + shop, own gear kept, all synched): OK.
+- b3 player 2's game killed: host noticed at once, player 3 after 21 s (engine timeout + 5 scans); both play on, no mission end: OK.
+- b4 onDeath watch, watchView firstPerson: player 2 died, watched player 3; player 3's game killed: player 2's copy hid player 3 and moved to player 1: OK. b5b respawn (5 s): player 2 watched player 3, came back (deathSpot: nobody else had moved, so no trail): OK.
+- b6 doorsync: all three copies the same at every check, the race included (both clients act as "the client" in that test): OK.
+- b7 eyes3 (the review fix): the host kept 2 stand-ins with the same ids at t16/t20/t24: OK.
+- b8 modshots2 with the branch's tools: Vine Arrow + vine, Decoy Bell the same on all three; Glass Eye stand-in on the host. Sleep / Marking Dart: no hit on the shooter's copy (no TPDartHit sent; the 2-player p1f run hit) - not checked, likely aim with player 3 near the line.
+- b9b econ + next, gold split: each client took 400 (the test's client step ran on both), every copy's share 800 / 3 = 266; debriefs, both clients' own shops, all three synched in the next mission: OK.
+
 ### Four players: second subagent review and fixes (15 December 2026)
 
 Four reviewers (session, tunnel + proxy, mission script, shared helper + mods + menus). Fixed, re-tested in runs r2a (`mpn_run.ps1 n=3 menu quiet stats test=win`: the host waited for both READYs, every stats page one column per player), r2b (4 copies over the test link), r2c (`rejoin lateJoin=yes rjreload`), r2d (`reload`: load, quick load, restart, client's own load refused), r2e (`menu test=combat combat`: stand-ins registered, kill + detected credits by number) and r2f (`menu test=statsk stats`: the client's swing again made no knockout on its copy - as before, only the hands-on sessions u3/u4 ever relayed a client knockout, so the knockout source change is untested in play). Lua files now checked with luac 5.4.9 (`luac -p`; C:\Users\Ian_G\tools\lua54).

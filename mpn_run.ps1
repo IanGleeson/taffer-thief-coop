@@ -1,6 +1,18 @@
 # 3 or 4 copies in one co-op session (research for 4-player co-op, phase 0): console session, no Co-op page.
 # usage: mpn_run.ps1 <tag> [n=3|4] [quiet] [wait=N] [menu] [test=<name>] [ko]
 #   ko (with menu test=stats3): engine player 3 knocks out a guard with the blackjack (the host has to tell whose damage it is)
+#   4-player batch (all with menu):
+#   <setting>=<value>: written to tp_coop.json for the run (onDeath, watchView, respawnAt, respawnDelay, lateJoin, gold,
+#     shop, confirmLoad), put back afterwards
+#   late (with lateJoin=yes): the last copy joins only once the others play the mission (a late join for everyone)
+#   leave=<player number> [leaveat=<s>]: that player's game is killed <s> s (default 8) after all play; the others go on
+#   reload [restart]: the host quick saves and quick loads (every copy reloads); restart: then Esc > Restart (each
+#     client its own briefing and shop, buys, Play)
+#   mods: the Tools bundle (tptools) staged too, so its parts run this branch's code, not the installed tptools.kpf
+#   eyes (with mods test=eyes3): players 2 and 3 each throw a Glass Eye
+#   ms2 (with mods test=modshots2): player 2 uses the mod items (as coop_run modshots2); every copy logs what it sees
+#   pick (with test=econ): player 2 picks up the test loot (right click)
+#   next (with test=econ or win): every debrief Continue, each client its own briefing and shop, buys, Play; the host Play
 #   menu (phase 2): the session through the Co-op pages instead: the host hosts, each copy joins with the address and the
 #   host's join key, the host loads File 6 from the page (its save goes to every client). test=<name>: another driven test.
 #   link (with menu, phase 3): the clients join through the tunnel's test link (one PC: loopback instead of Steam), with
@@ -34,6 +46,15 @@ function OpenCoop([int]$id) {
   KeyP $id up 3; KeyP $id down 3; KeyP $id enter
   WaitLog $id $mark 'session: page key' 5 'co-op page' | Out-Null; Start-Sleep -Milliseconds 300
 }
+function DebriefContinue([int]$id) {   # as coop_run.ps1: Enter only on a highlighted Continue button (the first one is Save Game)
+  for ($k = 0; $k -lt 16; $k++) {
+    $old = $env:TG_PID; $env:TG_PID = "$id"
+    try { $n = tgBox 795 590 1075 630 'green' } finally { $env:TG_PID = $old }
+    if ($n -gt 340) { KeyP $id enter; "  (debrief $id`: Continue highlighted ($n), Enter)"; return }
+    KeyP $id right 1; Start-Sleep -Milliseconds 300
+  }
+  throw "debrief $id`: Continue never highlighted - nothing confirmed"
+}
 function DebriefStats([int]$id) {   # as coop_run.ps1: Enter only on a highlighted middle button
   for ($k = 0; $k -lt 6; $k++) {
     $old = $env:TG_PID; $env:TG_PID = "$id"
@@ -64,6 +85,21 @@ Copy-Item "$SRC\mods-src\_coop\dxgi.dll" "$G\dxgi.dll" -Force
 & python -I -c "import sys; sys.path.insert(0, sys.argv[1]); import build; open(sys.argv[3], 'wb').write(build.content(sys.argv[2]))" "$SRC\mods-src" "$SRC\mods-src\_coop\tests\zz_coop_tests.nut" "$G\res\sq_scripts\zz_coop_tests.nut"
 [System.IO.File]::WriteAllText("$G\res\sq_scripts\zz_coop_testcfg.nut", "::TFC_TEST <- `"$test`";`r`n")
 if ($menu) { Copy-Item "$SRC\mods-src\_coop\tfcoop\local" "$G\local" -Recurse }
+$CFG = "$SG\tp_coop.json"; $CFGB = "$Q\tp_coop.json.$tag.bak"; $hadCfg = Test-Path $CFG; if ($hadCfg) { Copy-Item $CFG $CFGB -Force }
+$sets = @(); foreach ($opt in $args) { if ("$opt" -match '^(gold|shop|confirmLoad|lateJoin|onDeath|watchView|respawnAt|respawnDelay)=(\w+)$') {
+  $sk = $Matches[1]; $sv = $Matches[2]   # (a second -match below would overwrite $Matches)
+  $v = if ($sv -match '^\d+$') { $sv } else { "`"$sv`"" }; $sets += "`"$sk`": $v"; "setting $sk = $sv" } }
+if ($sets.Count) { [System.IO.File]::WriteAllText($CFG, "{ `"settings`": { " + ($sets -join ", ") + " } }`r`n") }
+if ($args -contains 'mods') { & python -I "$SRC\mods-src\build.py" stage tptools "$G\res" | Out-Null; "mods: tptools staged (this branch's tools)" }
+$late = $menu -and ($args -contains 'late')
+$leaveN = 0; $leaveAt = 8
+foreach ($opt in $args) { if ("$opt" -match '^leave=(\d)$') { $leaveN = [int]$Matches[1] }; if ("$opt" -match '^leaveat=(\d+)$') { $leaveAt = [int]$Matches[1] } }
+function Marks { $h = @{}; foreach ($id in $pids) { $h[$id] = tgLogSize "tfcoop_$id.log" }; return $h }
+function ClientShopPlay([int]$id, [string]$tag2) {   # as coop_run ClientOwnShop: briefing, shop, buy one, back, Play
+  TgP $id toobj | Out-Null; KeyP $id enter; Start-Sleep -Milliseconds 1500; Shot $id "$tag2`_shop"
+  KeyP $id down 6; KeyP $id enter 2; Start-Sleep -Milliseconds 600; Shot $id "$tag2`_bought"
+  KeyP $id esc; Start-Sleep -Milliseconds 800; KeyP $id right 3; KeyP $id enter; Start-Sleep -Milliseconds 1200; Shot $id "$tag2`_play"
+}
 $link = $menu -and ($args -contains 'link')
 if ($link) { [System.IO.File]::WriteAllText("$SG\tfcoop_testlink.txt", "test"); "link: the tunnel's test link" } else { Remove-Item "$SG\tfcoop_testlink.txt" -ErrorAction SilentlyContinue }
 if ($args -contains 'quiet') {
@@ -89,6 +125,7 @@ try {
     WaitLog $A 0 'players=1' 10 'host session'
   }
   for ($k = 2; $k -le $N; $k++) {
+    if ($late -and $k -eq $N) { break }   # it joins the running mission (below)
     $env:TFCOOP_NAME = "Player $k"   # one Steam account: each copy gets its own name
     & powershell -NoProfile -File $MP launchB | Out-Null
     $env:TFCOOP_NAME = $null
@@ -131,6 +168,103 @@ try {
   foreach ($id in $pids) { WaitLog $id 0 'hook: synch done' 40 "$id synch done" }
   Start-Sleep -Seconds 3
   $i = 0; foreach ($id in $pids) { Shot $id "in_$i"; $i++ }
+  if ($late) {
+    $mk = Marks; $k = $N
+    "--- copy $k joins the running mission"
+    $env:TFCOOP_NAME = "Player $k"; & powershell -NoProfile -File $MP launchB | Out-Null; $env:TFCOOP_NAME = $null
+    $t0 = Get-Date; while (((Get-Date) - $t0).TotalSeconds -lt 40) { $ps = @(Get-Process -Name Thief1Remastered -ErrorAction SilentlyContinue | Sort-Object StartTime); if ($ps.Count -ge $k -and $ps[-1].MainWindowHandle -ne 0) { break }; Start-Sleep -Milliseconds 500 }
+    $id = (Get-Process -Name Thief1Remastered | Sort-Object StartTime | Select-Object -Last 1).Id
+    if ($pids -contains $id) { throw "copy $k didn't start" }
+    "copy $k pid $id"; $pids += $id
+    TgP $id waitmenu 30
+    $addr = if ($link) { 'TEST-1234-5678' } else { "127.0.0.1 $key" }
+    OpenCoop $id; KeyP $id down 1; KeyP $id enter; Start-Sleep -Milliseconds 500
+    TgP $id type $addr | Out-Null; KeyP $id enter
+    WaitLog $id 0 'session: ready - Connected' 25 "copy $k connected"
+    WaitLog $A $mk[$A] 'latejoin: their game joined ours' 30 'its game joined the host game'
+    WaitLog $A $mk[$A] 'latejoin: done' 90 'host: everyone in the mission again'
+    foreach ($o in $pids) { if ($mk.ContainsKey($o)) { WaitLog $o $mk[$o] 'hook: synch done' 60 "$o synched again" } else { WaitLog $o 0 'hook: synch done' 60 "$o (new) synched" } }
+    $r = TgP $id waitplay 30; "  new copy: $r"
+    Start-Sleep -Seconds 4; $i = 0; foreach ($o in $pids) { Shot $o "late_$i"; $i++ }
+  }
+  if ($leaveN -ge 2) {
+    $V = $pids[$leaveN - 1]
+    Start-Sleep -Seconds $leaveAt
+    $mk = Marks
+    "--- player $leaveN's game ($V) is killed"
+    Stop-Process -Id $V -Force
+    WaitLog $A $mk[$A] 'has lost connection|has left the game' 40 'host noticed'
+    foreach ($o in $pids) { if ($o -ne $V) { WaitLog $o $mk[$o] "player $leaveN away" 40 "$o hid player $leaveN" } }
+    Start-Sleep -Seconds 15
+    foreach ($o in $pids) { if ($o -ne $V) {
+      $r = TgP $o waitplay 5
+      $tx = CoopLog $o; $tx = $tx.Substring([Math]::Min([int]$mk[$o], $tx.Length))   # what it wrote since the kill
+      $ended = @($tx -split "`n" | Where-Object { $_ -match 'EndMission|mission ended|ends the mission' }).Count
+      "  $o after the leave: $r (mission-end lines since the kill: $ended)"
+    } }
+    $i = 0; foreach ($o in $pids) { Shot $o "leave_$i"; $i++ }
+  }
+  if ($args -contains 'pick') {   # with test=econ: player 2 picks up the test loot
+    Start-Sleep -Seconds 6
+    "--- player 2 picks up the test loot (right click)"; $r = TgP $pids[1] rhold 150; "  $r"
+    Start-Sleep -Seconds 2; Shot $pids[1] 'pick'
+  }
+  if ($args -contains 'reload') {
+    Start-Sleep -Seconds 6   # the clients report their gear every 5 s
+    $mk = Marks
+    "--- host: quick save (F5), then quick load (F9) for everyone"
+    TgP $A front | Out-Null; KeyP $A '3F'; Start-Sleep -Seconds 2; KeyP $A '43'
+    foreach ($o in $pids) { WaitLog $o $mk[$o] 'reload: both players are in the new mission' 60 "$o in the reloaded mission" }
+    foreach ($o in $pids) { $r = TgP $o waitplay 10; if ($TGRC) { KeyP $o enter; $r = TgP $o waitplay 20 }; "  ${o}: $r" }
+    Start-Sleep -Seconds 2; $i = 0; foreach ($o in $pids) { Shot $o "f9_$i"; $i++ }
+    if ($args -contains 'restart') {
+      Start-Sleep -Seconds 2
+      $mk = Marks
+      "--- host: Esc > Restart > Restart (each client restarts to its own briefing and shop)"
+      KeyP $A esc; Start-Sleep -Milliseconds 900; KeyP $A down 4; KeyP $A enter; Start-Sleep -Milliseconds 800
+      Shot $A 'restart_dialog'; KeyP $A enter
+      foreach ($o in $pids[1..($pids.Count - 1)]) { WaitLog $o $mk[$o] 'restart: the host restarts the mission - ours restarts too' 15 "$o restarts too" }
+      $j = 1; foreach ($o in $pids[1..($pids.Count - 1)]) { "--- copy $o`: its briefing and shop, buys, Play"; ClientShopPlay $o "restart_c$j"; $j++ }
+      "--- host: its briefing, Play"; $r = TgP $A toplay; "  host: $r"
+      foreach ($o in $pids[1..($pids.Count - 1)]) { WaitLog $o $mk[$o] 'kit: .* own values restored' 60 "$o host's start loaded, own values back" }
+      WaitLog $A $mk[$A] 'reload: both players are in the new mission' 90 'host: everyone in the restarted mission'
+      foreach ($o in $pids[1..($pids.Count - 1)]) { WaitLog $o $mk[$o] 'hook: synch done' 60 "$o synched in the restarted mission" }   # (a client's restart is a new mission start)
+      foreach ($o in $pids[1..($pids.Count - 1)]) { "  $o " + (((CoopLog $o) -split "`n" | Select-String 'kit: own gear' | Select-Object -Last 1).Line) }
+      Start-Sleep -Seconds 3; $i = 0; foreach ($o in $pids) { Shot $o "restart_$i"; $i++ }
+    }
+  }
+  if ($args -contains 'eyes') {   # with test=eyes3: players 2 and 3 each throw a Glass Eye
+    foreach ($o in @($pids[1], $pids[2])) { WaitLog $o 0 'eyes3: ready' 40 "$o ready" }
+    Start-Sleep -Milliseconds 800
+    foreach ($o in @($pids[1], $pids[2])) { $r = TgP $o rhold 300; "  $o throws: $r" }
+    Start-Sleep -Seconds 3; $i = 0; foreach ($o in $pids) { Shot $o "eyes_$i"; $i++ }
+    WaitLog $A 0 'eyes3: done' 40 'host logged its stand-ins'
+  }
+  if ($args -contains 'ms2') {   # with test=modshots2: player 2 uses the mod items; every copy logs what it sees of them
+    $P2 = $pids[1]; $mkA = tgLogSize "tfcoop_$A.log"
+    for ($ph = 0; $ph -lt 5; $ph++) {
+      $mk2 = tgLogSize "tfcoop_$P2.log"
+      WaitLog $P2 $mk2 "modshots2: phase $ph .* ready" 40 "phase $ph ready"
+      $ln = (CoopLog $P2) -split "`n" | Where-Object { $_ -match "modshots2: phase $ph .* ready" } | Select-Object -Last 1
+      if ($ln -match '\(throw\)') { Start-Sleep -Milliseconds 1200; $r = TgP $P2 rhold 300 } else { Start-Sleep -Milliseconds 1500; $r = TgP $P2 lhold 2500 }
+      Start-Sleep -Milliseconds 2500; $i = 0; foreach ($o in $pids) { Shot $o "ms2_p${ph}_$i"; $i++ }
+    }
+    WaitLog $A $mkA 'modshots2: done' 40 'done'
+  }
+  if ($args -contains 'next') {   # with test=econ or win: on to the next mission, each client through its own shop
+    WaitLog $A 0 'told the clients the mission ended' 60 'host won'
+    foreach ($o in $pids[1..($pids.Count - 1)]) { WaitLog $o 0 "the host's mission ended" 60 "$o told" }
+    Start-Sleep -Seconds 3
+    $i = 0; foreach ($o in $pids) { Shot $o "debrief_$i"; $i++ }
+    foreach ($o in @($pids[1..($pids.Count - 1)]) + @($A)) { DebriefContinue $o; Start-Sleep -Milliseconds 800 }
+    $mk = Marks
+    $j = 1; foreach ($o in $pids[1..($pids.Count - 1)]) { "--- copy $o`: its briefing and shop, buys, Play"; ClientShopPlay $o "next_c$j"; $j++ }
+    "--- host: its briefing, Play"; $r = TgP $A toplay; "  host: $r"
+    foreach ($o in $pids[1..($pids.Count - 1)]) { WaitLog $o $mk[$o] 'kit: .* own values restored' 60 "$o host's start loaded, own values back" }
+    foreach ($o in $pids) { WaitLog $o $mk[$o] 'hook: synch done' 90 "$o synched in the next mission" }
+    foreach ($o in $pids[1..($pids.Count - 1)]) { "  $o " + (((CoopLog $o) -split "`n" | Select-String 'kit: own gear' | Select-Object -Last 1).Line) }
+    Start-Sleep -Seconds 3; $i = 0; foreach ($o in $pids) { Shot $o "next_$i"; $i++ }
+  }
   if ($args -contains 'ko') {   # with test=stats3: engine player 3 (the third copy) knocks out the guard the host put in front of it
     $K = $pids[2]
     WaitLog $A 0 'stats test: guard placed' 40 'guard placed in front of player 3' | Out-Host
@@ -165,11 +299,13 @@ try {
     if ($txt) {
       [System.IO.File]::WriteAllText("$Q\$tag`_proxy$i`_$id.log", $txt)
       "=== copy $i ($id): key lines (full log $Q\$tag`_proxy$i`_$id.log)"
-      $txt -split "`n" | Where-Object { $_ -match 'tunnel: (link|test|game bridge|.*turned)|players=[0-9]|synch done|Kick|kick|limit|ERROR|np:|np peers t(4|12|20)|forwarded damage|damage from|knockout on|credit|sender|seat|engine player|joined|has the save|READY|gone|left|crash|assert' } | Select-Object -First 70
+      $txt -split "`n" | Where-Object { $_ -match 'tunnel: (link|test|game bridge|.*turned)|players=[0-9]|synch done|Kick|kick|limit|ERROR|np:|np peers t(4|12|20)|forwarded damage|damage from|knockout on|credit|sender|seat|engine player|latejoin|reload:|restart|kit:|shop money|away|eyes3|modshots2: phase . .* in the world|watching|respawn|death:|joined|has the save|READY|gone|left|crash|assert' } | Select-Object -First 70
     }
     $i++
   }
   if (Test-Path "$SG\kexengine.log") { Copy-Item "$SG\kexengine.log" "$Q\$tag`_kexengine.log" -Force }
+  if (Test-Path "$SG\darkscript.log") { Copy-Item "$SG\darkscript.log" "$Q\$tag`_darkscript.log" -Force }
+  if ($hadCfg) { Copy-Item $CFGB $CFG -Force } else { Remove-Item $CFG -Force -ErrorAction SilentlyContinue }
   Remove-Item "$G\steam_appid.txt", "$G\dxgi.dll" -Force -ErrorAction SilentlyContinue
   Remove-Item "$G\res" -Recurse -Force -ErrorAction SilentlyContinue
   if ($menu) { Remove-Item "$G\local" -Recurse -Force -ErrorAction SilentlyContinue; Remove-Item "$SG\tfcoop_recent.txt" -Force -ErrorAction SilentlyContinue }
