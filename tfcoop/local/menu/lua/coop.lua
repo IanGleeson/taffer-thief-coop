@@ -1255,10 +1255,17 @@ function coop.fill_mismatch(doc)
     local fix = doc:GetElementById("coop_mm_fix")
     local label = fm_offer_label(st)
     if fix ~= nil then
-        fix.inner_rml = esc(label)
-        fix:SetClass("hidden", label == "")
+        if label == "" then
+            fix.parent_node:RemoveChild(fix)   -- gone, not hidden: the lone Back then fills the row as in dialog_coop.rml
+        else
+            fix.inner_rml = esc(label)
+            fix:SetClass("hidden", false)
+        end
     end
-    doc:SetClass("coop_one", label == "")   -- one button: the one-wide-frame box (coop.rcss, as dialog_coop.rml)
+    -- one button: the one-wide-frame box (coop.rcss, as dialog_coop.rml). The class goes on <body>, a child of the
+    -- document's root here, not on the document itself
+    local body = doc:QuerySelector("body") or doc
+    body:SetClass("coop_one", label == "")
 end
 
 -- The campaign in fms\<file> (or "workshop:<id>"), loaded as the game's Campaign list does it (dialog_campaigns.rml:
