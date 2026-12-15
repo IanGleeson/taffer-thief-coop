@@ -1228,6 +1228,12 @@ static int PlayerMode(void)
     return pm ? *(volatile int *)(pm + 0x24) : -1;
 }
 
+// v38: the mission is over (a real end, a load or a restart): a death hold has nothing left to hold. The script sets it
+// again at every death, but one left on from a death before a load would carry into the next mission.
+static void HoldOff(void)
+{
+    if (g_holdDeath) { g_holdDeath = 0; Log("death: hold off (the mission ended)"); }
+}
 static int __cdecl EndMissionAllowed(void *ret)
 {
     int mode = PlayerMode();
@@ -1246,7 +1252,7 @@ static int __cdecl EndMissionAllowed(void *ret)
     if (g_reloadNow) {
         Log("reload: EndMission for the co-op %s (player mode %d, synched %d), caller %p - the partner isn't told",
             g_reload == 2 ? "restart" : "load", mode, synched, ret);
-        g_missionEnded = 1; g_rearm = 1;
+        g_missionEnded = 1; g_rearm = 1; HoldOff();
         if (g_kit == 3) g_kitLeft = 1;   // the partner's gear for this save goes in once the new mission runs
         return 1;
     }
@@ -1269,13 +1275,13 @@ static int __cdecl EndMissionAllowed(void *ret)
         Log("death: EndMission allowed under hold: MISSION_COMPLETE is set");
         if (synched && peer && role == 1) SesRequestEnd(2);   // the client's mission ends too
         if (synched && peer) SesLootFinal(g_myLoot);   // v11: our loot this mission, for the partner's next shop
-        g_missionEnded = 1; g_rearm = 1;
+        g_missionEnded = 1; g_rearm = 1; HoldOff();
         return 1;
     }
     Log("death: EndMission allowed (player mode %d, hold %d), caller %p; trace%s", mode, g_holdDeath, ret, trace);
     if (synched && peer && role == 1) SesRequestEnd(MissionComplete() ? 2 : 1);   // the client's mission ends too
     if (synched && peer) SesLootFinal(g_myLoot);   // v11: our loot this mission, for the partner's next shop
-    g_missionEnded = 1; g_rearm = 1;
+    g_missionEnded = 1; g_rearm = 1; HoldOff();
     return 1;
 }
 

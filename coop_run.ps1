@@ -835,6 +835,42 @@ try {
     WaitLog $A $markA 'twinpick: host picks up' 30 'host picks up the twin'; Start-Sleep -Milliseconds 1500
     Shot $B 'tp_client_after_b'
     WaitLog $A $markA 'twinpick: done' 20 'done'
+  } elseif ($args -contains 'deadload') {
+    # with test=die_watch: the client dies ~6 s in and watches the host; the host loads File 6 from the menu while
+    # the client is dead. The new mission must start with the client alive, in its own view, its figure standing.
+    # (The test kills the client again 6 s into the new mission: the checks come before that.)
+    $markA = tgLogSize "tfcoop_$A.log"; $markB = tgLogSize "tfcoop_$B.log"
+    WaitLog $B $markB 'tfcoop_hold_death 1' 30 'client dead'
+    Start-Sleep -Seconds 3; Shot $B 'dl_client_dead'; Shot $A 'dl_host_sees_dead'
+    "--- host: Esc > Load Game > File 6 while the client is dead"
+    $markA = tgLogSize "tfcoop_$A.log"; $markB = tgLogSize "tfcoop_$B.log"
+    KeyP $A esc; Start-Sleep -Milliseconds 900; KeyP $A down 2; KeyP $A enter; Start-Sleep -Milliseconds 1200
+    $old = $env:TG_PID; $env:TG_PID = "$A"; try { tgFocus; tgTestSaveSelected 'deadload' } finally { $env:TG_PID = $old }
+    KeyP $A enter; Start-Sleep -Milliseconds 900; KeyP $A enter
+    WaitLog $A $markA 'reload: both players are in the new mission' 60 'host: both in'
+    WaitLog $B $markB 'reload: both players are in the new mission' 60 'client: both in'
+    Start-Sleep -Seconds 2; Shot $B 'dl_client_after'; Shot $A 'dl_host_after'
+    "--- client walks 1 s (alive, own view)"
+    TgP $B hold 11 1000 | Out-Null; Start-Sleep -Milliseconds 300; Shot $B 'dl_client_walked'; Shot $A 'dl_host_sees_client'
+    ((CoopLog $B) -split "`n" | Select-String 'reload: EndMission|hold_death|revive|unfade' | Select-Object -Last 6) | ForEach-Object { "  client: " + $_.Line.Trim() }
+  } elseif ($args -contains 'carryload') {
+    # with test=carry: the host quick saves early (F5), the client picks up a knocked-out guard (t14), and the host
+    # quick loads (F9) while the client holds him. The new mission must start with empty hands and a normal figure.
+    Start-Sleep -Seconds 3
+    $markA = tgLogSize "tfcoop_$A.log"; $markB = tgLogSize "tfcoop_$B.log"
+    TgP $A front | Out-Null; KeyP $A '3F'
+    WaitLog $A $markA 'gear: .* save 15' 10 'quick save made (before the knockout)'
+    WaitLog $B $markB 'carry test: client picks up' 40 'client picks the guard up'
+    Start-Sleep -Milliseconds 1200; Shot $B 'cl_client_holds'; Shot $A 'cl_host_sees_carry'
+    "--- host: F9 while the client holds the body"
+    $markA = tgLogSize "tfcoop_$A.log"; $markB = tgLogSize "tfcoop_$B.log"
+    TgP $A front | Out-Null; KeyP $A '43'
+    WaitLog $A $markA 'reload: both players are in the new mission' 60 'host: both in'
+    WaitLog $B $markB 'reload: both players are in the new mission' 60 'client: both in'
+    Start-Sleep -Seconds 2; Shot $B 'cl_client_after'; Shot $A 'cl_host_after'
+    "--- client walks 1 s (empty hands, the host sees a normal figure)"
+    TgP $B hold 11 1000 | Out-Null; Start-Sleep -Milliseconds 300; Shot $B 'cl_client_walked'; Shot $A 'cl_host_sees_client'
+    ((CoopLog $A) -split "`n" | Select-String 'avstyle|carry|body|stand-in|takeover' | Select-Object -Last 8) | ForEach-Object { "  host: " + $_.Line.Trim() }
   } elseif ($args -contains 'coopsave') {
     # v37 check: a save the host made DURING the co-op session (F5), loaded later from the Co-op page (the existing
     # route, no in-mission reload). Which player object does the client get?
