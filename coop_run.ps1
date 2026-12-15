@@ -107,7 +107,7 @@ $QS = "$SG\saves\quick.sav"; $QSB = "$Q\quick.sav.$tag.bak"; $hadQs = Test-Path 
 if (-not (Test-Path "$G\res\sq_scripts\zz_coop_tests.nut")) { "WARNING: tests\zz_coop_tests.nut not installed - no driven test or test logging in this run" }
 Copy-Item "$SRC\mods-src\_coop\tfcoop\local" "$G\local" -Recurse
 # gold=own|shared|split: the host's shop money setting (both copies read this file; the host's applies)
-Remove-Item "$SG\tfcoop_kit.txt" -ErrorAction SilentlyContinue
+Remove-Item "$SG\tfcoop_kit*.txt" -ErrorAction SilentlyContinue
 $GEAR = "$SG\tfcoop_gear_5.txt"; $GEARB = "$Q\tfcoop_gear_5.$tag.bak"; $hadGear = Test-Path $GEAR; if ($hadGear) { Copy-Item $GEAR $GEARB -Force }   # the test save's (slot 5)
 $GEARQ = "$SG\tfcoop_gear_15.txt"; $GEARQB = "$Q\tfcoop_gear_15.$tag.bak"; $hadGearQ = Test-Path $GEARQ; if ($hadGearQ) { Copy-Item $GEARQ $GEARQB -Force }   # the quick save's (the quicksave option writes it)
 Remove-Item $GEAR -ErrorAction SilentlyContinue
@@ -1221,7 +1221,7 @@ try {
   Remove-Item "$G\steam_appid.txt", "$G\dxgi.dll", "$SG\tfcoop_nopause.txt", "$SG\tfcoop_latejoin_spike.txt" -Force -ErrorAction SilentlyContinue
   Remove-Item "$G\res", "$G\local" -Recurse -Force -ErrorAction SilentlyContinue
   Remove-Item "$SG\saves\game0020.sav", "$SG\saves\game0021.sav" -Force -ErrorAction SilentlyContinue   # hidden co-op slots (client's copy, host's relay)
-  Remove-Item "$SG\tfcoop_slowsend.txt", "$SG\tfcoop_kit.txt", "$SG\tfcoop_testlink.txt", "$SG\tfcoop_netsim.txt", "$SG\tfcoop_bmseed.txt" -Force -ErrorAction SilentlyContinue
+  Remove-Item "$SG\tfcoop_slowsend.txt", "$SG\tfcoop_kit*.txt", "$SG\tfcoop_testlink.txt", "$SG\tfcoop_netsim.txt", "$SG\tfcoop_bmseed.txt" -Force -ErrorAction SilentlyContinue
   if (Test-Path $GEAR) { "gear file at the end:"; Get-Content $GEAR | Select-Object -First 4 }
   if ($hadGear) { Copy-Item $GEARB $GEAR -Force } else { Remove-Item $GEAR -Force -ErrorAction SilentlyContinue }
   if ($hadGearQ) { Copy-Item $GEARQB $GEARQ -Force } else { Remove-Item $GEARQ -Force -ErrorAction SilentlyContinue }

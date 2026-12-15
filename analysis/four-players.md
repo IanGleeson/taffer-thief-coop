@@ -59,3 +59,19 @@ The test is `test=nplayers` in tests/zz_coop_tests.nut: player 2 walks the 8 s c
 6. **Tests:** mpn_run.ps1 grows into the N-copy coop_run; the 2-player runs again as regression; a real test with 3-4 people.
 
 Open user decisions: the death rule (fail when one player dies or when all are dead) and the compass (every player or the nearest).
+
+## Phase 2 design (session layer, 15 December 2026)
+
+Steps: **2a** connections (this round), **2b** relays and the menu (shop, stats, gold for N, players list), then phase 3 (Steam tunnel peers).
+
+2a, tfc_session.c (protocol 8):
+- `Peer g_peers[TFC_MAX_PEERS]` (3 on the host, slot 0 = the host on a client): socket, receive buffer, last rx, handshake time, send failure, READY wait, hello passed, engine number, seat, name / address / via, ping, state / page, loot, live loot, stats. `g_cur` = the peer whose message is being handled; replies go to it.
+- `S.peer` becomes the number of peers past the handshake (truthy as before). `S.peerName` holds everyone's names for messages ("Ann", "Ann and Bob", ...).
+- Host: accepts up to maxPlayers - 1 clients (host setting maxPlayers 2-4, default 4); refuses with "full" past that, and while another player is joining a running mission (one late join at a time).
+- Host -> all: settings, info, cfg, notes, end, state, reload, fresh, netgo, start saves (sent to each, the start goes on when every peer answered READY; a peer that doesn't within 90 s is dropped for a load for everyone).
+- **Seats:** the host gives each client a seat 2-4 (M_SEAT; a returning name gets its seat back). Each copy's link / partner / players files are named by seat (`tfcoop_link_p<seat>.txt`, two clients on one PC no longer share a file); the proxy puts the seat in quest value `tp_coop_seat` for the script.
+- **Engine number:** each client sends its engine player number (M_ME) once the game's session has one. The host sends everyone the roster (M_ROSTER "num name;..."), written to `tfcoop_players_p<seat>.txt` for the script's names.
+- Routing: credits go to the peer with that engine number (0 = all); a knockout (M_STIM) takes its sender's number, and the host uses that player's stand-in. Live loot on the host is the sum of the clients'.
+- Gear: kept per player name (several sections in tfcoop_gear_<slot>.txt), each joiner gets its own.
+- A peer leaving: link "gone <num>" (the script hides that player); the host goes on; a client whose host leaves ends as before.
+- netman limit net+0x250 4 -> 5 (constructor immediate, found by a unique byte pattern).

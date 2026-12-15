@@ -500,6 +500,28 @@ static void LateJoinTick(unsigned char *img, unsigned char *net)
     } else if (now - g_ljAt > 20000) LateJoinFail(net, "their game couldn't connect to yours");
 }
 
+// Phase 2 (4 players): the netman's own player limit. Its constructor (0x4AC0A0 in 1.1.7314) writes 4 to net+0x250
+// (`mov dword [rsi+0x250], 4`); the new-player handler refuses anyone while players >= it ("Cannot join game", 0xFC).
+// Four players fit, but a player who crashed and joins again while the engine still lists their old self makes 5. The
+// field's offset is read from those bytes (one match in the .text section) at start-up; the game thread raises it.
+static int g_netLimitOff;
+static void NetLimitFind(unsigned char *img)
+{
+    static const unsigned char pat[10] = { 0xC7, 0x86, 0x50, 0x02, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00 };
+    unsigned va = 0, size = 0, n = 0, at = 0;
+    if (!SigText(img, &va, &size)) { Log("netman limit: no .text section"); return; }
+    for (unsigned i = 0; i + sizeof pat <= size; i++) if (img[va + i] == 0xC7 && memcmp(img + va + i, pat, sizeof pat) == 0) { n++; at = va + i; }
+    if (n != 1) { Log("netman limit: %u matches of the constructor's bytes - left at 4 (a fourth player can't rejoin a full game)", n); return; }
+    g_netLimitOff = *(int *)(img + at + 2);
+    Log("netman limit: net+0x%X, constructor at RVA 0x%X - raised to %d once the netman exists", g_netLimitOff, at, MAX_PLAYERS);
+}
+static void NetLimitRaise(unsigned char *net)   // game thread
+{
+    if (!g_netLimitOff || !net) return;
+    volatile int *lim = (volatile int *)(net + g_netLimitOff);
+    if (*lim == 4) { *lim = MAX_PLAYERS; Log("netman limit: 4 -> %d", MAX_PLAYERS); }
+}
+
 void TfcHook(void *netFromRdi)
 {
     unsigned char *img = g_img;
@@ -507,6 +529,7 @@ void TfcHook(void *netFromRdi)
     GameReqRun();   // v40
     int playerObj = *(volatile int *)(img + RVA_PLAYER_OBJ);
     void *net = *(void * volatile *)(img + RVA_NETMAN_PTR);
+    NetLimitRaise((unsigned char *)net);   // phase 2
     int synching = *(volatile int *)(img + RVA_SYNCHING);
     int done = *(volatile int *)(img + RVA_SYNCH_DONE);
     if (g_hookCalls == 1) Log("hook: first call on the game thread (rdi %p, netman %p)", netFromRdi, net);
@@ -1107,6 +1130,8 @@ static void SesKitArmed(void);
 static void SesLootFinal(int loot);
 static int SesGoldMode(void);
 static int SesPartnerLoot(void);
+static int SesLootCount(void);   // phase 2
+static int SesSeat(void);        // phase 2
 static void KitFilePath(char *out, size_t n);
 
 static int QuestSnapshot(void **q, KitQ *out, int max);
@@ -1238,6 +1263,9 @@ static void EconSync(void)
             if (inSession || QuestExists(q, "tp_coop_gold")) {
                 if (!QuestExists(q, "tp_coop_gold") || QuestGet(q, "tp_coop_gold") != gold) QuestPut(q, "tp_coop_gold", gold, 1);
                 if (!QuestExists(q, "tp_coop_ploot") || QuestGet(q, "tp_coop_ploot") != ploot) QuestPut(q, "tp_coop_ploot", ploot, 1);
+                // phase 2: how many players tp_coop_ploot adds up (split gold: everyone's loot / (this + 1))
+                int pc = inSession ? SesLootCount() : 0;
+                if (!QuestExists(q, "tp_coop_pcount") || QuestGet(q, "tp_coop_pcount") != pc) QuestPut(q, "tp_coop_pcount", pc, 1);
                 // v12: the partner's loot so far this mission, by kind (the host's script mirrors it for loot goals)
                 int live[3] = { 0, 0, 0 }; static const char *lv[3] = { "tp_coop_pgold", "tp_coop_pgems", "tp_coop_part" };
                 if (inSession) SesPartnerLive(live);
@@ -1253,6 +1281,10 @@ static void EconSync(void)
                     if (!QuestExists(q, "tp_coop_knob") || QuestGet(q, "tp_coop_knob") != kp) QuestPut(q, "tp_coop_knob", kp, 1);
                 }
             }
+            // phase 2: our seat (1 host, 2-4 a client): the script's link, partner, players and kit files are named by it
+            int seat = SesSeat();
+            if (seat || QuestExists(q, "tp_coop_seat"))
+                if (!QuestExists(q, "tp_coop_seat") || QuestGet(q, "tp_coop_seat") != seat) QuestPut(q, "tp_coop_seat", seat, 1);
             int role = SesRole();
             if (role || QuestExists(q, "tp_coop_role"))
                 if (!QuestExists(q, "tp_coop_role") || QuestGet(q, "tp_coop_role") != role) QuestPut(q, "tp_coop_role", role, 1);
@@ -3129,6 +3161,7 @@ static DWORD WINAPI Worker(LPVOID unused)
         return 0;
     }
     Log("exe build matches; network player limit %d", MAX_PLAYERS);
+    NetLimitFind(img);   // phase 2
     // v21: the join check itself reads a constant (mov ecx,MAX_PLAYERS; nop2 for movzx ecx,[limit byte]): the game
     // sets the byte back to 0 at start-up and on Close, and a join arriving before the poll below put it back was
     // refused with "Maximum players reached". The byte is still kept at MAX_PLAYERS for anything else that reads it.
@@ -3764,6 +3797,17 @@ static void __cdecl CmdCredit(const char *arg)    // mission script (host): "<fl
 // 4-player phase 1: one stand-in per other player's avatar ("<avatar> <stand-in>"; 0 = none). g_koSource is the
 // first one: the session has one partner until phase 2 gives each knockout its sender.
 static struct { int av, src; } g_koSrcs[AVM_MAX];
+// phase 2: the stand-in for engine player num's knockouts (their avatar's); the first one when num isn't known
+static int KoSourceFor(int num)
+{
+    void **srv = *(void ***)(g_img + RVA_NETWORKING_SRV);
+    int av = 0;
+    typedef int (*F)(void *, int);
+    if (num > 0 && srv && NetActive()) __try { av = ((F)(*(void ***)srv)[0xD8 / 8])(srv, num); } __except (EXCEPTION_EXECUTE_HANDLER) { av = 0; }
+    if (av) for (int i = 0; i < AVM_MAX; i++) if (g_koSrcs[i].av == av && g_koSrcs[i].src) return g_koSrcs[i].src;
+    if (num > 0) Log("combat: no stand-in for player %d's avatar %d - the first one", num, av);
+    return g_koSource;
+}
 static void __cdecl CmdKoSource(const char *arg)  // mission script: the stand-in that sources a player's knockouts
 {
     int av = 0, o = 0;
@@ -4146,13 +4190,13 @@ static int CreditOk(const char *name, int amount)
 }
 static void CombatTick(void)
 {
-    int obj, stim; float inten;
-    while (SesStimTake(&obj, &stim, &inten)) {
+    int obj, stim, num; float inten;
+    while (SesStimTake(&obj, &stim, &inten, &num)) {
         if (!StimOk(obj, stim, inten)) continue;
-        // The source is a stand-in kept at the partner's avatar (blamed on it through CulpableFor), never the avatar
+        // The source is a stand-in kept at that player's avatar (blamed on it through CulpableFor), never the avatar
         // itself: the knockout's effects strip the source's physics - with a player as the source that player could
-        // no longer walk (runs k1/k2), with the avatar its body would go.
-        int src = g_koSource;
+        // no longer walk (runs k1/k2), with the avatar its body would go. Phase 2: the sender's own stand-in.
+        int src = KoSourceFor(num);
         void **srv = *(void ***)(g_img + RVA_ACTREACT_SRV);
         if (!srv) { Log("ERROR combat: partner's knockout on %d dropped (no ActReact service)", obj); continue; }
         __try {

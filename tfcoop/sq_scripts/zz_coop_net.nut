@@ -68,6 +68,32 @@ function TfcMyNum()
     return n;
 }
 
+// phase 2: this copy's seat (1 host, 2-4 a client; the proxy's tp_coop_seat, from the host): it names the proxy's files
+// for this copy (tfcoop_link_p<seat>.txt, partner, players, kit), so two clients on one PC don't share them
+function TfcSeat()
+{
+    local s = TfcQ("tp_coop_seat");
+    return (s >= 1 && s <= 4) ? s : TfcMe();
+}
+
+// phase 2: every player's name by engine number, from the proxy's tfcoop_players_p<seat>.txt ("<num> <seat> <name>"
+// per line; the host's roster). Read again every 5 s (TfcPeerScan); a player the roster doesn't have yet keeps "".
+function TfcRosterRead()
+{
+    local t = null;
+    try { t = ::TPConfig.ReadText("user:tfcoop_players_p" + TfcSeat() + ".txt"); } catch (e) { TfcQuiet(e, __WHERE__); return; }
+    foreach (line in split(t, "\r\n")) {
+        local a = line.find(" ");
+        if (a == null) continue;
+        local b = line.find(" ", a + 1);
+        if (b == null) continue;
+        local num = 0;
+        try { num = line.slice(0, a).tointeger(); } catch (e) { continue; }
+        local name = strip(line.slice(b + 1));
+        if (num in ::TfcPeers && name != "" && ::TfcPeers[num].name != name) { ::TfcPeers[num].name = name; ::TfcPeers[num].hudName = ""; }
+    }
+}
+
 function TfcPeerNew(num, av)
 {
     return { num = num, av = av, name = "", hudName = "", away = false, awayAt = 0, absent = false, unlisted = 0, live = false, teamChecked = false,
@@ -88,6 +114,10 @@ function TfcPeerNew(num, av)
 function TfcPeerScan()
 {
     if (!Networking.IsMultiplayer()) return;
+    if (!("rosterAt" in ::TfcNet) || Engine.SimTime() - ::TfcNet.rosterAt > 5000 || Engine.SimTime() < ::TfcNet.rosterAt) {
+        ::TfcNet.rosterAt <- Engine.SimTime();
+        try { TfcRosterRead(); } catch (e) { TfcQuiet(e, __WHERE__); }
+    }
     local me = TfcMyNum(), plr = ::TfcNet.player, listed = {};
     for (local n = 1; n <= TFC_MAX_NUM; n++) {
         if (n == me) continue;
@@ -99,6 +129,7 @@ function TfcPeerScan()
         if (P != null && P.av == av) { P.absent = false; P.unlisted = 0; continue; }
         if (P != null) { TfcPeerDrop(P, "a new avatar " + av); delete ::TfcPeers[n]; }
         ::TfcPeers[n] <- TfcPeerNew(n, av);
+        ::TfcNet.rosterAt <- -100000;   // its name from the roster on the next scan
         TfcSlog("peers: player " + n + " is avatar " + av);
     }
     foreach (n, P in clone ::TfcPeers) {
@@ -164,9 +195,9 @@ function TfcPeerNearest(pos, alive)
     return best;
 }
 
-// A player's name for messages ("Player Two has left the game."). With two players: the session's partner (the
-// proxy's partner and link files; P may be null for "the partner"). With more, "Player <number>" until each player's
-// name comes from the session (phase 2).
+// A player's name for messages ("Player Two has left the game."): the host's roster (TfcRosterRead). Without one (a
+// session made without the Co-op page, or the roster not in yet): with two players the session's partner (the proxy's
+// partner and link files; P may be null for "the partner"), with more "Player <number>".
 function TfcPeerName(P)
 {
     if (P != null && P.name != "") return P.name;
@@ -1098,7 +1129,7 @@ function TfcDeathApply(st, from)
             if (typeof v == "string") ::TfcAv[k] = v;
             else TfcNetLog("settings (" + from + "): " + k + " must be a name - ignored");
         }
-        else if (k == "gold" || k == "shop" || k == "upnp" || k == "shareSettings" || k == "confirmLoad" || k == "listing") {}   // the proxy reads these (0.10.0: listing, written by the Co-op page)
+        else if (k == "gold" || k == "shop" || k == "upnp" || k == "shareSettings" || k == "confirmLoad" || k == "listing" || k == "lateJoin" || k == "maxPlayers") {}   // the proxy reads these (0.10.0: listing, written by the Co-op page)
         else TfcNetLog("settings (" + from + "): unknown setting \"" + k + "\" - ignored");
     }
 }
@@ -1381,7 +1412,7 @@ function TfcRespawn(plr)
 }
 
 // ---- the co-op proxy's link file --------------------------------------------------------------------
-// The proxy (dxgi.dll) writes Saved Games/.../tfcoop_link_p<player number>.txt: "<seq> <state>". Read every
+// The proxy (dxgi.dll) writes Saved Games/.../tfcoop_link_p<seat>.txt (TfcSeat): "<seq> <state>". Read every
 // second; each new seq is acted on once. A state already there when the mission starts belongs to an
 // earlier mission and is skipped.
 ::TfcLink <- { seq = -1, ending = false, endAt = 0 };
@@ -1389,7 +1420,7 @@ function TfcRespawn(plr)
 function TfcLinkRead()
 {
     local text = null;
-    try { text = ::TPConfig.ReadText("user:tfcoop_link_p" + TfcMe() + ".txt"); } catch (e) { TfcQuiet(e, __WHERE__); return null; }
+    try { text = ::TPConfig.ReadText("user:tfcoop_link_p" + TfcSeat() + ".txt"); } catch (e) { TfcQuiet(e, __WHERE__); return null; }
     local sp = text.find(" ");
     if (sp == null) return null;
     local seq = 0;
@@ -1596,7 +1627,10 @@ function TfcShopMoney()
     if (Quest.Exists("tp_coop_gold")) {
         local mode = TfcQ("tp_coop_gold"), theirs = TfcQ("tp_coop_ploot");
         if (mode == 1) { total = mine + theirs; how = "shared, partner's " + theirs; }
-        else if (mode == 2) { total = (mine + theirs) / 2; how = "split, partner's " + theirs; }
+        else if (mode == 2) {   // phase 2: everyone's loot shared out among all the players
+            local n = TfcQ("tp_coop_pcount"); if (n < 1) n = 1;
+            total = (mine + theirs) / (n + 1); how = "split " + (n + 1) + " ways, the others' " + theirs;
+        }
     }
     if (total != TfcQ("TOTAL_LOOT")) Quest.Set("TOTAL_LOOT", total, eQuestDataType.kQuestDataCampaign);
     if (TfcLogOn()) print(format("[COOP] shop money (%s): own loot %d%s -> %d", how, mine, mirror ? ", partner's stand-ins " + mirror + " taken off" : "", total));
@@ -1707,12 +1741,12 @@ function TfcKitTake(plr)
 }
 
 // After the host's mission loaded (client): swap the host's copied shop goods for our own; after a save
-// load also our own loot instead of the host's. Saved Games\tfcoop_kit.txt: gear=<archetype:count,...>
+// load also our own loot instead of the host's. Saved Games\tfcoop_kit_p<seat>.txt: gear=<archetype:count,...>
 // and (save loads) loot=<gold>,<gems>,<goods>.
 function TfcKitPut(plr)
 {
     local text = null;
-    try { text = ::TPConfig.ReadText("user:tfcoop_kit.txt"); } catch (e) { TfcNetLog("kit: no gear list (" + e + ")"); return; }
+    try { text = ::TPConfig.ReadText("user:tfcoop_kit_p" + TfcSeat() + ".txt"); } catch (e) { TfcNetLog("kit: no gear list (" + e + ")"); return; }
     local gearText = null, lootText = null;
     foreach (line in split(text, "\r\n")) {
         if (line.find("gear=") == 0) gearText = line.slice(5);
@@ -1777,7 +1811,7 @@ function TfcKitPut(plr)
 }
 
 // v13: until both players are in, the engine only shows PAUSED. Say who we wait for (the proxy writes the
-// partner's name and state to tfcoop_partner_p<N>.txt; state 3 = still in their briefing or shop). Nothing
+// partner's name and state to tfcoop_partner_p<seat>.txt; state 3 = still in their briefing or shop). Nothing
 // runs while the game is paused, so the line is shown once at the start and replaced after the synch.
 // v18: the round trip to the partner in ms (the proxy writes it on the third line of the partner file), 0 unknown
 // 0.10.0: read at most once a second (it was read for every incoming shot)
@@ -1786,7 +1820,7 @@ function TfcPingMs()
     local now = Engine.SimTime();
     if (("pingAt" in ::TfcNet) && now - ::TfcNet.pingAt < 1000 && now >= ::TfcNet.pingAt) return ::TfcNet.ping;
     local ms = 0, t = null;
-    try { t = ::TPConfig.ReadText("user:tfcoop_partner_p" + TfcMe() + ".txt"); } catch (e) { TfcQuiet(e, __WHERE__); t = null; }
+    try { t = ::TPConfig.ReadText("user:tfcoop_partner_p" + TfcSeat() + ".txt"); } catch (e) { TfcQuiet(e, __WHERE__); t = null; }
     if (t != null) {
         local parts = split(t, "\r\n");
         if (parts.len() >= 3) try { ms = parts[2].tointeger(); } catch (e) { TfcQuiet(e, __WHERE__); ms = 0; }
@@ -1798,7 +1832,7 @@ function TfcPingMs()
 function TfcPartnerInfo()
 {
     local t = null;
-    try { t = ::TPConfig.ReadText("user:tfcoop_partner_p" + TfcMe() + ".txt"); } catch (e) { TfcQuiet(e, __WHERE__); return null; }
+    try { t = ::TPConfig.ReadText("user:tfcoop_partner_p" + TfcSeat() + ".txt"); } catch (e) { TfcQuiet(e, __WHERE__); return null; }
     local parts = split(t, "\r\n");
     if (parts.len() < 1 || parts[0] == "") return null;
     local st = 0;
@@ -1825,7 +1859,7 @@ function TfcWaitOver()
     if (!::TfcNet.waitShown || TfcQ("tp_coop_sync") != 1) return;
     ::TfcNet.waitShown = false;
     local p = TfcPartnerInfo(), name = (p != null) ? p.name : "The other player";
-    TfcSay((TfcMe() == 1) ? name + " has joined the game." : "You have joined " + name + "'s game.", 4000, "wait");
+    TfcSay((TfcMe() == 1) ? name + ((name.find(" and ") != null) ? " have" : " has") + " joined the game." : "You have joined " + name + "'s game.", 4000, "wait");   // phase 2: several names
 }
 
 // ---- v14: co-op HUD - message panel, partner name tag and off-screen arrow -------------------------------
