@@ -1319,7 +1319,7 @@ function TfcModShots2Tick(plr)
         if (t == 8) TfcTestSendAim(plr);
     }
     if (t < 10) return;
-    local L = (::TFC_TEST == "modshots2v") ? [::TFC_MS2[0]] : (::TFC_TEST == "modshots2e") ? [::TFC_MS2[1]] : ::TFC_MS2;   // modshots2v / 2e: the vine or the Glass Eye phase alone (quick)
+    local L = (::TFC_TEST == "modshots2v") ? [::TFC_MS2[0]] : (::TFC_TEST == "modshots2e") ? [::TFC_MS2[1]] : (::TFC_TEST == "modshots2g") ? [::TFC_MS2[2]] : ::TFC_MS2;   // 2g: the Sleep Dart alone, at an alert guard   // modshots2v / 2e: the vine or the Glass Eye phase alone (quick)
     local n = (t - 10) / 10, k = (t - 10) % 10;
     if (n >= L.len()) {
         if (me == 1 && n == L.len() && k == 0) { TfcSlog("modshots2: done"); TfcTestComplete(); }
@@ -1332,9 +1332,11 @@ function TfcModShots2Tick(plr)
         local g = TfcXGuard(M.used);
         if (g) {
             M.used[g] <- true; M.g = g; M.home <- Object.Position(g);
-            TfcXBlind(g, true);
+            local alert = ::TFC_TEST == "modshots2g";   // the dart must glance off: he sees the shooter, facing them, on alert
+            if (!alert) TfcXBlind(g, true);
             local a = ::TfcNet.aim, r = a[3] * PI / 180.0, av = TfcPartnerAvatar();
-            Object.Teleport(g, vector(a[0] + 7.0 * cos(r), a[1] + 7.0 * sin(r), Object.Position(av).z), vector(0, 0, a[3]));   // a wall stands ~11 ft out
+            Object.Teleport(g, vector(a[0] + 7.0 * cos(r), a[1] + 7.0 * sin(r), Object.Position(av).z), vector(0, 0, a[3] + (alert ? 180.0 : 0.0)));   // a wall stands ~11 ft out
+            if (alert) try { Property.Set(g, "AI_Alertness", "Level", 3); } catch (e) { TfcSlog("modshots2g: alertness " + e); }
             TfcSlog("modshots2: phase " + n + " guard " + g + " placed: " + TfcXGuardLine(g));
         }
     }

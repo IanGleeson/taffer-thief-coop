@@ -102,6 +102,7 @@ $TS = "$SG\saves\game0005.sav"; $TSB = "$Q\game0005.sav.$tag.bak"; Copy-Item $TS
 $QS = "$SG\saves\quick.sav"; $QSB = "$Q\quick.sav.$tag.bak"; $hadQs = Test-Path $QS; if ($hadQs) { Copy-Item $QS $QSB -Force; $qsHash = (Get-FileHash $QS).Hash }   # the user's own quick save: put back after the run
 # the tfcoop package (as build.py would put it in the kpf) + the co-op menu
 & python -I "$SRC\mods-src\build.py" stage _coop/tfcoop "$G\res" | Out-Null
+if ($args -contains 'mods') { & python -I "$SRC\mods-src\build.py" stage tptools "$G\res" | Out-Null; "mods: tptools staged (the working tree's tools, not the installed kpf)" }
 # the driven tests and test-run logging (not in the package): tests\zz_coop_tests.nut, its __WHERE__ marks filled in as build.py does
 & python -I -c "import sys; sys.path.insert(0, sys.argv[1]); import build; open(sys.argv[3], 'wb').write(build.content(sys.argv[2]))" "$SRC\mods-src" "$SRC\mods-src\_coop\tests\zz_coop_tests.nut" "$G\res\sq_scripts\zz_coop_tests.nut"
 if (-not (Test-Path "$G\res\sq_scripts\zz_coop_tests.nut")) { "WARNING: tests\zz_coop_tests.nut not installed - no driven test or test logging in this run" }
@@ -579,10 +580,10 @@ try {
     WaitLog $B $markB 'modshots: TP_SmokeBomb ready' 40 'smoke bomb in hand'
     Start-Sleep -Milliseconds 1200; $r = TgP $B rhold 300
     for ($k = 1; $k -le 18; $k++) { Start-Sleep -Milliseconds 1000; Shot $B ("fade{0:D2}" -f $k) | Out-Null }
-  } elseif (($args -contains 'modshots2') -or ($args -contains 'modshots2v') -or ($args -contains 'modshots2e')) {
+  } elseif (($args -contains 'modshots2') -or ($args -contains 'modshots2v') -or ($args -contains 'modshots2e') -or ($args -contains 'modshots2g')) {
     # v18, with test=modshots2: the client uses Decoy Bell, Sleep Dart, Marking Dart, Vine Arrow and Glass Eye (TfcModShots2Tick)
     $markA = tgLogSize "tfcoop_$A.log"
-    $nPh = if (($args -contains 'modshots2v') -or ($args -contains 'modshots2e')) { 1 } else { 5 }   # modshots2v / 2e: one phase alone
+    $nPh = if (($args -contains 'modshots2v') -or ($args -contains 'modshots2e') -or ($args -contains 'modshots2g')) { 1 } else { 5 }   # modshots2v / 2e / 2g: one phase alone
     for ($i = 0; $i -lt $nPh; $i++) {
       $markB = tgLogSize "tfcoop_$B.log"
       WaitLog $B $markB "modshots2: phase $i .* ready" 40 "phase $i ready"

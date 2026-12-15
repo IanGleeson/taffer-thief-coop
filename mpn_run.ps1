@@ -242,7 +242,8 @@ try {
   }
   if ($args -contains 'ms2') {   # with test=modshots2: player 2 uses the mod items; every copy logs what it sees of them
     $P2 = $pids[1]; $mkA = tgLogSize "tfcoop_$A.log"
-    for ($ph = 0; $ph -lt 5; $ph++) {
+    $nPh = if ($test -eq 'modshots2g') { 1 } else { 5 }   # 2g: the Sleep Dart phase alone
+    for ($ph = 0; $ph -lt $nPh; $ph++) {
       $mk2 = tgLogSize "tfcoop_$P2.log"
       WaitLog $P2 $mk2 "modshots2: phase $ph .* ready" 40 "phase $ph ready"
       $ln = (CoopLog $P2) -split "`n" | Where-Object { $_ -match "modshots2: phase $ph .* ready" } | Select-Object -Last 1
