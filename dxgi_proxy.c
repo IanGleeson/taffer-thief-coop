@@ -522,6 +522,7 @@ static void NetLimitRaise(unsigned char *net)   // game thread
     if (*lim == 4) { *lim = MAX_PLAYERS; Log("netman limit: 4 -> %d", MAX_PLAYERS); }
 }
 
+static void AvStReset(void);   // review: the avatar motion and stand-in tables, at every mission end
 void TfcHook(void *netFromRdi)
 {
     unsigned char *img = g_img;
@@ -537,6 +538,7 @@ void TfcHook(void *netFromRdi)
     if (g_rearm) {   // v9: EndMission went through; the player object id can stay set (End Game, run c20)
         g_rearm = 0;
         if (!g_armed) Log("hook: mission ended -> re-armed for the next mission (synchDone %d)", done);
+        AvStReset();
         g_armed = 1; g_nudged = 0; g_playerSince = 0;
         if (g_kit == 5) { g_kit = 0; Log("kit: the failed shop run's mission ended"); }
         g_synchWithPeer = 0;   // v20
@@ -3797,6 +3799,12 @@ static void __cdecl CmdCredit(const char *arg)    // mission script (host): "<fl
 // 4-player phase 1: one stand-in per other player's avatar ("<avatar> <stand-in>"; 0 = none). g_koSource is the
 // first one: the session has one partner until phase 2 gives each knockout its sender.
 static struct { int av, src; } g_koSrcs[AVM_MAX];
+// review: a new mission's avatars start afresh (the slots filled up mission by mission; a reused id kept the old state)
+static void AvStReset(void)
+{
+    memset(g_avm, 0, sizeof g_avm);
+    memset(g_koSrcs, 0, sizeof g_koSrcs); g_koSource = 0;
+}
 // phase 2: the stand-in for engine player num's knockouts (their avatar's); the first one when num isn't known
 static int KoSourceFor(int num)
 {

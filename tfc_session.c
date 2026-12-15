@@ -922,11 +922,14 @@ typedef struct {
     int pingMs, pingLow[3];   // -1 unknown; the last three round trips + 1
     int state, page;          // M_STATE
     int loot, live[3];        // M_LOOT (its loot in the mission that ended), M_LOOTLIVE (so far)
+    int lootSet;              // review: it sent M_LOOT for this mission (split gold divides among those who played it)
     char stats[800];          // M_STATS
 } Peer;
 static Peer g_peers[TFC_MAX_PEERS];
 // phase 2b client: the other clients' mission stats, as the host passes them on (M_PSTATS), by seat (2-4)
 static struct { char name[64]; char stats[800]; } g_ostats[5];
+// review (host): clients who left this mission - their numbers stay on the stats page until the next mission starts
+static struct { char name[64]; char stats[800]; int live[3]; } g_left[TFC_MAX_PEERS];
 static int g_cur;
 static int g_ljPeer = -1;   // phase 2: the peer joining our running mission (one at a time; -1 none)
 #define CUR (g_peers[g_cur])
@@ -962,7 +965,9 @@ static void PeersSummary(void)
     }
     if (n != S.peer) S.dirty = 1;
     S.peer = n;
-    if (n) strcpy_s(S.peerName, sizeof S.peerName, names);
+    // review: S.peerName is 64 bytes (strcpy_s of a longer text ended the game): "Ann and 2 others" when they don't fit
+    if (n && strlen(names) >= sizeof S.peerName) _snprintf_s(names, sizeof names, _TRUNCATE, "%.40s and %d others", first ? first->name : "A player", n - 1);
+    if (n) strncpy_s(S.peerName, sizeof S.peerName, names, _TRUNCATE);
     if (first) { strcpy_s(S.peerAddr, sizeof S.peerAddr, first->addr); strcpy_s(S.via, sizeof S.via, first->via); }
     if (slow != S.pingMs) { S.pingMs = slow; S.dirty = 1; }
     memcpy(S.pLive, liv, sizeof liv);
@@ -1004,12 +1009,13 @@ static void LootFanOut(void)
 {
     int mine, sum = 0, n = 0;
     SesLock(); mine = S.lootToSend; SesUnlock();
-    for (int i = 0; i < TFC_MAX_PEERS; i++) if (g_peers[i].s != INVALID_SOCKET && g_peers[i].hello) { sum += g_peers[i].loot; n++; }
+    // review: only clients who played the mission (M_LOOT for it) count; a newcomer between missions changes nothing
+    for (int i = 0; i < TFC_MAX_PEERS; i++) if (g_peers[i].s != INVALID_SOCKET && g_peers[i].hello && g_peers[i].lootSet) { sum += g_peers[i].loot; n++; }
     SesLock(); S.partnerLoot = sum; S.lootCount = n; S.dirty = 1; SesUnlock();
     int sv = g_cur;
     for (g_cur = 0; g_cur < TFC_MAX_PEERS; g_cur++) {
-        if (CUR.s == INVALID_SOCKET || !CUR.hello) continue;
-        int v[2] = { mine + sum - CUR.loot, n };   // n: the host and the other clients
+        if (CUR.s == INVALID_SOCKET || !CUR.hello || !CUR.lootSet) continue;
+        int v[2] = { mine + sum - CUR.loot, n };   // n: the host and the other clients who played it
         SendMsg(M_LOOT, v, sizeof v);
     }
     g_cur = sv;
@@ -1060,6 +1066,7 @@ static int ConnTake(SOCKET s)   // phase 2: into a free peer slot, which becomes
     // connection one could wait for the partner's delayed ACK (up to ~200 ms). The tunnel's socket pair already had it.
     BOOL nd = TRUE; setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (const char *)&nd, sizeof nd);
     PeerClear(&g_peers[i]);
+    if (i == g_ljPeer && !S.joinAsk && !g_lj) g_ljPeer = -1;   // review: an earlier joiner's slot, now someone else's
     g_peers[i].s = s; g_peers[i].lastRx = g_peers[i].connAt = GetTickCount64();
     g_cur = i;
     g_sesBusy = 1;
@@ -1191,7 +1198,8 @@ static void LanHostClose(void)
 static void CloseAll(void)
 {
     for (g_cur = 0; g_cur < TFC_MAX_PEERS; g_cur++) if (CUR.s != INVALID_SOCKET) CloseConn();
-    g_cur = 0;
+    g_cur = 0; g_ljPeer = -1;
+    memset(g_ostats, 0, sizeof g_ostats); memset(g_left, 0, sizeof g_left);   // review: the last session's players' stats
     if (g_listen != INVALID_SOCKET) { closesocket(g_listen); g_listen = INVALID_SOCKET; }
     LanHostClose();
 }
@@ -1504,6 +1512,10 @@ static void WriteState(void)   // session thread; takes the lock itself
             Put(body, sizeof body, "{ "); PutStr(body, sizeof body, "n", q->name); PutStr(body, sizeof body, "s", q->stats);
             Put(body, sizeof body, "live = { %d, %d, %d } }, ", q->live[0], q->live[1], q->live[2]);
         }
+        for (int i = 0; i < TFC_MAX_PEERS; i++) if (g_left[i].name[0]) {   // review: clients who left (the page marks them so)
+            Put(body, sizeof body, "{ "); PutStr(body, sizeof body, "n", g_left[i].name); PutStr(body, sizeof body, "s", g_left[i].stats);
+            Put(body, sizeof body, "live = { %d, %d, %d }, gone = true }, ", g_left[i].live[0], g_left[i].live[1], g_left[i].live[2]);
+        }
     } else if (S.role == R_CLIENT && S.peer) {
         Put(body, sizeof body, "{ "); PutStr(body, sizeof body, "n", S.peerName); PutStr(body, sizeof body, "s", S.pStats); Put(body, sizeof body, "live = { 0, 0, 0 } }, ");
         for (int k = 2; k <= 4; k++) {
@@ -1585,6 +1597,25 @@ static void ReloadGo(const char *why);   // v37
 static void LateJoinBegin(void);   // v42
 static void LootFanOut(void);
 static void RosterSend(void);
+// review: a start goes on once nobody it went to still has to answer: after the last READY, and also when one it
+// waited for drops, times out or can't load (the others may be loading it already). 1 if it went.
+static int StartGoIfAllReady(void)
+{
+    for (int i = 0; i < TFC_MAX_PEERS; i++) if (g_peers[i].s != INVALID_SOCKET && g_peers[i].waitReadyAt) return 0;
+    if (g_sentKind == 4) { g_sentKind = 0; ReloadGo("every player still here has the save - loading it"); return 1; }
+    if (g_sentKind != 1 && g_sentKind != 3) return 0;
+    SesLock();
+    if (!S.peer) { SesUnlock(); g_sentKind = 0; return 0; }
+    if (g_sentKind == 3) SesSet("loading", "%s %s loading the mission.", S.peerName, S.peer > 1 ? "are" : "is");   // relay: the host is in it already
+    else {
+        strcpy_s(S.cmd, sizeof S.cmd, "load"); S.slot = g_goSlot;
+        S.cmdSeq++;
+        SesSet("loading", "%s %s loading too.", S.peerName, S.peer > 1 ? "are" : "is");
+    }
+    SesUnlock();
+    g_sentKind = 0;
+    return 1;
+}
 // v19: `fmt` may hold one %s for the partner's name; short lines, as games say it ("Player Two has left the game.")
 // Phase 2: the current peer (g_cur) leaves. On a client that is the host: the session is over. On the host the others
 // play on: their scripts hide that player (link "gone <num>"), a load for everyone stops waiting for them.
@@ -1621,13 +1652,20 @@ static void PartnerGone(const char *fmt)
     if (ReloadSeen()) {   // v40: as it will be on the game thread
         int waitingOthers = 0;
         for (int i = 0; i < TFC_MAX_PEERS; i++) if (i != g_cur && g_peers[i].s != INVALID_SOCKET && g_peers[i].waitReadyAt) waitingOthers = 1;
-        if (!client && g_sentKind == 4 && joining) { g_sentKind = 0; GameReq(GR_RELOAD_CANCEL, 0); Log("latejoin: the joiner went before taking the save - our mission goes on"); }
+        if (!client && g_sentKind == 4 && joining && !others) { g_sentKind = 0; GameReq(GR_RELOAD_CANCEL, 0); Log("latejoin: the joiner went before taking the save - our mission goes on"); }
+        // review: with others the late join's save went to them too (they are loading it): go on without the joiner
         else if (!client && g_sentKind == 4 && !waitingOthers) { g_sentKind = 0; ReloadGo(others ? "the last player we waited for went - loading" : "the partner went - loading alone"); }
         if (client || !others) GameReq(GR_RELOAD_GONE, client);   // v40: the game thread drops it (a client's save isn't loaded after the session ended)
     }
     if (g_cur == g_ljPeer) g_ljPeer = -1;
+    if (!client && wasPeer) {   // review: their stats stay on the host's stats page (a column "left before the mission ended")
+        for (int i = 0; i < TFC_MAX_PEERS; i++) if (!g_left[i].name[0]) {
+            strcpy_s(g_left[i].name, sizeof g_left[i].name, CUR.name); strcpy_s(g_left[i].stats, sizeof g_left[i].stats, CUR.stats);
+            memcpy(g_left[i].live, CUR.live, sizeof g_left[i].live); break;
+        }
+    }
     CloseConn();   // v40: last: it clears g_sentKind (PartnerStateReset) when nobody is left
-    if (!client && others) { RosterSend(); LootFanOut(); }
+    if (!client && others) { RosterSend(); LootFanOut(); if (g_sentKind == 1 || g_sentKind == 3) StartGoIfAllReady(); }
 }
 
 // v42 late join: a player joining while the host plays a mission. Their game joins ours (M_NETGO -> net_client)
@@ -1673,6 +1711,7 @@ static void LateJoinStop(const char *toThem, const char *forUs, const char *link
     g_ljPeer = -1;
     CloseConnGently();
     g_cur = sv;
+    RosterSend();   // review: the others' rosters lose them
     SesLock(); S.joinAsk = 0; S.dirty = 1; SesSet(S.peer ? "ready" : "listening", "%s", forUs); SesUnlock();
 }
 static void SesLateJoinFailed(const char *why)   // game thread
@@ -1782,8 +1821,20 @@ static void HandleMsg(int type, const char *p, unsigned len)
         char t[200]; unsigned m = len < sizeof t - 1 ? len : (unsigned)sizeof t - 1;
         memcpy(t, p, m); t[m] = 0; CleanText(t);
         CUR.waitReadyAt = 0;
-        if (g_sentKind == 4) { g_sentKind = 0; ReloadCancel(t); return; }   // v37: we stay in the mission, and so do they
-        if (!g_nudged) { g_partnerOutPre = 1; if (g_playerSince) LinkWrite("out"); }   // v20: a mission of ours waits for nothing
+        int others = 0;
+        for (int i = 0; i < TFC_MAX_PEERS; i++) if (i != g_cur && g_peers[i].s != INVALID_SOCKET && g_peers[i].hello) others++;
+        if (g_sentKind == 4 && !others) { g_sentKind = 0; ReloadCancel(t); return; }   // v37: we stay in the mission, and so do they
+        if (g_sentKind == 4) {   // review: the others are loading it already: this one is left out, the load goes on
+            Log("reload: %s couldn't load (%s) - left out, the others go on", CUR.name, t);
+            PartnerGone("%s's game couldn't load the save.");
+            StartGoIfAllReady();
+            return;
+        }
+        if (!g_nudged) {   // v20: a mission of ours waits for nothing (review: only that player's "out" with several)
+            g_partnerOutPre = !others;
+            char o[16]; if (CUR.num > 0) _snprintf_s(o, sizeof o, _TRUNCATE, "out %d", CUR.num); else strcpy_s(o, sizeof o, "out");
+            if (g_playerSince && (CUR.num > 0 || !others)) LinkWriteAs(o, CUR.name);
+        }
         Log("session: the partner couldn't load: %s", t);
         SesLock(); SesSet("ready", "%s's game couldn't load the save (%s). Try again, or ask them to leave and join again.", CUR.name, t); SesUnlock();
         return;
@@ -1872,6 +1923,7 @@ static void HandleMsg(int type, const char *p, unsigned len)
         int count = 0; for (const char *q = S.modsMine; *q; q++) if (*q == ':') count++;
         S.modCount = count;
         int lateJoin = ok && S.role == R_HOST && S.ingame;   // v42: they join the mission we are playing
+        int ljBusy = lateJoin && g_ljPeer >= 0 && g_ljPeer != g_cur && (S.joinAsk || g_lj);   // review: one at a time (two hellos close together)
         if (ok) SesSet("ready", S.role == R_HOST ? (lateJoin ? "%s wants to join your mission." : "%s has joined the game.") : "Connected to %s.", CUR.name);
         else if (S.role == R_HOST) SesSet(S.peer ? NULL : "listening", "%s couldn't join. %s", CUR.name, why);   // free for a retry
         else SesSet("mismatch", "%s", why);
@@ -1881,6 +1933,14 @@ static void HandleMsg(int type, const char *p, unsigned len)
         }
         SesUnlock();
         if (!ok) { CloseConnGently(); return; }   // v32: gently, so the other side reads our hello and says why too
+        if (ljBusy) {
+            char t[200], me[64]; SesLock(); strcpy_s(me, sizeof me, S.myName); SesUnlock();
+            _snprintf_s(t, sizeof t, _TRUNCATE, "Another player is joining %s's mission. Try again in a minute.", me);
+            SendMsg(M_BUSY, t, (unsigned)strlen(t));
+            Log("latejoin: %s refused - another player is joining", CUR.name);
+            CloseConnGently();
+            return;
+        }
         g_hostEnd = 0; g_partnerOutPre = 0; g_outPreSince = 0;   // v20
         InterlockedExchange(&g_gearResend, 1);      // v41: the client's gear goes to the host again, changed or not (CmdGear)
         InterlockedExchange(&g_koEarlyLogged, 0);   // v41: a new session's start-up knockout gets its one line again
@@ -1890,7 +1950,7 @@ static void HandleMsg(int type, const char *p, unsigned len)
         if (SesRole() == R_HOST) {   // v42: their game joins ours now, or (in a running mission) once we let them in
             if (lateJoin) LateJoinBegin();
             else { GameReq(GR_LJ_OPEN, 0); SendMsg(M_NETGO, NULL, 0); }
-            RosterSend(); LootFanOut();
+            RosterSend();   // (review: no loot fan-out to a newcomer: they didn't play the mission that ended)
         }
         return;
     }
@@ -1944,23 +2004,7 @@ static void HandleMsg(int type, const char *p, unsigned len)
         if (!CUR.waitReadyAt) { Log("session: READY from %s with no start waiting for it - ignored", CUR.name); return; }
         CUR.waitReadyAt = 0;
         // phase 2: the start goes on once every player it went to has it
-        for (int i = 0; i < TFC_MAX_PEERS; i++) if (g_peers[i].s != INVALID_SOCKET && g_peers[i].waitReadyAt) { Log("session: %s has the save - waiting for the others", CUR.name); return; }
-        if (g_sentKind == 4) {   // v37: the partner has our save and is loading it: we load too
-            g_sentKind = 0;
-            ReloadGo("the partner has the save - loading it");
-            return;
-        }
-        SesLock();
-        if (g_sentKind == 3) {   // relay: the host is already in the mission; the client is loading it
-            SesSet("loading", "%s %s loading the mission.", S.peerName, S.peer > 1 ? "are" : "is");
-            SesUnlock();
-            return;
-        }
-        if (g_sentKind != 1) { SesUnlock(); Log("session: READY for start kind %d - ignored", g_sentKind); return; }
-        strcpy_s(S.cmd, sizeof S.cmd, "load"); S.slot = g_goSlot;
-        S.cmdSeq++;
-        SesSet("loading", "%s %s loading too.", S.peerName, S.peer > 1 ? "are" : "is");
-        SesUnlock();
+        if (!StartGoIfAllReady()) Log("session: %s has the save - waiting for the others (start kind %d)", CUR.name, g_sentKind);
         return;
     }
     if (type == M_BYE) { PartnerGone("%s has left the game."); return; }
@@ -2111,9 +2155,10 @@ static void HandleMsg(int type, const char *p, unsigned len)
     if (type == M_LOOT && len >= 4) {   // v11: loot in the mission that just ended
         int v, count = 1; memcpy(&v, p, 4);
         if (len >= 8) memcpy(&count, p + 4, 4);
-        if (v < 0 || v > TFC_LOOT_MAX * 4 || count < 1 || count > 3) { Log("session: ERROR loot %d (%d players) refused", v, count); return; }   // v40
-        if (SesRole() == R_HOST) {   // phase 2: a client's own; the others' totals go out again
-            CUR.loot = v;
+        int host = SesRole() == R_HOST;
+        if (v < 0 || v > (host ? TFC_LOOT_MAX : TFC_LOOT_MAX * 4) || count < 1 || count > 3) { Log("session: ERROR loot %d (%d players) refused", v, count); return; }   // v40 (review: a client's own up to the cap)
+        if (host) {   // phase 2: a client's own; the others' totals go out again
+            CUR.loot = v; CUR.lootSet = 1;
             Log("session: %s's loot this mission: %d", CUR.name, v);
             LootFanOut();
         } else {   // the host's word: everyone else's loot added up, and how many they are
@@ -2178,7 +2223,7 @@ static int SendSaveToAll(const char *msg, unsigned size, int slotForGear, int re
 {
     int any = 0, sv = g_cur;
     for (g_cur = 0; g_cur < TFC_MAX_PEERS; g_cur++) {
-        if (CUR.s == INVALID_SOCKET || !CUR.hello || g_cur == g_ljPeer && !g_lj) continue;   // a joiner not let in yet gets nothing
+        if (CUR.s == INVALID_SOCKET || !CUR.hello || (g_cur == g_ljPeer && S.joinAsk)) continue;   // a joiner not let in yet gets nothing (review: g_lj ends, g_ljPeer stayed)
         if (reloadFirst) { int kind = 1; SendMsg(M_RELOAD, &kind, sizeof kind); }   // first: the client then loads what follows at once
         if (slotForGear >= 0) GearLoadFor(slotForGear);   // its gear as it was when this save was made (or none)
         if (SendBig(M_START_SAVE, msg, size)) { CUR.waitReadyAt = GetTickCount64(); any = 1; }
@@ -2281,10 +2326,12 @@ static void DoStart(const char *spec)
 
 static char g_playersFile[400];   // phase 2: what tfcoop_players_p<seat>.txt last said
 // phase 2 host: why a new connection can't be taken (NULL: it can; "" = the game is full)
+// review: tunnel links already up whose socket the session hasn't taken yet count too (two joins at once both passed
+// the limit), and the text buffer is per thread (the tunnel thread asks as well)
 static const char *AcceptRefusal(void)
 {
-    static char why[200];
-    int open = PeersOpen(), maxp, ask; char me[64];
+    __declspec(thread) static char why[200];
+    int open = PeersOpen() + TunPending(), maxp, ask; char me[64];
     SesLock(); maxp = S.maxPlayers; ask = S.joinAsk; strcpy_s(me, sizeof me, S.myName[0] ? S.myName : "The host"); SesUnlock();
     if (open >= maxp - 1 || open >= TFC_MAX_PEERS) return "";
     if (g_ljPeer >= 0 && (ask || g_lj)) { _snprintf_s(why, sizeof why, _TRUNCATE, "Another player is joining %s's mission. Try again in a minute.", me); return why; }
@@ -2639,6 +2686,7 @@ static DWORD WINAPI SessionThread(LPVOID unused)
                 CUR.waitReadyAt = 0;
                 Log("session: no READY from %s %d s after the save went out", CUR.name, TFC_READY_MS / 1000);
                 SesLock(); SesSet("ready", "%s hasn't confirmed the save. Try starting again, or ask them to leave and join again.", CUR.name); SesUnlock();
+                StartGoIfAllReady();   // review: the others who have it go on
             }
         }
         g_cur = 0;
@@ -2705,8 +2753,8 @@ static DWORD WINAPI SessionThread(LPVOID unused)
             if (ingame) { S.relayReady = 0; S.saveWaiting = 0; S.lastEnd = 0; S.nShop = 0; S.pLive[0] = S.pLive[1] = S.pLive[2] = 0; S.myWhere = 0;
                           S.myStats[0] = 0; S.pStats[0] = 0;
                           S.partnerLoot = 0; S.lootToSend = 0;   // v18: the last mission's loot is spent; a late M_LOOT mustn't count twice
-                          for (int i = 0; i < TFC_MAX_PEERS; i++) { g_peers[i].loot = 0; memset(g_peers[i].live, 0, sizeof g_peers[i].live); g_peers[i].stats[0] = 0; }
-                          memset(g_ostats, 0, sizeof g_ostats);   // phase 2b
+                          for (int i = 0; i < TFC_MAX_PEERS; i++) { g_peers[i].loot = 0; g_peers[i].lootSet = 0; memset(g_peers[i].live, 0, sizeof g_peers[i].live); g_peers[i].stats[0] = 0; }
+                          memset(g_ostats, 0, sizeof g_ostats); memset(g_left, 0, sizeof g_left);   // phase 2b
                           ShareReread();         // v37: confirmLoad as the file says now (set by hand)
                           S.hostRestart = 0; }   // v38: the restart has happened
             if (S.peer && ingame) SesSet("playing", "In a co-op mission.");

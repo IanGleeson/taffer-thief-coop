@@ -134,7 +134,10 @@ function TfcPeerScan()
     }
     foreach (n, P in clone ::TfcPeers) {
         if (n in listed) continue;
-        if (!Object.Exists(P.av)) { TfcPeerDrop(P, "its avatar is gone"); delete ::TfcPeers[n]; continue; }
+        if (!Object.Exists(P.av)) {   // review: gone as a player who left (the message, the "nobody else alive" check, a watcher moves on)
+            if (!P.away) try { TfcPeerGone(P, "gone"); } catch (e) { TfcNetLog("ERROR (player gone): " + e); }
+            TfcPeerDrop(P, "its avatar is gone"); delete ::TfcPeers[n]; continue;
+        }
         // no longer listed, the avatar still here (the game keeps it until the session drops them): they left - once the
         // engine hasn't listed them for TFC_UNLISTED scans in a row (run p1b: right after the synch a client's scan missed
         // the host once and the client ended its mission). In a Co-op page session the proxy's link file says so first.
@@ -1077,7 +1080,7 @@ function TfcHudSetDistance(v, from)
                 // alone in the mission, deaths go by TfcDeathMode() instead.
                 // 4-player phase 1: watchNum = the player we watch while dead (0: none); watchers = the players watching
                 // through our eyes (first person: our camera pitch goes to them, TfcLook).
-                life = 0, ended = false, watchNum = 0, watchers = {} };
+                life = 0, ended = false, watchNum = 0, watchers = {}, wasWatching = false };   // wasWatching: dead and watching someone (review)
 
 // The rule that holds for our death now: the configured one, or "endMission" while we are alone in the mission (as in
 // the original game: nobody is left to play on).
@@ -1332,7 +1335,7 @@ function TfcWatchPeer(plr, P)
         D.camLink = l;
     } catch (e) { TfcNetLog("ERROR (death): camera marker not attached: " + e); Object.Destroy(cam); return; }
     D.cam = cam;
-    D.watchNum = P.num;
+    D.watchNum = P.num; D.wasWatching = true;
     if (first) {
         TfcSetRenderType(av, 1);   // not rendered here (we are inside their head)
         D.hidAv = av;
@@ -1404,7 +1407,7 @@ function TfcRespawn(plr)
     Object.Teleport(plr, spot + vector(0, 0, 0.5), vector(0, 0, (how == "start") ? D.startH : Object.Facing(plr).z));
     Debug.Command("tfcoop_hold_death", "0");
     TfcDownTeam(plr, false, "we're back");
-    D.dead = false;
+    D.dead = false; D.wasWatching = false;
     D.life++;
     Networking.Broadcast(plr, "TfcAlive", false, how + " " + D.life + " " + ::TfcNet.gen);
     if ("TfcTest" in getroottable()) TfcTestRespawned(plr);
@@ -3126,7 +3129,11 @@ class ZZCoopNet extends SqRootScript
             local D = ::TfcDeath;
             foreach (P in here) if (!P.dead && Object.Exists(P.av)) { P.trail.append(Object.Position(P.av)); if (P.trail.len() > 12) P.trail.remove(0); }
             // dead and watching someone who died or left: the nearest one still alive
-            if (D.dead && D.watchNum) { local W = TfcPeerNum(D.watchNum); if (W == null || W.away || W.dead) try { TfcWatchNext(self); } catch (e) { TfcNetLog("ERROR (death watch): " + e); } }
+            // (review: also when the one we watched left: the watch view stopped and nothing started it again)
+            if (D.dead && !D.ending && !D.ended && (D.watchNum || (D.wasWatching && !D.cam))) {
+                local W = TfcPeerNum(D.watchNum);
+                if (W == null || W.away || W.dead) try { TfcWatchNext(self); } catch (e) { TfcNetLog("ERROR (death watch): " + e); }
+            }
             // the configured rule (0.10.0: D.mode no longer turns into endMission while the partner is away)
             if (TfcMe() == 1 && Networking.NumPlayers() >= 2 && (::TfcNet.tick == 3 || ::TfcNet.tick % 20 == 0))
                 Networking.Broadcast(self, "TfcCfg", false, format("%s %f %s", D.mode, D.delay, D.at));

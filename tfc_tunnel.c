@@ -365,6 +365,14 @@ static int LinkFree(void) { for (int i = 0; i < TUN_LINKS; i++) if (!T.k[i].up &
 static int LinksUp(void) { int n = 0; for (int i = 0; i < TUN_LINKS; i++) if (T.k[i].up) n++; return n; }
 static void TunLock(void) { EnterCriticalSection(&g_tunCs); }
 static void TunUnlock(void) { LeaveCriticalSection(&g_tunCs); }
+// review: links up whose session socket the session thread hasn't taken yet (AcceptRefusal counts them)
+static int TunPending(void)
+{
+    int n = 0;
+    if (!g_tunInit) return 0;
+    TunLock(); for (int i = 0; i < TUN_LINKS; i++) if (T.k[i].up && T.k[i].sesReady) n++; TunUnlock();
+    return n;
+}
 
 static double NowMs(void)
 {
@@ -660,7 +668,14 @@ static void LateLobbyPoll(void)
 
 static void HostStop(void)
 {
-    for (g_tl = 0; g_tl < TUN_LINKS; g_tl++) if (TL.up || TL.peer || TL.tt != INVALID_SOCKET) LinkDown("host stopped", 1);
+    // review: every player's last control bytes, one wait, every BYE, one wait (LinkDown waited 300 ms per link, and
+    // tfcoop_quit gives the leave about 1.2 s)
+    int any = 0;
+    for (g_tl = 0; g_tl < TUN_LINKS; g_tl++) if (TL.up && TL.peer) { QueueFlushNow(); any = 1; }
+    if (any && T.kind == TK_STEAM) Sleep(150);
+    for (g_tl = 0; g_tl < TUN_LINKS; g_tl++) if (TL.up && TL.peer) RawText(TL.peer, "BYE");
+    if (any && T.kind == TK_STEAM) Sleep(150);
+    for (g_tl = 0; g_tl < TUN_LINKS; g_tl++) if (TL.up || TL.peer || TL.tt != INVALID_SOCKET) LinkDown("host stopped", 0);
     g_tl = 0;
     if (T.kind == TK_STEAM && ST.ok) {
         __try {
@@ -774,11 +789,11 @@ static void HostLobbyPublish(void)
     char info[200], exe[24], sid[24];
     int listed;
     SesLock();
-    listed = strcmp(S.listing, "listed") == 0 && !S.peer;
+    listed = strcmp(S.listing, "listed") == 0;   // review: while there is room (it went once anyone was linked)
     strcpy_s(info, sizeof info, S.info);
     strcpy_s(mods, sizeof mods, S.modsMine);
     SesUnlock();
-    listed = listed && !g_sesBusy && !LinksUp();
+    listed = listed && AcceptRefusal() == NULL;
     ExeStamp(exe, sizeof exe);
     _snprintf_s(sid, sizeof sid, _TRUNCATE, "%llu", (unsigned long long)ST.me);
     PubSet("sid", g_pub.sid, sizeof g_pub.sid, sid);
@@ -926,9 +941,10 @@ static void TestReceive(void)
 {
     static char buf[65536 + 2];
     if (T.role == 1 && T.tl != INVALID_SOCKET) {   // a test client connects: it takes a slot (peer id 1000 + slot) until its HELLO
-        int li = LinkFree();
-        SOCKET c = (li >= 0) ? accept(T.tl, NULL, NULL) : INVALID_SOCKET;
-        if (c != INVALID_SOCKET) {
+        for (;;) {   // review: every waiting connection (two at once: the second's UDP hello was dropped)
+            int li = LinkFree();
+            SOCKET c = (li >= 0) ? accept(T.tl, NULL, NULL) : INVALID_SOCKET;
+            if (c == INVALID_SOCKET) break;
             TestTcpOpts(c); T.k[li].tt = c; T.k[li].peer = 1000 + (uint64_t)li;
             Log("tunnel: test link client connected (slot %d)", li);
         }
@@ -1501,7 +1517,12 @@ static DWORD WINAPI TunnelThread(LPVOID unused)
         } else if (T.kind == TK_TEST) TestReceive();
         if (T.role == 2 && T.joinState >= 1 && T.joinState <= 2) JoinPoll();
         for (g_tl = 0; g_tl < TUN_LINKS; g_tl++) {   // phase 3: each player's link
-            if (!TL.up) continue;
+            // review: a link still joining has queued texts too (a HELLO held by the network simulation never went)
+            if (!TL.up) { if (TL.peer && (TL.qh[0] || TL.qh[1])) QueuePump(); continue; }
+            if (T.role == 2 && T.kind == TK_TEST && !TL.rxGame) {   // review: until the host's game answers, our UDP hello again
+                static double lastHi;
+                if (NowMs() - lastHi > 500) { lastHi = NowMs(); TestHi(); }
+            }
             BridgePump();
             ControlPump();
             QueuePump();
@@ -1589,7 +1610,8 @@ static void TunGetView(TunView *v)
     if (!g_tunInit) return;
     TunLock();
     // phase 3: up = any link; the bridge port and relay are the client's one link (the host's first, for the page)
-    v->kind = T.kind; v->lobbyState = T.lobbyState; v->up = LinksUp() > 0; v->bridgePort = T.k[0].bridgePort; v->relayed = T.k[0].relayed;
+    v->kind = T.kind; v->lobbyState = T.lobbyState; v->up = LinksUp() > 0; v->bridgePort = T.k[0].bridgePort; v->relayed = -1;
+    for (int i = 0; i < TUN_LINKS; i++) if (T.k[i].up && T.k[i].relayed > v->relayed) v->relayed = T.k[i].relayed;   // review: any player relayed
     v->inviteSeq = T.inviteSeq; v->inviteLobby = T.inviteLobby; v->lag = T.lag; v->loss = T.loss;
     strcpy_s(v->inviteKey, sizeof v->inviteKey, T.inviteKey);
     strcpy_s(v->code, sizeof v->code, T.code);

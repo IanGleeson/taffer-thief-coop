@@ -953,7 +953,7 @@ try {
       Start-Sleep -Milliseconds 1500; Shot $A 'rl_f9_ask'
       "--- host: F9 again"; KeyP $A '43'
     }
-    WaitLog $A $markA 'reload: the partner has the save' 20 'client has the quick save'
+    WaitLog $A $markA 'reload: (the partner|every player still here) has the save' 20 'client has the quick save'
     WaitLog $A $markA 'reload: loading our slot 15' 10 'host quick load started'
     BothIn $markA $markB 'quick load'
     PlayOrContinue $A; PlayOrContinue $B
@@ -1076,6 +1076,13 @@ try {
       Start-Sleep -Seconds 3; Shot $A 'rj_host_in'; Shot $B 'rj_client_in'
       "--- host walks"; TgP $A hold 11 1500 | Out-Null; Start-Sleep -Milliseconds 500; Shot $B 'rj_client_sees_host'
       "--- client walks"; TgP $B hold 11 1500 | Out-Null; Start-Sleep -Milliseconds 500; Shot $A 'rj_host_sees_client'; Shot $B 'rj_client_walked'
+      if ($args -contains 'rjreload') {   # 4-player review: after a late join, a load for both still goes to the joiner
+        $mkA = tgLogSize "tfcoop_$A.log"
+        "--- host: quick save (F5), then quick load (F9)"
+        KeyP $A '3F'; Start-Sleep -Seconds 2; KeyP $A '43'
+        WaitLog $A $mkA 'reload: both players are in the new mission' 60 'both reloaded'
+        Start-Sleep -Seconds 2; Shot $A 'rj_reload_host'; Shot $B 'rj_reload_client'
+      }
     }
     }
     $asserts = @(Get-ChildItem $G -Filter 'assert_*.txt' -ErrorAction SilentlyContinue); "assert files: $($asserts.Count)"
