@@ -20,7 +20,7 @@
             <coop_players id="coop_players"></coop_players>
             <coop_info id="coop_info"></coop_info>
             <coop_now id="coop_now" class="hidden">
-                <coop_thumb><thief_saveimg id="coop_thumb" slot="15" /><coop_frame /></coop_thumb>
+                <coop_thumb id="coop_thumbbox"><thief_saveimg id="coop_thumb" slot="15" /><coop_frame /></coop_thumb>
                 <coop_now_text>
                     <coop_now_title id="coop_now_title"></coop_now_title>
                     <coop_now_sub id="coop_now_sub"></coop_now_sub>

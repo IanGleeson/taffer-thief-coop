@@ -103,12 +103,31 @@ $TS = "$SG\saves\game0005.sav"; $TSB = "$Q\game0005.sav.$tag.bak"; Copy-Item $TS
 # Continue, every button moves up one and the menu checks (and New Game = second button) miss. A copy of the test
 # save there brings Continue back; the folder goes after the run (only when the run made it).
 $fmSeedDir = $null
-$fmOpt = @($args | Where-Object { $_ -like 'fm=*' })
+# fmA=<name>: the host alone plays that fan mission (fan mission downloads). The run removes every saves subfolder it
+# made (a fan mission's), and puts cam_mod.ini back (loading a campaign writes its "fm" line there).
+$savesDirs0 = @(Get-ChildItem "$SG\saves" -Directory -ErrorAction SilentlyContinue | ForEach-Object { $_.Name })
+$CMI = "$SG\cam_mod.ini"; $CMIB = "$Q\cam_mod.ini.$tag.bak"; Copy-Item $CMI $CMIB -Force; $cmiHash = (Get-FileHash $CMI).Hash
+$fmOpt = @($args | Where-Object { $_ -like 'fm=*' -or $_ -like 'fmA=*' })
 if ($fmOpt.Count) {
-  $d = "$SG\saves\$($fmOpt[0].Substring(3))"
+  $d = "$SG\saves\$($fmOpt[0].Substring($fmOpt[0].IndexOf('=') + 1))"
   if (-not (Test-Path $d)) { New-Item -ItemType Directory $d | Out-Null; Copy-Item "$SG\saves\game0005.sav" "$d\game0005.sav"; $fmSeedDir = $d; "fm: made $d with a copy of the test save (Continue on the menu)" }
   else { "fm: $d already there (left as it is)" }
 }
+# campA=<name>: the host loads that campaign from its main menu once running (TFCOOP_TEST_CAMPAIGN; a Workshop one,
+# workshop:<id>, can't load at start-up). Its saves folder gets a copy of the test save too (Continue on the menu).
+$campA = @($args | Where-Object { $_ -like 'campA=*' }); $campA = if ($campA.Count) { $campA[0].Substring(6) } else { '' }
+if ($campA) {
+  $stem = $campA
+  if ($campA -like 'workshop:*') { $wf = Get-ChildItem "D:\SteamLibrary\steamapps\workshop\content\4200960\$($campA.Substring(9))" -File -ErrorAction SilentlyContinue | Select-Object -First 1; $stem = if ($wf) { $wf.BaseName } else { '' } }
+  else { $stem = [System.IO.Path]::GetFileNameWithoutExtension($campA) }
+  if ($stem) {
+    $d = "$SG\saves\$stem"
+    if (-not (Test-Path $d)) { New-Item -ItemType Directory $d | Out-Null; Copy-Item "$SG\saves\game0005.sav" "$d\game0005.sav"; "campA: made $d with a copy of the test save" }
+  }
+}
+# fmgetas=<file>: the client downloads the host's fan mission under this name (both copies share fms\); fmauto: the
+# client's page takes the download or load offer by itself
+$fmGetAs = @($args | Where-Object { $_ -like 'fmgetas=*' }); $fmGetAs = if ($fmGetAs.Count) { $fmGetAs[0].Substring(8) } else { '' }
 $QS = "$SG\saves\quick.sav"; $QSB = "$Q\quick.sav.$tag.bak"; $hadQs = Test-Path $QS; if ($hadQs) { Copy-Item $QS $QSB -Force; $qsHash = (Get-FileHash $QS).Hash }   # the user's own quick save: put back after the run
 # the tfcoop package (as build.py would put it in the kpf) + the co-op menu
 & python -I "$SRC\mods-src\build.py" stage _coop/tfcoop "$G\res" | Out-Null
@@ -154,10 +173,17 @@ try {
   if ($args -contains 'fakever') { $env:TFCOOP_FAKEMODS = '1.0' }   # v33 fakever: testmod 1.0 here, 2.0 on the client (a version mismatch)
   # campaign check: fm=<name> = both copies play that fan mission (-fm=<name>, a file in the game's fms folder)
   $fmBoth = @($args | Where-Object { $_ -like 'fm=*' }); $fmBoth = if ($fmBoth.Count) { $fmBoth[0].Substring(3) } else { '' }
-  $env:TG_ARGS = '-multiplayer' + $(if ($fmBoth) { " -fm=$fmBoth" } else { '' }); tg start; $env:TG_ARGS = $null   # launches through Steam, waits for the menu
+  $fmHost = @($args | Where-Object { $_ -like 'fmA=*' }); $fmHost = if ($fmHost.Count) { $fmHost[0].Substring(4) } else { $fmBoth }
+  $env:TFCOOP_LOGSPLIT = '1'   # each copy writes its own engine log, kex_<pid % 100000>.log (the proxy renames it)
+  if ($campA) { $env:TFCOOP_TEST_CAMPAIGN = $campA }
+  $fakeA = @($args | Where-Object { $_ -like 'fakefmA=*' }); if ($fakeA.Count) { $env:TFCOOP_FAKEFM = $fakeA[0].Substring(8) }   # the host claims this campaign (its hello: <value>:1)
+  $env:TG_ARGS = '-multiplayer' + $(if ($fmHost) { " -fm=$fmHost" } else { '' }); tg start; $env:TG_ARGS = $null   # launches through Steam, waits for the menu
+  $env:TFCOOP_TEST_CAMPAIGN = $null
+  $env:TFCOOP_FAKEFM = $null
   $env:TFCOOP_FAKEMODS = $null
   if ($TGRC) { throw "host didn't reach the main menu" }
   $A = (Get-Process -Name Thief1Remastered | Sort-Object StartTime | Select-Object -First 1).Id; "host A pid $A"
+  if ($campA) { WaitLog $A 0 'test - the campaign .* loaded' 45 "host loaded $campA"; Start-Sleep -Milliseconds 1500; Shot $A 'host_campaign_menu' }
   # mission=N (with newgame): the host picks mission N (campaign order, 0 = Training, 13 = Escape!, 15 = Maw) from
   # the New Game list; developer 1 (console, this run only) lists every mission
   $pickN = -1; foreach ($opt in $args) { if ("$opt" -match '^mission=(\d+)$') { $pickN = [int]$Matches[1] } }
@@ -205,11 +231,14 @@ try {
   # really loads one (-fm=<name>, a file in the game's fms folder)
   if ($args -contains 'fakefm') { $env:TFCOOP_FAKEFM = 'testfm.kpf' }
   $fmArg = @($args | Where-Object { $_ -like 'fmB=*' }); if ($fmArg.Count) { $env:TFCOOP_FM_ARG = $fmArg[0].Substring(4) } elseif ($fmBoth) { $env:TFCOOP_FM_ARG = $fmBoth }
+  if ($fmGetAs) { $env:TFCOOP_FMGET_AS = $fmGetAs }
+  if ($args -contains 'fmauto') { $env:TFCOOP_FMGET_AUTO = '1' }
+  if ($args -contains 'fmopen') { $env:TFCOOP_FMGET_OPEN = '1' }   # the client's page: as if joined from the open games list
   $env:TFCOOP_NAME = 'Player Two'   # both copies share one Steam account: give the 2nd its own name
   if ($args -contains 'nosynch') { $env:TFCOOP_NOSYNCH = '1' }   # v20: the client never calls StartSynch
   & powershell -NoProfile -File $M launchB | Out-Null
   $env:TFCOOP_NOSYNCH = $null
-  $env:TFCOOP_FAKEMODS = $null; $env:TFCOOP_NAME = $null; $env:TFCOOP_FAKEFM = $null; $env:TFCOOP_FM_ARG = $null
+  $env:TFCOOP_FAKEMODS = $null; $env:TFCOOP_NAME = $null; $env:TFCOOP_FAKEFM = $null; $env:TFCOOP_FM_ARG = $null; $env:TFCOOP_FMGET_AS = $null; $env:TFCOOP_FMGET_AUTO = $null; $env:TFCOOP_FMGET_OPEN = $null
   $t0 = Get-Date; while (((Get-Date) - $t0).TotalSeconds -lt 40) { $ps = @(Get-Process -Name Thief1Remastered -ErrorAction SilentlyContinue | Sort-Object StartTime); if ($ps.Count -ge 2 -and $ps[-1].MainWindowHandle -ne 0) { break }; Start-Sleep -Milliseconds 200 }
   $B = (Get-Process -Name Thief1Remastered | Sort-Object StartTime | Select-Object -Last 1).Id; "client B pid $B"
   if ($B -eq $A) { throw "the second copy didn't start" }
@@ -349,6 +378,7 @@ try {
   $cerr = Select-String -Path "$SG\darkscript.log" -Pattern 'sq_scripts/.*line = \(\d+\).*error' -ErrorAction SilentlyContinue | Select-Object -First 3
   if ($cerr) { "SCRIPT COMPILE ERROR:"; $cerr | ForEach-Object { '  ' + $_.Line }; throw 'a script did not compile' }
   if ($args -contains 'joinonly') {
+    if ($wait -gt 0) { "--- watching both copies $wait s"; Start-Sleep -Seconds $wait }   # e.g. a Workshop download finishing on the client
     Shot $B 'client_end'; Shot $A 'host_end'
   } elseif ($args -contains 'dropload=client') {
     "--- (dropload: done above)"
@@ -1254,9 +1284,23 @@ try {
   if ((Get-FileHash $TS).Hash -ne $tsHash) { Copy-Item $TSB $TS -Force; "WARNING: the test save (game0005.sav) CHANGED during the run - restored from $TSB" } else { "test save unchanged" }
   if ($hadQs) { if ((Get-FileHash $QS).Hash -ne $qsHash) { Copy-Item $QSB $QS -Force; "quick.sav (the user's) put back from $QSB" } }
   elseif (Test-Path $QS) { Remove-Item $QS -Force; "quick.sav made by the run removed" }
-  if ($fmSeedDir) {   # campaign check: what the run left in the fan mission's saves folder, then the folder goes
-    "fm folder at the end:"; Get-ChildItem $fmSeedDir | ForEach-Object { "  $($_.Name) $($_.Length) bytes $($_.LastWriteTime.ToString('HH:mm:ss'))" }
-    Remove-Item $fmSeedDir -Recurse -Force -ErrorAction SilentlyContinue; "fm: removed $fmSeedDir"
+  # campaign check: saves subfolders the run made (fan missions'): listed, then removed
+  Get-ChildItem "$SG\saves" -Directory -ErrorAction SilentlyContinue | Where-Object { $savesDirs0 -notcontains $_.Name } | ForEach-Object {
+    "saves folder made by the run: $($_.Name)"; Get-ChildItem $_.FullName | ForEach-Object { "  $($_.Name) $($_.Length) bytes $($_.LastWriteTime.ToString('HH:mm:ss'))" }
+    Remove-Item $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
+  }
+  foreach ($pair in @(@('A', $A), @('B', $B))) {   # each copy's engine log (TFCOOP_LOGSPLIT) next to the run's pictures
+    if (-not $pair[1]) { continue }
+    $kl = "$SG\kex_{0:D5}.log" -f ($pair[1] % 100000)
+    if (Test-Path $kl) { Move-Item $kl "$Q\$tag`_kex$($pair[0]).log" -Force; "engine log $($pair[0]): $Q\$tag`_kex$($pair[0]).log" }
+  }
+  $env:TFCOOP_LOGSPLIT = $null
+  if ((Get-FileHash $CMI).Hash -ne $cmiHash) { "cam_mod.ini changed during the run:"; Get-Content $CMI | Where-Object { $_ -match '^\s*fm' }; Copy-Item $CMIB $CMI -Force; "cam_mod.ini put back" }
+  if ($fmGetAs -and $fmHost -and (Test-Path "$G\fms\$fmGetAs")) {   # byte for byte the host's file?
+    $same = (Get-FileHash "$G\fms\$fmGetAs").Hash -eq (Get-FileHash "$G\fms\$fmHost").Hash; "download identical to the host's $fmHost`: $same"
+  }
+  if ($fmGetAs) {   # the downloaded copy (and an unfinished one)
+    foreach ($f in @("$G\fms\$fmGetAs", "$G\fms\$fmGetAs.part")) { if (Test-Path $f) { "download left: $f $((Get-Item $f).Length) bytes"; Remove-Item $f -Force } }
   }
   "cleanup: dxgi.dll=$(Test-Path "$G\dxgi.dll") steam_appid.txt=$(Test-Path "$G\steam_appid.txt") res=$(Test-Path "$G\res") local=$(Test-Path "$G\local")"
 }

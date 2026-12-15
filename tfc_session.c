@@ -67,7 +67,11 @@ enum { M_HELLO = 1, M_START_SAVE = 2, /* 3 was M_START_MISSION, never sent (v40:
        M_ME = 28,         // phase 2 client -> host: int, our engine player number (net+0x200), once the game's session has one
        M_ROSTER = 29,     // phase 2 host -> clients: "<num> <seat> <name>\n" per player (the host first): names for the scripts
        M_PSTATS = 30,
-       M_LJOPEN = 31 };   // 4-player batch, host -> the clients already in the game: a player joins our running mission -
+       M_LJOPEN = 31,
+       M_FMINFO = 32,     // fan mission download (tfc_fmget.c), host -> client: "<bytes>\n<file>\n"
+       M_FMDATA = 33,     // host -> client: the next piece of the file
+       M_FMEND = 34,      // host -> client: uint32 CRC-32 of the whole file
+       M_FMACK = 35 };    // client -> host: uint64 bytes written so far   // 4-player batch, host -> the clients already in the game: a player joins our running mission -
                           // their game lets new players in too (each copy's synch closed it, net+1C8; otherwise a client's
                           // game ignores the newcomer and the reloaded mission's synch waits for them for good, run b1)   // phase 2b host -> clients: another client's mission stats, "<seat>\n<name>\n<stats>" (the stats page)
 #define TFC_MAX_PEERS    3   // phase 2: clients on the host (4 players); a client has one peer, the host
@@ -170,6 +174,11 @@ static struct {
     int reqDrop;       // v20: the game thread gave up on a partner whose load never finished
     char joinAddr[160];   // v41: "<address up to 100> <code up to 40>" from the menu
     char startSpec[64];
+    // fan mission downloads (tfc_fmget.c), client: the page's offer after a failed handshake, and the last download
+    char fmOffer[8], fmLabel[300], fmFile[128], fmSize[24], fmDoneFile[128];
+    unsigned long long fmBytes;
+    int fmOfferSeq, fmDoneSeq;
+    int fmWs;   // the download under way comes from the Steam Workshop
     int dirty;
 } S;
 
@@ -716,12 +725,16 @@ static int ReadAt(HANDLE h, unsigned long long off, void *buf, DWORD len)
     DWORD got = 0;
     return SetFilePointerEx(h, li, NULL, FILE_BEGIN) && ReadFile(h, buf, len, &got, NULL) && got == len;
 }
-static void KpfVersion(const char *path, char *out, size_t n)
+// One file from a .kpf/.zip (a stored entry: the game's kpfs and ours are stored): 1 and *data (malloc'd) and *size; -1 the
+// entry is there but compressed; 0 not there (or not a zip). entry: the path inside, forward slashes, any case.
+static int ZipReadStored(const char *path, const char *entry, char **data, DWORD *size, DWORD maxSize)
 {
-    out[0] = 0;
+    *data = NULL; *size = 0;
     HANDLE h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
-    if (h == INVALID_HANDLE_VALUE) return;
-    unsigned char *tail = NULL, *cd = NULL; char *data = NULL;
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    unsigned char *tail = NULL, *cd = NULL;
+    int r = 0;
+    size_t en = strlen(entry);
     do {
         LARGE_INTEGER sz;
         if (!GetFileSizeEx(h, &sz) || sz.QuadPart < 22) break;
@@ -741,20 +754,29 @@ static void KpfVersion(const char *path, char *out, size_t n)
             memcpy(&method, cd + p + 10, 2); memcpy(&csize, cd + p + 20, 4); memcpy(&usize, cd + p + 24, 4);
             memcpy(&nl, cd + p + 28, 2); memcpy(&xl, cd + p + 30, 2); memcpy(&cl, cd + p + 32, 2); memcpy(&lho, cd + p + 42, 4);
             if (p + 46 + nl > cdSize) break;
-            if (nl == 12 && _strnicmp((const char *)cd + p + 46, "modinfo.json", 12) == 0) {
+            if (nl == en && _strnicmp((const char *)cd + p + 46, entry, en) == 0) {
                 unsigned char lh[30];
-                if (method == 0 && csize == usize && csize > 0 && csize <= 65536 && ReadAt(h, lho, lh, 30) && memcmp(lh, "PK\3\4", 4) == 0) {
-                    WORD lnl, lxl; memcpy(&lnl, lh + 26, 2); memcpy(&lxl, lh + 28, 2);
-                    data = (char *)malloc(csize);
-                    if (data && ReadAt(h, (unsigned long long)lho + 30 + lnl + lxl, data, csize)) VersionFromJson(data, csize, out, n);
-                }
+                if (method != 0 || csize != usize) { r = -1; break; }
+                if (csize > maxSize || !ReadAt(h, lho, lh, 30) || memcmp(lh, "PK\3\4", 4) != 0) break;
+                WORD lnl, lxl; memcpy(&lnl, lh + 26, 2); memcpy(&lxl, lh + 28, 2);
+                char *d = (char *)malloc(csize + 1);
+                if (d && (csize == 0 || ReadAt(h, (unsigned long long)lho + 30 + lnl + lxl, d, csize))) { d[csize] = 0; *data = d; *size = csize; r = 1; }
+                else free(d);
                 break;
             }
             p += 46 + nl + xl + cl;
         }
     } while (0);
-    free(tail); free(cd); free(data);
+    free(tail); free(cd);
     CloseHandle(h);
+    return r;
+}
+
+static void KpfVersion(const char *path, char *out, size_t n)
+{
+    out[0] = 0;
+    char *data; DWORD size;
+    if (ZipReadStored(path, "modinfo.json", &data, &size, 65536) == 1) { if (size) VersionFromJson(data, size, out, n); free(data); }
 }
 static void ModVersion(const char *name, char *out, size_t n)
 {
@@ -767,7 +789,9 @@ static void ModVersion(const char *name, char *out, size_t n)
     if (ReadWholeFile(path, &text, &size)) { VersionFromJson(text, size, out, n); free(text); }
 }
 
+#include "tfc_workshop.c"   // campaign check: Steam Workshop fan missions
 static void FmField(char *out, size_t n);   // campaign check (below, with the other campaign helpers)
+static volatile LONG g_fmWant;   // client: the next join asks for the host's fan mission (tfcoop_fmget, tfc_fmget.c)
 
 static void BuildHello(char *out, size_t n, const char *key)   // v40: key: the client's join key ("" for a host)
 {
@@ -809,7 +833,8 @@ static void BuildHello(char *out, size_t n, const char *key)   // v40: key: the 
     char exe[24]; ExeStamp(exe, sizeof exe);
     char fm[300]; FmField(fm, sizeof fm);   // campaign check: "" = the original campaign
     // v40: key = the key a client joins with (a host's hello has none: it goes out only after the client's passed)
-    _snprintf_s(out, n, _TRUNCATE, "proto=%d\nexe=%s\nfm=%s\nmods=%s\nname=%s\nmodver=%s\nkey=%s\n", TFC_PROTO, exe, fm, mods, S.myName, vers, key);
+    _snprintf_s(out, n, _TRUNCATE, "proto=%d\nexe=%s\nfm=%s\nmods=%s\nname=%s\nmodver=%s\nkey=%s\n%s", TFC_PROTO, exe, fm, mods, S.myName, vers, key,
+                g_fmWant ? "want=fm\n" : "");   // want=fm: no session, the host's fan mission (tfc_fmget.c)
 }
 
 // v33: a mod's version in a "name:ver,name:ver" list ("" when it isn't listed)
@@ -845,7 +870,7 @@ static void HelloField(const char *hello, const char *key, char *out, size_t n)
     }
 }
 
-// Campaign check: the campaign this copy plays, as "name:bytes": the game's active fan mission (RVA_CURRENT_FM, set when a
+// Campaign check: the campaign this copy plays, as "name:bytes" (a Workshop one: "workshop:<id>:<installed timestamp>"): the game's active fan mission (RVA_CURRENT_FM, set when a
 // campaign loads from the main menu's Campaign list) and the size of its file in fms\, so two versions of one fan
 // mission differ too. "" = the original campaign. A Workshop one ("workshop:<id>") has no file there: size 0.
 // The game changes the name only while a campaign loads; a read in the middle of that is corrected by the next.
@@ -871,15 +896,18 @@ static void FmField(char *out, size_t n)
     FmName(name, sizeof name);
     if (!name[0]) return;
     unsigned long long bytes = 0;
-    if (_strnicmp(name, "workshop:", 9) != 0) {
-        static const char *const forms[] = { "%s\\fms\\%s", "%s\\fms\\%s.kpf" };
-        for (int i = 0; i < 2 && !bytes; i++) {
+    if (WsId(name)) bytes = WsInstalled(WsId(name), NULL, 0);   // a Workshop one: the installed version's Steam timestamp
+    else {
+        static const char *const forms[] = { "%s\\fms\\%s", "%s\\fms\\%s.kpf", "%s\\fms\\%s.zip" };
+        for (int i = 0; i < 3 && !bytes; i++) {
             char path[MAX_PATH]; WIN32_FILE_ATTRIBUTE_DATA fa;
             _snprintf_s(path, sizeof path, _TRUNCATE, forms[i], g_gameDir, name);
             if (GetFileAttributesExA(path, GetFileExInfoStandard, &fa) && !(fa.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
                 bytes = ((unsigned long long)fa.nFileSizeHigh << 32) | fa.nFileSizeLow;
         }
     }
+    size_t k = strlen(name);   // the menu loads "thief-ttm", -fm=thief-ttm.kpf keeps the extension: compared without it
+    if (k > 4 && (_stricmp(name + k - 4, ".kpf") == 0 || _stricmp(name + k - 4, ".zip") == 0)) name[k - 4] = 0;
     _snprintf_s(out, n, _TRUNCATE, "%s:%llu", name, bytes);
 }
 
@@ -892,7 +920,12 @@ static void FmLabel(const char *field, char *out, size_t n)
     char *colon = strrchr(name, ':');   // the size (a Workshop name has a colon of its own)
     if (colon) *colon = 0;
     if (!name[0]) { strncpy_s(out, n, "the original campaign", _TRUNCATE); return; }
-    if (_strnicmp(name, "workshop:", 9) == 0) { _snprintf_s(out, n, _TRUNCATE, "the Workshop fan mission %s", name + 9); return; }
+    if (WsId(name)) {   // its title once Steam has told us (WsInfo asks the first time)
+        char title[130]; WsInfo(WsId(name), title, sizeof title, NULL);
+        if (title[0]) _snprintf_s(out, n, _TRUNCATE, "the Workshop fan mission \"%s\"", title);
+        else _snprintf_s(out, n, _TRUNCATE, "the Workshop fan mission %s", name + 9);
+        return;
+    }
     size_t k = strlen(name);
     if (k > 4 && _stricmp(name + k - 4, ".kpf") == 0) name[k - 4] = 0;
     _snprintf_s(out, n, _TRUNCATE, "the fan mission %s", name);
@@ -905,7 +938,9 @@ static int FmSame(const char *mine, const char *theirs, char *why, size_t n)
     if (!strcmp(mine, theirs)) return 1;
     char a[300], b[300];
     FmLabel(mine, a, sizeof a); FmLabel(theirs, b, sizeof b);
-    if (!strcmp(a, b))   // the same name in another file
+    if (!strcmp(a, b) && WsId(mine))   // a Workshop one in two versions (Steam's timestamps)
+        _snprintf_s(why, n, _TRUNCATE, "Different versions of %s. Steam brings each PC up to date with the Workshop: join again once it has.", a);
+    else if (!strcmp(a, b))   // the same name in another file
         _snprintf_s(why, n, _TRUNCATE, "Different copies of %s (the files differ). Both players need the same version of it.", a);
     else
         _snprintf_s(why, n, _TRUNCATE, "Different campaigns: this PC has %s loaded, the other PC %s. Both players need the same one (main menu > Campaign).", a, b);
@@ -1004,7 +1039,14 @@ typedef struct {
     // out (after 10 s, or its load failed); outPreSince = when it went there (0 none). The lock guards outPre*.
     int inStart, readyOk, outPre;
     ULONGLONG outPreSince;
+    // fan mission download (tfc_fmget.c): fm 1 = we send ours to it (host), 2 = we get the host's (client); not a session
+    int fm, fmDone;
+    HANDLE fmHandle;
+    unsigned long long fmSize, fmPos, fmAck;
+    unsigned fmCrc;
+    char fmName[128];   // its file name in the fms folder
 } Peer;
+static void FmPeerEnd(Peer *p);
 static Peer g_peers[TFC_MAX_PEERS];
 // phase 2b client: the other clients' mission stats, as the host passes them on (M_PSTATS), by seat (2-4)
 static struct { char name[64]; char stats[800]; } g_ostats[5];
@@ -1016,6 +1058,7 @@ static int g_ljPeer = -1;   // phase 2: the peer joining our running mission (on
 #define FOR_PEERS(stmt) do { int sv_ = g_cur; for (g_cur = 0; g_cur < TFC_MAX_PEERS; g_cur++) if (CUR.s != INVALID_SOCKET && CUR.hello) { stmt; } g_cur = sv_; } while (0)
 static void PeerClear(Peer *p)
 {
+    FmPeerEnd(p);   // fan mission download: its file closed, an unfinished .part deleted
     free(p->rx);
     memset(p, 0, sizeof *p);
     p->s = INVALID_SOCKET; p->pingMs = -1;
@@ -1287,6 +1330,8 @@ static void CloseAll(void)
     LanHostClose();
 }
 
+#include "tfc_fmget.c"   // fan mission downloads
+
 static void LocalAddrs(char *out, size_t n)
 {
     char host[256]; out[0] = 0;
@@ -1546,6 +1591,9 @@ static void WriteState(void)   // session thread; takes the lock itself
     Put(body, sizeof body, "peer = %s, ping = %d, players = %d, ingame = %s, ", S.peer ? "true" : "false", S.pingMs, S.players, S.ingame ? "true" : "false");
     Put(body, sizeof body, "pstate = %d, ppage = %s, ", S.partnerState, S.partnerPage ? "true" : "false");
     Put(body, sizeof body, "xfer = %d, xdone = %u, xtotal = %u, ", S.xferDir, S.xferDone, S.xferTotal);
+    PutStr(body, sizeof body, "fmoffer", S.fmOffer); PutStr(body, sizeof body, "fmlabel", S.fmLabel);   // fan mission downloads
+    PutStr(body, sizeof body, "fmfile", S.fmFile); PutStr(body, sizeof body, "fmsize", S.fmSize); PutStr(body, sizeof body, "fmdonefile", S.fmDoneFile);
+    Put(body, sizeof body, "fmofferseq = %d, fmdone = %d, fmauto = %s, fmtestopen = %s, fmws = %s, ", S.fmOfferSeq, S.fmDoneSeq, FmAutoTest() ? "true" : "false", FmOpenTest() ? "true" : "false", S.fmWs ? "true" : "false");
     PutStr(body, sizeof body, "info", S.info);
     PutStr(body, sizeof body, "mods", S.modsMine); PutStr(body, sizeof body, "peermods", S.modsPeer);
     PutStr(body, sizeof body, "modver", S.versMine); PutStr(body, sizeof body, "peermodver", S.versPeer);   // v33
@@ -1657,25 +1705,19 @@ static void CleanOldStateFiles(void)   // leftovers of earlier runs (the page ke
 
 // Campaign check: the folder this campaign's saves are in. The original campaign: Saved Games\...\saves. A fan mission
 // has its own, saves\<name> (0x4A2A10, "user:/saves/{}/", which every slot's path goes through, quick save too); a
-// Workshop one is named after its install folder, which only the game knows: the folder of the last save path it
-// built (RVA_SAVEDIR_PTR) is taken, as the game builds one before any save or load. The fan mission's folder is
-// made when missing (a player who never saved in it receives the host's save there). Returns 1 in a fan mission.
+// Workshop one's is named after the file Steam installed, without its extension (tfc_workshop.c). The fan mission's
+// folder is made when missing (a player who never saved in it receives the host's save there). Returns 1 in a fan mission.
 static int SaveFolder(char *out, size_t n)
 {
     char name[256], folder[256] = "";
     _snprintf_s(out, n, _TRUNCATE, "%s\\saves", g_savedGames);
     FmName(name, sizeof name);
     if (!name[0]) return 0;
-    if (_strnicmp(name, "workshop:", 9) == 0) {
-        char last[MAX_PATH] = "";
-        __try {
-            const char *t = *(const char *volatile *)(g_img + RVA_SAVEDIR_PTR);
-            if (t) { size_t k = 0; for (; k < sizeof last - 1 && t[k]; k++) last[k] = t[k]; last[k] = 0; }
-        } __except (EXCEPTION_EXECUTE_HANDLER) { last[0] = 0; }
-        if (_strnicmp(last, "user:/saves/", 12) == 0) {
-            const char *f = last + 12, *e = strchr(f, '/');
-            if (e && e > f && (size_t)(e - f) < sizeof folder) { memcpy(folder, f, e - f); folder[e - f] = 0; }
-        }
+    if (WsId(name)) {   // a Workshop one: its file's name without the extension (0x4A2A10)
+        char file[MAX_PATH]; WsInstalled(WsId(name), file, sizeof file);
+        const char *b = strrchr(file, '\\'); b = b ? b + 1 : file;
+        strncpy_s(folder, sizeof folder, b, _TRUNCATE);
+        char *dot = strrchr(folder, '.'); if (dot) *dot = 0;
     } else strcpy_s(folder, sizeof folder, name);
     if (!folder[0] || strpbrk(folder, "\\/:*?\"<>|") || !strcmp(folder, ".") || !strcmp(folder, "..")) {
         static char warned[256];
@@ -1895,6 +1937,8 @@ static int MsgAllowed(int type, int peer, int role)
     if (type == M_PING || type == M_PONG) return 1;
     if (type == M_HELLO) return !peer;   // v40: once; a second one re-sent ~1 MB of settings or dropped the peer uncleaned
     if (type == M_BUSY) return role == R_CLIENT;   // v42: also after the hello (the host said no to joining its mission)
+    if (type == M_FMINFO || type == M_FMDATA || type == M_FMEND) return role == R_CLIENT && CUR.fm == 2;   // a download connection only
+    if (type == M_FMACK) return role == R_HOST && CUR.fm == 1;
     if (!peer) return 0;
     switch (type) {
     case M_START_SAVE: case M_NOTE: case M_INFO: case M_SETTINGS: case M_FRESH:
@@ -1924,6 +1968,14 @@ static void HandleMsg(int type, const char *p, unsigned len)
         memcpy(t, p, m); t[m] = 0; CleanText(t);
         SesLock(); SesSet("failed", "%s", t[0] ? t : "That host's game is full."); SesUnlock();   // v42: peer too (phase 2: CloseConn)
         CloseConn(); TunStop(); CfgClear();   // v42: a refusal after the hello: the host's settings files go too
+        return;
+    }
+    if (type == M_FMINFO) { FmInfo(p, len); return; }   // fan mission download (tfc_fmget.c)
+    if (type == M_FMDATA) { FmData(p, len); return; }
+    if (type == M_FMEND) { FmEnd(p, len); return; }
+    if (type == M_FMACK && len >= 8) {
+        unsigned long long a; memcpy(&a, p, 8);
+        if (a >= CUR.fmAck && a <= CUR.fmPos) CUR.fmAck = a;
         return;
     }
     if (type == M_SEAT && len >= 4) {   // phase 2 client: our seat (names our files)
@@ -2029,6 +2081,10 @@ static void HandleMsg(int type, const char *p, unsigned len)
                 SesLock(); SesSet(S.peer ? NULL : "listening", "Someone tried to join without the right code. Waiting for a player to join."); SesUnlock();
                 return;
             }
+            {   // a download, not a join: our fan mission instead of a session (tfc_fmget.c)
+                char want[16]; HelloField(theirs, "want", want, sizeof want);
+                if (!strcmp(want, "fm")) { FmServeBegin(name[0] ? name : "A player"); return; }
+            }
             {   // v42: a player arriving while we play a mission joins it only if the setting allows
                 int ing; char lj[8]; SesLock(); ing = S.ingame; strcpy_s(lj, sizeof lj, S.lateJoin); SesUnlock();
                 if (ing && (!strcmp(lj, "no") || !g_leavePatched)) {
@@ -2079,6 +2135,7 @@ static void HandleMsg(int type, const char *p, unsigned len)
             RecentAdd(ra, CUR.name);
         }
         SesUnlock();
+        if (!ok && SesRole() == R_CLIENT) FmOfferSet(g_myHello, theirs);   // what the page can offer when only the campaign differs
         if (!ok) { CloseConnGently(); return; }   // v32: gently, so the other side reads our hello and says why too
         if (ljBusy) {
             char t[200], me[64]; SesLock(); strcpy_s(me, sizeof me, S.myName); SesUnlock();
@@ -2336,7 +2393,10 @@ static void PumpRx(void)   // the current peer (g_cur)
     static char buf[65536];   // session thread only
     int k = recv(CUR.s, buf, sizeof buf, 0);
     // v21: the Steam link dropped the partner after 30 s of silence: say so, like the direct connection does
-    if (k <= 0) { PartnerGone(g_tunDownWhy == 1 ? "%s has timed out." : "%s has lost connection."); return; }
+    if (k <= 0) {
+        if (CUR.fm) { FmConnLost(); return; }   // a download connection (tfc_fmget.c)
+        PartnerGone(g_tunDownWhy == 1 ? "%s has timed out." : "%s has lost connection."); return;
+    }
     CUR.lastRx = GetTickCount64();
     if (CUR.rxLen + (size_t)k > CUR.rxCap) {
         size_t cap = CUR.rxCap ? CUR.rxCap : 65536;
@@ -2349,7 +2409,7 @@ static void PumpRx(void)   // the current peer (g_cur)
     while (CUR.rxLen >= 5) {
         unsigned total; memcpy(&total, CUR.rx, 4);
         int peer = CUR.hello;
-        if (total == 0 || total > TFC_MAX_MSG || (!peer && total > TFC_PRE_HELLO_MAX)) {
+        if (total == 0 || total > TFC_MAX_MSG || (!peer && total > (CUR.fm ? TFC_FM_CHUNK + 16 : TFC_PRE_HELLO_MAX))) {
             Log("session: message of %u bytes refused (handshake %s)", total, peer ? "passed" : "not passed");
             PartnerGone(peer ? "The other player sent something unexpected." : "That connection wasn't a co-op game.");
             return;
@@ -2506,6 +2566,7 @@ static DWORD WINAPI SessionThread(LPVOID unused)
     WakeOpen();   // v21
     SesPaths();
     CleanOldStateFiles();
+    DeleteFileA(MS_OUT);   // the menu script another run copied (tfc_fmget.c): made again for this run's campaign and mods
     for (int i = 0; i < TFC_MAX_PEERS; i++) { g_peers[i].rx = NULL; PeerClear(&g_peers[i]); }   // phase 2: every slot free
     g_cur = 0;
     SesLock();
@@ -2632,6 +2693,7 @@ static DWORD WINAPI SessionThread(LPVOID unused)
             if (oldRole == R_CLIENT) CfgClear();     // v27: our own settings files again
             CloseAll();
             TunStop();
+            WsGetStop();   // a Workshop download: no longer waited for here (Steam carries on)
             // v18: take the router forward away again (v19: also after a half-done open - TCP forwarded, UDP refused)
             if (g_upnpState != 0) UpnpRun(0);
             g_kitAbort = 1;   // v19: a shop run or a load for this session must not carry over into a solo game
@@ -2702,6 +2764,7 @@ static DWORD WINAPI SessionThread(LPVOID unused)
                 if (r == 1) {
                     TunView tv; TunGetView(&tv);
                     ConnTake(s);
+                    if (g_fmWant) CUR.fm = 2;   // a download (tfc_fmget.c)
                     SendMsg(M_HELLO, g_myHello, (unsigned)strlen(g_myHello));
                     strcpy_s(CUR.via, sizeof CUR.via, tv.kind == TK_TEST ? "test" : "steam");
                     strcpy_s(CUR.addr, sizeof CUR.addr, tv.kind == TK_TEST ? "test link" : "Steam");
@@ -2717,6 +2780,7 @@ static DWORD WINAPI SessionThread(LPVOID unused)
             if (s == INVALID_SOCKET) { SesLock(); SesSet("failed", "%s", why); SesUnlock(); }
             else {
                 ConnTake(s);
+                if (g_fmWant) CUR.fm = 2;   // a download (tfc_fmget.c)
                 SendMsg(M_HELLO, g_myHello, (unsigned)strlen(g_myHello));
                 strcpy_s(CUR.addr, sizeof CUR.addr, ip); strcpy_s(CUR.via, sizeof CUR.via, "direct");
                 SesLock(); SesSet("handshake", "Connected, checking versions..."); strcpy_s(S.peerAddr, sizeof S.peerAddr, ip); strcpy_s(S.via, sizeof S.via, "direct"); SesUnlock();
@@ -2733,7 +2797,7 @@ static DWORD WINAPI SessionThread(LPVOID unused)
         if (g_lanHost != INVALID_SOCKET) FD_SET(g_lanHost, &r);
         if (g_lanScan != INVALID_SOCKET) FD_SET(g_lanScan, &r);
         if (g_wake != INVALID_SOCKET) FD_SET(g_wake, &r);   // v21
-        struct timeval tv = { 0, 100000 };
+        struct timeval tv = { 0, FmServeWants() ? 2000 : 100000 };   // a fan mission going out: no 100 ms waits
         if (r.fd_count) {
             if (select(0, &r, NULL, NULL, &tv) > 0) {
                 if (g_wake != INVALID_SOCKET && FD_ISSET(g_wake, &r)) WakeDrain();
@@ -2756,6 +2820,11 @@ static DWORD WINAPI SessionThread(LPVOID unused)
                 if (g_lanScan != INVALID_SOCKET && FD_ISSET(g_lanScan, &r)) LanScanRecv();
             }
         } else Sleep(100);
+        // fan mission downloads (tfc_fmget.c): every pass, not only when a socket had something to read (a Workshop
+        // download has no connection at all; run fs2 waited for it for good)
+        for (g_cur = 0; g_cur < TFC_MAX_PEERS; g_cur++) if (CUR.s != INVALID_SOCKET && CUR.fm == 1) FmServePump();
+        g_cur = 0;
+        WsPump();
 
         {   // v18: a partner who came through Steam (or the test link)
             SOCKET ts = TunTakeAccepted();
@@ -2821,7 +2890,9 @@ static DWORD WINAPI SessionThread(LPVOID unused)
         if (now - g_lastPing > 2000) { g_lastPing = now; SendAllMsg(M_PING, &now, sizeof now); }
         for (g_cur = 0; g_cur < TFC_MAX_PEERS; g_cur++) {   // phase 2: each connection's limits
             if (CUR.s == INVALID_SOCKET) continue;
-            if (CUR.sendFailed) PartnerGone("%s has lost connection.");   // v19: a send failed or timed out
+            if (CUR.fm && (CUR.sendFailed || now - CUR.lastRx > 30000)) FmConnLost();   // a download connection (tfc_fmget.c)
+            else if (CUR.fm) continue;   // (no handshake to wait for)
+            else if (CUR.sendFailed) PartnerGone("%s has lost connection.");   // v19: a send failed or timed out
             else if (now - CUR.lastRx > 30000) PartnerGone("%s has timed out.");   // v18: 30 s like the tunnel (internet hiccups)
             else if (!CUR.hello && now - CUR.connAt > TFC_HANDSHAKE_MS) {   // v19: connected, but no co-op hello came back
                 Log("session: no handshake after %d s - closing", TFC_HANDSHAKE_MS / 1000);
@@ -2971,7 +3042,9 @@ static void __cdecl CmdJoin(const char *arg)
     char *p = S.joinAddr; while (*p == ' ') memmove(p, p + 1, strlen(p));
     for (size_t n = strlen(p); n && p[n - 1] == ' '; n--) p[n - 1] = 0;
     S.reqJoin = 1;
+    S.fmOffer[0] = 0; S.fmWs = 0;   // a join from the page: no download offer until its handshake says so
     SesUnlock();
+    InterlockedExchange(&g_fmWant, 0);
     SesWake();
 }
 static void __cdecl CmdStart(const char *arg)

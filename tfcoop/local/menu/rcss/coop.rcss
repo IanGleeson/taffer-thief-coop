@@ -327,6 +327,15 @@ coop_now_text {
     padding-top: 22dp;
 }
 
+/* a fan mission on its way (campaign check): no picture, so the text starts at the left */
+coop_now.nothumb {
+    height: 110dp;
+}
+
+coop_now.nothumb coop_now_text {
+    margin-left: 0dp;
+}
+
 coop_now_title {
     display: block;
     height: 40dp;

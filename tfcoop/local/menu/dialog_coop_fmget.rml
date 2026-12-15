@@ -1,0 +1,14 @@
+<rml>
+    <!-- Taffer's Co-op: Download on the Join page for a game from the open games list (coop.fm_get_click) -->
+    <head>
+        <link type="text/template" href="tpl_dialog.rml" />
+    </head>
+    <body template="dialog" class="message orange" onload="coop.fill_fmget(document)">
+        <dialog_title>Co-op</dialog_title>
+        <dialog_message><span id="coop_fmget_text"></span></dialog_message>
+        <dialog_links>
+            <dialog_link onclick="kex.close_dialog()" autofocus>Not now</dialog_link>
+            <dialog_link onclick="kex.close_dialog(); coop.fm_get()">Download</dialog_link>
+        </dialog_links>
+    </body>
+</rml>

@@ -112,7 +112,9 @@ RVA_STAT_GET               0x04419B0  exe  # int (const char *stat)
 RVA_ACH_SRV_OBJ            0x14B2118  exe  # the cAchievementSrv instance (its vtable +0x28 = 0x3860F0 UnlockAchievement)
 RVA_ACH_MAIN               0x0386320  exe  # vtable +0x38: 1 in The Dark Project campaign (the knockout checks need it)
 RVA_CURRENT_FM             0x19E52C0  exe  # char[256]: the active fan mission (SetCurrentFM 0x4A2F50, modmanager.cpp); "" = the original campaign, "workshop:<id>" for a Workshop one
-RVA_SAVEDIR_PTR            0x0F72378  exe  # char*: text of the save path 0x4A2A10 built last ("user:/saves/[<fm folder>/]<file>"; a kex string at 0xF72368, +0x10 data)
+RVA_MENU_RELOAD           0x1938EBF  exe  # byte: 1 = the Options module's per-frame update (kexShock2RmlModuleOptions vt+0x40, 0x29B470) reloads every menu document next frame, as for a language change, and clears it
+RVA_FM_ROOT                0x19E53C0  exe  # char[0x204]: the active fan mission's file root (SetCurrentFM): "fms/x.kpf" from -fm, "kpf:/fms/<stem>" after a runtime load
+RVA_RMLFILE_VT             0x0C6ED38  exe  # kexShock2RmlFileInterface vtable: +0x08 Open(this, const std::string &path) 0x1EE1A0 tries "<root minus kpf:/>/<path>" first
 RVA_THROW_OBJ              0x041F280  exe  # bool (thrower, obj, float force): place a carried object in front of the thrower
 RVA_DROP_FORCE             0x0DAC010  exe  # float: the Drop key's force
 RVA_FROB_SEND              0x0460A20  exe

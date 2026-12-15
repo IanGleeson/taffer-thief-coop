@@ -181,6 +181,16 @@ PLAYING
   Everyone also plays the same campaign: the original one, or the same
   fan mission, chosen with Campaign on the main menu. A player who loads
   another campaign while the others are connected leaves the co-op game.
+  When the campaign is all that differs, the Join page helps:
+  - you have the host's fan mission: "Load it and join again" does both;
+  - you don't: "Download it from the host" fetches it into your fms
+    folder, loads it and joins again. For a game you found in the open
+    games list it asks first, as a fan mission brings its own scripts;
+  - it's from the Steam Workshop: "Subscribe on the Steam Workshop and
+    join again" subscribes you, Steam downloads it, and it loads and
+    joins once it's there ("Update it" when Steam has a newer version).
+  A fan mission's own menu look (its main menu background) shows with
+  co-op on too.
 
 CONNECTING OVER THE INTERNET
   With Steam, nothing needs setting up: an invite or the join code goes
@@ -215,8 +225,8 @@ KNOWN LIMITATIONS
     the old one.
   - The game pauses until every player is in the mission; the panel at
     the top left says who you are waiting for.
-  - Not tested yet: fan missions, gongs, and a few mission-specific
-    achievements for the other players.
+  - Not tested yet: playing a fan mission's own maps in co-op, gongs,
+    and a few mission-specific achievements for the other players.
   - If two players trip one of Garrett's spoken lines at the same moment,
     each may hear it twice.
   - Connecting over the internet hasn't been tested yet either; everything

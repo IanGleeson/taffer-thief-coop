@@ -6,6 +6,17 @@
 -- Shared state, kept across documents (Lua globals persist between pages).
 tfcoop = tfcoop or { state = nil, seen_cmd = nil, wrapped = false }
 
+-- This file hides any other menu/lua/modscript.lua: the active fan mission's or another mod's (the game loads one).
+-- The proxy copies the one that would have run (tfcoop_modscript, tfc_fmget.c) and it runs here first, so its menu
+-- changes stay (a fan mission's own background) and the co-op hooks below wrap them.
+if kex ~= nil and kex.execute ~= nil then
+    pcall(kex.execute, "tfcoop_modscript")
+    local ok, err = pcall(dofile, "local/tfcoop/other_modscript.lua")
+    if not ok and not string.find(tostring(err), "No such file", 1, true) and not string.find(tostring(err), "cannot open", 1, true) then
+        pcall(kex.execute, "tfcoop_log menu: ERROR in the other modscript.lua: " .. tostring(err))
+    end
+end
+
 -- Read the proxy's state file for this menu session. Returns the table or nil.
 function tfcoop.read_state()
     if tfcoop.key == nil then
@@ -17,6 +28,26 @@ function tfcoop.read_state()
         tfcoop.state = tfc_state
     end
     return tfcoop.state
+end
+
+-- Campaign check: the game's campaign now ("" = the original one) and, for a test, the one this copy should load (coop_run
+-- campA=). The proxy writes them when asked (tfcoop_fmcur); nil while its commands don't exist yet.
+function tfcoop.fm_current()
+    tfc_fmcur, tfc_fmtest = nil, nil
+    pcall(kex.execute, "tfcoop_fmcur")
+    pcall(dofile, "local/tfcoop/fmcur.lua")
+    return tfc_fmcur, tfc_fmtest
+end
+
+-- the same campaign? (names without .kpf/.zip, any case: the menu loads "thief-ttm" for thief-ttm.kpf)
+function tfcoop.fm_same(a, b)
+    local function bare(x)
+        x = string.lower(tostring(x or ""))
+        x = string.gsub(x, "%.kpf$", "")
+        x = string.gsub(x, "%.zip$", "")
+        return x
+    end
+    return bare(a) == bare(b)
 end
 
 -- v19: what the proxy found at start-up (local/tfcoop/proxy.lua): { ok = true|false, why = text }, or nil.
@@ -1057,8 +1088,35 @@ function tfcoop.invite_check()
     kex.push_menu("coop.rml")
 end
 
+-- Test only (coop_run campA=<name>): this copy loads that campaign from the main menu, as the host of a fan mission test
+-- (a Workshop one can't load at start-up: Steam hasn't said where it is yet). Tried every second until the game has it.
+function tfcoop.test_campaign_tick()
+    if tfcoop.test_campaign == nil then
+        local cur, test = tfcoop.fm_current()
+        if cur == nil then
+            return   -- the proxy's commands aren't there yet
+        end
+        tfcoop.test_campaign = test or ""
+        tfcoop.test_tries = 0
+    end
+    if tfcoop.test_campaign == "" then
+        return
+    end
+    if tfcoop.fm_same(tfcoop.fm_current(), tfcoop.test_campaign) then
+        kex.execute("tfcoop_log menu: test - the campaign " .. tfcoop.test_campaign .. " loaded (try " .. tfcoop.test_tries .. ")")
+        tfcoop.test_campaign = ""
+        kex.execute("tfcoop_menureload")
+    elseif tfcoop.test_tries < 30 then
+        tfcoop.test_tries = tfcoop.test_tries + 1
+        kex.execute("mod_fm_list")
+        thief.select_campaign(tfcoop.test_campaign)
+        thief.load_campaign()
+    end
+end
+
 function tfcoop.invite_tick(el)
     pcall(tfcoop.invite_check)
+    pcall(tfcoop.test_campaign_tick)
     tfcoop.invite_flip = not tfcoop.invite_flip
     pcall(kex.animate, el, "opacity", tfcoop.invite_flip and "0.99" or "1", 1.0)
 end

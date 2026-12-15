@@ -1601,6 +1601,10 @@ static DarkCmd g_cmds[] = {   // v40: sized by its entries
     { "tfcoop_join",       5, 0, (void *)CmdJoin,      "Co-op menu: connect to a host: tfcoop_join <code | steam:<lobby> | address[:port]> [code]", 0xFFFFFFFFull },
     { "tfcoop_start",      5, 0, (void *)CmdStart,     "Co-op menu (host): tfcoop_start save:<slot> | mission:<n>:<difficulty>:<loot>", 0xFFFFFFFFull },
     { "tfcoop_leave",      0, 0, (void *)CmdLeave,     "Co-op menu: end the session", 0xFFFFFFFFull },
+    { "tfcoop_fmget",      0, 0, (void *)CmdFmGet,     "Co-op menu (client): download the host's fan mission (after a campaign mismatch)", 0xFFFFFFFFull },
+    { "tfcoop_menureload", 0, 0, (void *)CmdMenuReload, "Co-op menu: reload every menu document on the next frame (after loading a campaign)", 0xFFFFFFFFull },
+    { "tfcoop_fmcur",      0, 0, (void *)CmdFmCur,     "Co-op menu: write the game's campaign now to local/tfcoop/fmcur.lua", 0xFFFFFFFFull },
+    { "tfcoop_modscript",  0, 0, (void *)CmdModScript, "Co-op menu: copy the modscript.lua that ours hides (fan mission or mod) for ours to run", 0xFFFFFFFFull },
     { "tfcoop_mission",    5, 0, (void *)CmdInfo,      "Co-op (mission script): the mission being played, shown on the Co-op pages", 0xFFFFFFFFull },
     { "tfcoop_final",      5, 0, (void *)CmdFinal,     "Co-op (mission script): 1 when completing this mission ends the campaign (MISSFLAG.STR \"end\")", 0xFFFFFFFFull },
     { "tfcoop_loadslot",   5, 0, (void *)CmdLoadSlot,  "Co-op: load hidden co-op slot 20-29 (also from inside a mission)", 0xFFFFFFFFull },
@@ -1650,6 +1654,10 @@ static void KexHost(void)  { CmdHost(); }
 static void KexJoin(void)  { char a[256]; KexArgs(a, sizeof a); CmdJoin(a); }
 static void KexStart(void) { char a[256]; KexArgs(a, sizeof a); CmdStart(a); }
 static void KexLeave(void) { CmdLeave(); }
+static void KexFmGet(void) { CmdFmGet(); }   // fan mission downloads (tfc_fmget.c)
+static void KexMenuReload(void) { CmdMenuReload(); }
+static void KexModScript(void) { CmdModScript(); }
+static void KexFmCur(void) { CmdFmCur(); }
 // tfcoop_note nosave|noload: the menu refused a save/load; the mission script shows why on the HUD
 static void KexNote(void)
 {
@@ -1739,7 +1747,7 @@ static void KexKitArm(void)
 }
 static KexCmd g_kexCmds[] = {   // v40: sized by its entries
     { "tfcoop_ui", NULL, KexUi, NULL }, { "tfcoop_host", NULL, KexHost, NULL }, { "tfcoop_join", NULL, KexJoin, NULL },
-    { "tfcoop_start", NULL, KexStart, NULL }, { "tfcoop_leave", NULL, KexLeave, NULL }, { "tfcoop_note", NULL, KexNote, NULL },
+    { "tfcoop_start", NULL, KexStart, NULL }, { "tfcoop_leave", NULL, KexLeave, NULL }, { "tfcoop_fmget", NULL, KexFmGet, NULL }, { "tfcoop_menureload", NULL, KexMenuReload, NULL }, { "tfcoop_modscript", NULL, KexModScript, NULL }, { "tfcoop_fmcur", NULL, KexFmCur, NULL }, { "tfcoop_note", NULL, KexNote, NULL },
     { "tfcoop_log", NULL, KexLog, NULL }, { "tfcoop_page", NULL, KexPage, NULL }, { "tfcoop_info", NULL, KexInfo, NULL },
     { "tfcoop_set", NULL, KexSet, NULL }, { "tfcoop_copy", NULL, KexCopy, NULL }, { "tfcoop_scan", NULL, KexScan, NULL },
     { "tfcoop_loadslot", NULL, KexLoadSlot, NULL },
@@ -1822,6 +1830,7 @@ static void WrapSaveCommands(void)   // game thread, once
 static void RegisterCommands(void)   // game thread only
 {
     RegisterKexCommands();
+    ModScriptAtStart();       // the menu script ours hides, if the menus loaded before the commands existed (tfc_fmget.c)
     TunRegisterCallbacks();   // v18: Steam invites, "Join Game", networking session requests
     __try { WrapSaveCommands(); } __except (EXCEPTION_EXECUTE_HANDLER) { Log("commands: wrapping quick save/load faulted"); }
     int *sets = (int *)(g_img + RVA_CMD_SETS);
@@ -3547,6 +3556,36 @@ static void InstallGhostRecv(unsigned char *img)
 static const unsigned char ACKCMP_OLD[15] = { 0x66, 0x41, 0x3B, 0xCE, 0x0F, 0x87, 0xC0, 0x00, 0x00, 0x00, 0x83, 0xFA, 0x01, 0x73, 0x53 };
 static const unsigned char ACKCMP_NEW[15] = { 0x66, 0x41, 0x2B, 0xCE, 0x66, 0xFF, 0xC9, 0x0F, 0x89, 0xBD, 0x00, 0x00, 0x00, 0xEB, 0x53 };
 
+// Test runs only (TFCOOP_LOGSPLIT, set by coop_run.ps1): two copies on one PC share Saved Games\...\kexengine.log, and
+// the second one's start wiped the first one's. The name is a fixed string in the exe's .rdata; each copy gets its own
+// name of the same length, kex_<pid % 100000>.log, before the engine opens it (DllMain runs before the game's code).
+static void LogSplit(unsigned char *img)
+{
+    char v[8];
+    if (!GetEnvironmentVariableA("TFCOOP_LOGSPLIT", v, sizeof v)) return;
+    static const char want[] = "kexengine.log";
+    __try {
+        IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(img + ((IMAGE_DOS_HEADER *)img)->e_lfanew);
+        IMAGE_SECTION_HEADER *sec = IMAGE_FIRST_SECTION(nt);
+        for (int i = 0; i < nt->FileHeader.NumberOfSections; i++) {
+            if (memcmp(sec[i].Name, ".rdata", 6) != 0) continue;
+            unsigned char *p = img + sec[i].VirtualAddress + 1, *end = img + sec[i].VirtualAddress + sec[i].Misc.VirtualSize - sizeof want;
+            for (; p < end; p++) {
+                if (p[-1] != 0 || memcmp(p, want, sizeof want) != 0) continue;
+                char name[sizeof want]; DWORD old;
+                _snprintf_s(name, sizeof name, _TRUNCATE, "kex_%05lu.log", GetCurrentProcessId() % 100000);
+                if (VirtualProtect(p, sizeof want, PAGE_READWRITE, &old)) {
+                    memcpy(p, name, sizeof want);
+                    VirtualProtect(p, sizeof want, old, &old);
+                    Log("start-up: test run - this copy's engine log is %s", name);
+                }
+                return;
+            }
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) { }
+    Log("start-up: test run - the engine log's name wasn't found: the copies share kexengine.log");
+}
+
 static int EarlyPatch(unsigned char *at, const unsigned char *expect, const unsigned char *repl, size_t n, const char *what)
 {
     if (memcmp(at, expect, n) != 0) { Log("ERROR start-up: %s: original bytes differ - not patching", what); return 0; }
@@ -4461,6 +4500,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
             unsigned char *img = (unsigned char *)GetModuleHandleW(NULL);
             Log("tfcoop proxy v42 loaded (%s), image base %p", viaMod ? "tfcoop mod enabled" : "-multiplayer", img);
             Log("start-up: Saved Games folder %s", SaveDir());
+            LogSplit(img);   // test runs: each copy's own engine log
             if (g_pathLossy) {   // v40
                 Log("ERROR start-up: a folder path has characters outside this PC's code page ('?' above) - co-op can't use it");
                 ProxyProblem("Co-op can't use your Saved Games or game folder: its path has characters that the older Windows file functions co-op uses can't read. "
@@ -4499,6 +4539,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
                     if (memcmp(img + RVA_LAN_STR, "lan", 4) != 0) { Log("start-up: net_media default: no \"lan\" where expected - not patching"); ok = 0; }
                     else ok &= EarlyPatch(at, mo, mn, sizeof mo, "net_media default lan");
                 }
+                MenuOpenHook();   // campaign check: a fan mission's menu files don't hide the co-op menu's (tfc_fmget.c)
                 ok &= EarlyPatch(img + RVA_JOIN_WAITFLAG, JOINFLAG_OLD, JOINFLAG_NEW, sizeof JOINFLAG_OLD, "join: player-table wait (v18)");
                 g_leavePatched = EarlyPatch(img + RVA_LEAVE_ENDS, LEAVEENDS_OLD, LEAVEENDS_NEW, sizeof LEAVEENDS_OLD, "net: a guest leaving doesn't end the host's session (v42)");
                 ok &= EarlyPatch(img + RVA_ACK_COMPARE, ACKCMP_OLD, ACKCMP_NEW, sizeof ACKCMP_OLD, "acks: sequence wrap (v18)");

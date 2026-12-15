@@ -227,10 +227,12 @@ function coop.join_form()
 end
 
 -- A Steam game from a list ("steam:<lobby>"), or a game on this network that anyone may join: no code needed
-function coop.join_to(addr)
+function coop.join_to(addr, open)
     tfcoop.notice = nil
     coop.joined_net = false
     coop.join_addr = addr
+    tfcoop.join_target = addr        -- campaign check: joined again after a campaign loads (coop.fm_switch)
+    tfcoop.join_open = open == true  -- a game anyone may join: a fan mission download asks first
     if string.sub(addr, 1, 6) ~= "steam:" then
         set_field("coop_addr", addr)
     end
@@ -297,6 +299,8 @@ function coop.connect()
     end
     tfcoop.notice = nil
     coop.joined_net = false
+    tfcoop.join_target = target   -- campaign check (coop.fm_switch)
+    tfcoop.join_open = false
     kex.execute("tfcoop_join " .. target)
     coop.refresh()
 end
@@ -359,6 +363,8 @@ function coop.take_invite(st, target)
     set_field("coop_addr", "")
     set_field("coop_code", "")
     kex.execute("tfcoop_log page joins the Steam invite " .. target)
+    tfcoop.join_target = target   -- campaign check (coop.fm_switch)
+    tfcoop.join_open = false
     kex.execute("tfcoop_join " .. target)
 end
 
@@ -538,6 +544,13 @@ function coop.on_load(doc)
 
     -- coming back after a mission: keep showing the session we're in
     local st = tfcoop.read_state()
+    -- campaign check: the page was rebuilt (the menus reloaded after a campaign loaded): the code or address that was
+    -- joined is back in its field, in case the join again needs a retry
+    local jt = tfcoop.fm_refill
+    tfcoop.fm_refill = nil
+    if jt ~= nil and jt ~= "" and string.sub(jt, 1, 6) ~= "steam:" and field("coop_code") == "" and field("coop_addr") == "" then
+        set_field("coop_code", jt)
+    end
     -- v18: the main menu opened the page for a Steam invite
     if tfcoop.invite_pending ~= nil and st ~= nil then
         local target = tfcoop.invite_pending
@@ -879,9 +892,18 @@ local function now_playing(doc, st)
     end
     local title = st.info or ""
     local sub = ""
+    -- campaign check: a fan mission on its way (tfc_fmget.c) uses the same bar, without a save's picture
+    local fm = st.role == 2 and (st.phase == "downloading" or st.phase == "fmready")
+    if fm then
+        local label = st.fmlabel or ""
+        title = label ~= "" and (string.upper(string.sub(label, 1, 1)) .. string.sub(label, 2)) or "The fan mission"
+    end
     -- the text stays the same for the whole transfer: replacing text blanks it for a frame (RmlUi
     -- "No font face defined"), so only the bar's width moves
-    if st.xfer == 1 then
+    if fm then
+        local size = (st.fmsize ~= nil and st.fmsize ~= "") and (" (" .. st.fmsize .. ")") or ""
+        sub = st.phase == "fmready" and "Downloaded. Loading it..." or ((st.fmws and "From the Steam Workshop" or "Downloading") .. size)
+    elseif st.xfer == 1 then
         sub = string.format("Sending the save (%.1f MB)", st.xtotal / 1048576)
     elseif st.xfer == 2 then
         sub = string.format("Receiving the save (%.1f MB)", st.xtotal / 1048576)
@@ -896,6 +918,11 @@ local function now_playing(doc, st)
     show(doc, "coop_now", visible)
     if not visible then
         return
+    end
+    show(doc, "coop_thumbbox", not fm)
+    local box = doc:GetElementById("coop_now")
+    if box ~= nil then
+        box:SetClass("nothumb", fm)
     end
     if slot ~= nil then
         set_attr(doc, "coop_thumb", "slot", tostring(slot))
@@ -960,7 +987,7 @@ local function open_games_html(st)
                 ping = ' <span class="' .. cls .. '">' .. tostring(shown) .. ' ms</span>'
             end
             if g.why == "" then
-                rows = rows .. '<coop_row onclick="coop.join_to(\'' .. esc(g.a) .. '\')">' .. esc(g.n)
+                rows = rows .. '<coop_row onclick="coop.join_to(\'' .. esc(g.a) .. '\', true)">' .. esc(g.n)
                     .. '<coop_rowval>' .. esc(what) .. ping .. '</coop_rowval></coop_row>'
             else
                 local note = g.own and "your own game" or "can't join"
@@ -1004,6 +1031,108 @@ local function choose_view(doc)
 end
 
 -- Main refresh ------------------------------------------------------------------------------------------
+
+-- Campaign check: what the page offers when the campaign is all that differs from the host's (the proxy's fmoffer:
+-- tfc_fmget.c)
+local function fm_offer_html(st)
+    if st.fmoffer == "get" then
+        return '<coop_link onclick="coop.fm_get_click()">Download it from the host (' .. esc(st.fmsize or "") .. ')</coop_link>'
+    elseif st.fmoffer == "wsget" then
+        local size = (st.fmsize ~= nil and st.fmsize ~= "") and (" (" .. esc(st.fmsize) .. ")") or ""
+        return '<coop_link onclick="coop.fm_get_click()">Subscribe on the Steam Workshop and join again' .. size .. '</coop_link>'
+    elseif st.fmoffer == "wsupd" then
+        return '<coop_link onclick="coop.fm_get_click()">Update it from the Steam Workshop and join again</coop_link>'
+    elseif st.fmoffer == "load" then
+        return '<coop_link onclick="coop.fm_load()">Load ' .. esc(st.fmlabel or "it") .. ' and join again</coop_link>'
+    elseif st.fmoffer == "reset" then
+        return "<coop_help>Load the original campaign (main menu > Campaign), then join again.</coop_help>"
+    end
+    return ""
+end
+
+-- A game from the open games list (or an open game on this network) is anyone's: ask first (dialog_coop_fmget.rml)
+function coop.fm_get_click()
+    local st = tfcoop.read_state() or {}
+    if tfcoop.join_open and st.fmoffer == "get" then   -- (a Workshop item comes from Steam, not from the host)
+        kex.open_dialog("dialog_coop_fmget.rml")
+    else
+        coop.fm_get()
+    end
+end
+
+function coop.fill_fmget(doc)
+    local st = tfcoop.read_state() or {}
+    local el = doc:GetElementById("coop_fmget_text")
+    if el ~= nil then
+        el.inner_rml = "Download " .. esc(st.fmlabel or "the fan mission") .. " (" .. esc(st.fmsize or "") .. ") from this host? "
+            .. "You found the game in the open games list. A fan mission brings its own scripts, so only take one from someone you trust."
+    end
+end
+
+function coop.fm_get()
+    local st = tfcoop.read_state()
+    if st == nil or (st.fmoffer ~= "get" and st.fmoffer ~= "wsget" and st.fmoffer ~= "wsupd") then
+        return
+    end
+    tfcoop.notice = nil
+    kex.execute("tfcoop_log page: downloading " .. tostring(st.fmlabel) .. (st.fmoffer == "get" and " from the host" or " from the Steam Workshop"))
+    kex.execute("tfcoop_fmget")
+end
+
+function coop.fm_load()
+    local st = tfcoop.read_state()
+    if st ~= nil and st.fmoffer == "load" and st.fmfile ~= nil and st.fmfile ~= "" then
+        coop.fm_switch(st.fmfile)
+    end
+end
+
+function coop.fm_act(st)
+    if st.fmoffer == "get" or st.fmoffer == "wsget" or st.fmoffer == "wsupd" then
+        coop.fm_get_click()
+    elseif st.fmoffer == "load" then
+        coop.fm_load()
+    end
+end
+
+-- The campaign in fms\<file> (or "workshop:<id>"), loaded as the game's Campaign list does it (dialog_campaigns.rml:
+-- select, load), then the same game joined again and the menus reloaded so they take the campaign's own files. The
+-- reload comes on the next frame from the game's own update (tfcoop_menureload), not with kex.reload_all_documents from
+-- here: that ran inside this page's event and crashed the game (runs fg1, fg4). Whether the load took is asked of the
+-- proxy (tfcoop.fm_current): a Workshop item Steam has only just installed reaches the game's own list a moment later
+-- (with Steam's "download finished"), so it is tried again every two seconds for up to half a minute.
+function coop.fm_switch(file)
+    tfcoop.fm_pending = { file = file, target = tfcoop.join_target, tries = 0, wait = 0 }
+    kex.execute("tfcoop_log page: loading the campaign " .. file .. ", then joining " .. tostring(tfcoop.join_target) .. " again")
+    coop.fm_try()
+end
+
+function coop.fm_try()
+    local p = tfcoop.fm_pending
+    if p == nil then
+        return
+    end
+    p.tries = p.tries + 1
+    kex.execute("mod_fm_list")
+    thief.select_campaign(p.file)
+    thief.load_campaign()
+    local cur = tfcoop.fm_current()
+    if tfcoop.fm_same(cur, p.file) then
+        tfcoop.fm_pending = nil
+        kex.execute("tfcoop_log page: the campaign " .. p.file .. " loaded (try " .. p.tries .. ")")
+        if p.target ~= nil and p.target ~= "" then
+            coop.mode = "join"
+            kex.execute("tfcoop_join " .. p.target)
+        end
+        tfcoop.fm_refill = p.target   -- the rebuilt page shows it in the code field (coop.on_load)
+        kex.execute("tfcoop_menureload")
+    elseif p.tries >= 15 then
+        tfcoop.fm_pending = nil
+        tfcoop.notice = "The fan mission didn't load. Load it from the main menu (Campaign), then join again."
+        kex.execute("tfcoop_log page: the campaign " .. p.file .. " didn't load in " .. p.tries .. " tries (the game has \"" .. tostring(cur) .. "\")")
+    else
+        p.wait = 8   -- page ticks (about four a second) until the next try
+    end
+end
 
 function coop.refresh()
     local doc = coop.doc
@@ -1200,7 +1329,7 @@ function coop.refresh()
 
     elseif coop.mode == "join" then
         local connected = st.role == 2 and (st.phase == "ready" or st.phase == "loading" or st.phase == "waiting" or st.phase == "playing")
-        local busy = st.role == 2 and (st.phase == "connecting" or st.phase == "handshake")
+        local busy = st.role == 2 and (st.phase == "connecting" or st.phase == "handshake" or st.phase == "downloading" or st.phase == "fmready")
         show(doc, "coop_join", not connected and not busy)
         coop.form_open = not connected and not busy
 
@@ -1208,6 +1337,30 @@ function coop.refresh()
         if st.role == 2 and (st.phase == "left" or st.phase == "failed") and coop.joined_net then
             coop.joined_net = false
             kex.execute("net_leave")
+        end
+
+        -- campaign check: a campaign load still trying (coop.fm_try)
+        if tfcoop.fm_pending ~= nil then
+            tfcoop.fm_pending.wait = tfcoop.fm_pending.wait - 1
+            if tfcoop.fm_pending.wait <= 0 then
+                coop.fm_try()
+            end
+        end
+        -- campaign check: a downloaded fan mission is in fms\ now: load it and join again (once per download)
+        if (st.fmdone or 0) > (tfcoop.fm_done_seen or 0) then
+            tfcoop.fm_done_seen = st.fmdone
+            if st.fmdonefile ~= nil and st.fmdonefile ~= "" then
+                coop.fm_switch(st.fmdonefile)
+                return
+            end
+        end
+        if st.fmtestopen then
+            tfcoop.join_open = true   -- test only (coop_run fmopen): as if joined from the open games list
+        end
+        if st.fmauto and st.role == 2 and st.phase == "mismatch" and st.fmoffer ~= "" and not tfcoop.fm_auto_done then
+            tfcoop.fm_auto_done = true   -- test only (coop_run fmauto): once, as if the link was clicked
+            kex.execute("tfcoop_log page: test - the offer \"" .. st.fmoffer .. "\" taken by itself")
+            coop.fm_act(st)
         end
 
         -- handshake passed and the host says go (v42: a host in a mission first lets us in): join the game's own session too
@@ -1228,7 +1381,8 @@ function coop.refresh()
         else
             set_status(doc, esc(st.msg), status_tone(st))
         end
-        set_html(doc, "coop_players", (connected or busy) and players_html(st) or "")
+        local fmget = st.role == 2 and (st.phase == "downloading" or st.phase == "fmready")   -- campaign check: no session yet
+        set_html(doc, "coop_players", (connected or busy) and not fmget and players_html(st) or "")
 
         local info = ""
         if connected then
@@ -1249,6 +1403,9 @@ function coop.refresh()
                 info = "<coop_help>Check that the host is still hosting. Over the internet, use their code: an address needs port "
                     .. tostring(st.port) .. " (TCP and UDP) forwarded to the host's PC.</coop_help>"
             end
+        end
+        if st.role == 2 and st.phase == "mismatch" then
+            info = fm_offer_html(st)   -- campaign check: what fixes a different campaign
         end
         set_html(doc, "coop_info", info)
         now_playing(doc, st)
@@ -1273,8 +1430,8 @@ function coop.refresh()
                         note = note .. " (playing with someone)"
                     end
                     -- v40: a listed game joins at once; any other needs the host's code as well
-                    local go = h.open and "coop.join_to" or "coop.fill_addr"
-                    lists = lists .. '<coop_row onclick="' .. go .. '(\'' .. esc(a) .. '\')">' .. esc(h.n)
+                    local call = h.open and ("coop.join_to('" .. esc(a) .. "', true)") or ("coop.fill_addr('" .. esc(a) .. "')")
+                    lists = lists .. '<coop_row onclick="' .. call .. '">' .. esc(h.n)
                         .. '<coop_rowval>' .. esc(note) .. '</coop_rowval></coop_row>'
                 end
             else   -- v39: from the first frame, not once the proxy reports the search (it pushed Recent down)
