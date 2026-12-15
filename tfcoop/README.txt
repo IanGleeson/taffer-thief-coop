@@ -93,17 +93,20 @@ PLAYING
     Dust and Blessed Oil work for both players: the undead live in the
     host's game, so it does what the tool asks, whoever used it. Grave Dust
     covers only the player who used it: the undead still go for the other.
-  - After a failed mission the other player clicks Restart, which takes
-    them to the Co-op page, and waits there while the host restarts the
-    mission or loads a save; either one starts again for both.
+  - After a failed mission, once the host has chosen Restart, the other
+    player's Restart takes them to their own briefing and shop, as it
+    would in single player. If they click it before the host has chosen,
+    it takes them to the Co-op page, where they wait while the host
+    restarts the mission or loads a save; either one starts again for
+    both.
   - Only the host can save. Saves are the host's normal saves, and they
     hold the campaign for both of you: the other player needs no save of
     their own. To carry on another day, both open the Co-op page, the other
     player joins, and the host loads the last save.
   - During a mission the host can load a save, quick load or restart the
-    mission, and the other player's game follows. For a restart the other
-    player waits in the mission while the host is in the briefing and
-    shop. To be asked before a load, the host sets "confirmLoad" to "on"
+    mission, and the other player's game follows. On a restart both
+    players go to their own briefing and shop, with their own money, and
+    the mission starts once both have pressed Play. To be asked before a load, the host sets "confirmLoad" to "on"
     in its tp_coop.json; quick load then needs a second press within 3
     seconds. The other player can't load or restart.
   - Opening the game menu (Esc, objectives, map) pauses only your own game.

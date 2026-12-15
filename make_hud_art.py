@@ -16,6 +16,9 @@
     ../local/menu/assets/coop_buttontile_single.png   the menu frame for a page with ONE button (Settings: Done):
                             the game's top tile's upper half over its bottom tile's lower half (@2x, base.kpf). A lone
                             main_link is "first last" and the game's .last rule (bottom tile) left it without a top
+    ../local/menu/assets/coop_popup_one.png   the orange message box with ONE wide button frame (v38), for co-op dialogs
+                            with a single link: the game's two-button box (@2x) with the divider between its two frames
+                            replaced by a straight piece of the left frame (its junction bolts go with it)
 """
 import io
 import os
@@ -169,6 +172,27 @@ def single_button_tile():
     print('single button tile', tile.size)
 
 
+def single_button_popup():
+    base = os.path.join(os.path.dirname(OUT), '..', '..', '..', 'base.kpf')
+    z = zipfile.ZipFile(base)
+    box = Image.open(io.BytesIO(z.read('menu/assets/menu_fg_tech_popup1_orange@2x.dds'))).convert('RGBA')
+    # @2x: the button row is y 640-865; the frames meet around x 1000-1115. A straight stretch of the left frame
+    # (the same rows: bar above, frame edges, black inside, bar below) covers the join, fully over x 995-1115 and
+    # faded in over 35 px on each side so the metal's colour doesn't change in a hard line.
+    gap_x, gap_w, feather, src_x, y0, y1 = 960, 190, 35, 560, 640, 866
+    piece = box.crop((src_x, y0, src_x + gap_w, y1))
+    mask = Image.new('L', piece.size, 255)
+    for x in range(feather):
+        a = int(255 * (x + 1) / (feather + 1))
+        for xx in (x, gap_w - 1 - x):
+            mask.paste(a, (xx, 0, xx + 1, piece.height))
+    box.paste(piece, (gap_x, y0), mask)
+    out = os.path.join(os.path.dirname(OUT), 'local', 'menu', 'assets')
+    os.makedirs(out, exist_ok=True)
+    box.save(os.path.join(out, 'coop_popup_one.png'), optimize=True)
+    print('one-button popup', box.size)
+
+
 if __name__ == '__main__':
     import sys
     if '--font' in sys.argv:
@@ -178,4 +202,5 @@ if __name__ == '__main__':
     compass()
     font()
     single_button_tile()
+    single_button_popup()
     print('written to', OUT)

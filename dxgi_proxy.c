@@ -240,6 +240,10 @@ static volatile ULONGLONG g_reloadGoAt;
 // review: g_reloadNow = this copy's load or restart has actually started (the old mission is being replaced now).
 // Only then does EndMission go through unheld and untold; during the transfer before it a death hold still applies.
 static volatile int g_reloadNow; static volatile ULONGLONG g_reloadNowAt;
+// v38: the host restarts the mission while we are in it: our game restarts it too, natively, so the client gets its
+// own briefing and shop (own money, own purchases) and then joins the host's relayed start like a new mission
+static volatile int g_clientRestart;
+static void SesWhere(int w);
 // v37: avatars a co-op save brought (AvatarsLoadSkip); removed once the loaded mission runs, before the synch
 static volatile int g_staleAvPending;
 static void StaleAvatarsRemove(void);
@@ -615,6 +619,19 @@ static void __cdecl LoopExtra(unsigned char *loop, unsigned char *frameInfo)
     }
     if (g_staleAvPending && *(volatile int *)(g_img + RVA_PLAYER_OBJ) && *(volatile int *)(g_img + RVA_LOCAL_INGAME))
         StaleAvatarsRemove();   // v37: the loaded mission runs; the synch starts 1.5 s later
+    if (g_clientRestart) {
+        g_clientRestart = 0;
+        if (g_reload == 2 && *(volatile int *)(g_img + RVA_PLAYER_OBJ) && !g_missionEnded) {
+            // thief.restart is just these two calls (0x2ADA30 in 1.1.7314): end action 2 = restart, then EndMission
+            // (our gate lets it through untold while g_reloadNow is set)
+            Log("restart: the host restarts the mission - ours restarts too (own briefing and shop)");
+            g_reloadNow = 1;
+            __try { ((void (*)(int))(g_img + RVA_FN_ENDACTION))(2); ((void (*)(void))(g_img + RVA_END_MISSION))(); }
+            __except (EXCEPTION_EXECUTE_HANDLER) { Log("restart: our restart faulted"); }
+            g_reload = 0; g_reloadNow = 0;   // from here on it is the new-mission path (own shop, then the relay)
+            SesWhere(3);
+        }
+    }
     if (g_reloadGoAt && GetTickCount64() >= g_reloadGoAt) {   // v37: the menu's wait dialog didn't load it
         g_reloadGoAt = 0;
         // not tied to g_reload: the partner may have gone meanwhile (the host then loads alone)
@@ -3968,7 +3985,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
             OpenLog();
             g_verbose = viaArg || FlagFile("tfcoop_debug.txt");   // v19: before the first lines (the log limit reads it)
             unsigned char *img = (unsigned char *)GetModuleHandleW(NULL);
-            Log("tfcoop proxy v37 loaded (%s), image base %p", viaMod ? "tfcoop mod enabled" : "-multiplayer", img);
+            Log("tfcoop proxy v38 loaded (%s), image base %p", viaMod ? "tfcoop mod enabled" : "-multiplayer", img);
             Log("start-up: Saved Games folder %s", SaveDir());
             int ok = 1;
             // the engine stops at start-up with an error dialog when it mounts a <game>\local that isn't there

@@ -74,6 +74,12 @@ function DebriefLeft([int]$id) {
 # main menu -> Co-op page (Continue, New Game, Load Game, Co-op); waits for the page's own log line
 $burst = ($args -contains 'openburst')   # v32: pictures every ~0.1 s while the Co-op page opens and after Host
 function Burst([int]$id, [string]$name) { for ($k = 0; $k -lt 12; $k++) { Shot $id "$name$('{0:D2}' -f $k)" | Out-Null; Start-Sleep -Milliseconds 40 } }
+# v38: the client in its own briefing after a restart: objectives, shop, buys two of the 7th item, back, Play
+function ClientOwnShop([int]$id, [string]$tag2) {
+  TgP $id toobj | Out-Null; KeyP $id enter; Start-Sleep -Milliseconds 1500; Shot $id "$tag2`_client_shop"
+  KeyP $id down 6; KeyP $id enter 2; Start-Sleep -Milliseconds 600; Shot $id "$tag2`_client_bought"
+  KeyP $id esc; Start-Sleep -Milliseconds 800; KeyP $id right 3; KeyP $id enter; Start-Sleep -Milliseconds 1200; Shot $id "$tag2`_client_play"
+}
 function OpenCoop([int]$id) {
   $mark = tgLogSize "tfcoop_$id.log"
   KeyP $id up 3; KeyP $id down 3; KeyP $id enter
@@ -767,7 +773,21 @@ try {
     WaitLog $B 0 "the host's mission ended \(failed\)" 40 'host failed the mission'
     Start-Sleep -Seconds 4
     Shot $A 'fail_host_debrief'; Shot $B 'fail_client_debrief'
-    if ($args -contains 'failrestart') {
+    if (($args -contains 'failrestart') -and ($args -contains 'hostfirst')) {
+      # v38: the host restarts first; the client's Restart then goes to its own briefing and shop
+      $markB = tgLogSize "tfcoop_$B.log"
+      "--- host: Restart on its debrief first"
+      DebriefContinue $A
+      WaitLog $B $markB 'reload: the host.s restart, but we aren.t in the mission' 10 'client told on its debrief'
+      Start-Sleep -Milliseconds 600
+      "--- client: Restart on its debrief: its own briefing and shop, buys, Play"
+      DebriefContinue $B; Start-Sleep -Milliseconds 800
+      ClientOwnShop $B 'fr'
+      "--- host: the restart plays the briefing: skip it, Play"; TgP $A toplay
+      WaitLog $B $markB 'kit: own gear' 40 'client shop run'
+      WaitLog $B $markB 'kit: .* own values restored' 40 'client: host''s start loaded, own values back'
+      "  " + (((CoopLog $B) -split "`n" | Select-String 'kit: own gear' | Select-Object -Last 1).Line)
+    } elseif ($args -contains 'failrestart') {
       "--- client: Restart on its debrief (to the Co-op page), then 12 s (longer than the 10 s menus count-out)"
       DebriefContinue $B; Start-Sleep -Seconds 12; Shot $B 'fail_client_page'
       $markB = tgLogSize "tfcoop_$B.log"
@@ -898,18 +918,22 @@ try {
     PlayOrContinue $A; PlayOrContinue $B
     Start-Sleep -Seconds 2; Shot $A 'rl_f9_host_after'; Shot $B 'rl_f9_client_after'
 
-    "--- host: Esc > Restart > Restart"
+    "--- host: Esc > Restart > Restart (v38: both restart, each to their own briefing and shop)"
     Start-Sleep -Seconds 2
     $markA = tgLogSize "tfcoop_$A.log"; $markB = tgLogSize "tfcoop_$B.log"
     KeyP $A esc; Start-Sleep -Milliseconds 900; KeyP $A down 4; KeyP $A enter; Start-Sleep -Milliseconds 800
     Shot $A 'rl_restart_dialog'; KeyP $A enter
-    WaitLog $B $markB 'reload: the host restarts the mission' 10 'client told'
-    Start-Sleep -Seconds 3; Shot $B 'rl_restart_client_waits'; Shot $A 'rl_restart_host'
+    WaitLog $B $markB 'restart: the host restarts the mission - ours restarts too' 10 'client restarts too'
+    "--- client: its own briefing and shop, buys, Play (waits for the host)"
+    ClientOwnShop $B 'rl_restart'
+    "--- host: its briefing, Play"
     $r = TgP $A toplay; "  host: $r"
-    if ($TGRC) { $r = TgP $A waitplay 30; "  host (no briefing?): $r" }
-    WaitLog $B $markB 'load: slot 20 -> ' 60 'client loads the restarted mission'
-    BothIn $markA $markB 'restart'
+    WaitLog $B $markB 'kit: own gear' 40 'client shop run'
+    WaitLog $B $markB 'kit: .* own values restored' 40 'client: host''s start loaded, own values back'
+    WaitLog $A $markA 'reload: both players are in the new mission' 60 'host: both in (restart)'
+    WaitLog $B $markB 'hook: synch done' 60 'client synched'
     $r = TgP $B waitplay 30; "  client: $r"
+    "  " + (((CoopLog $B) -split "`n" | Select-String 'kit: own gear' | Select-Object -Last 1).Line)
     Start-Sleep -Seconds 2; Shot $A 'rl_restart_host_after'; Shot $B 'rl_restart_client_after'
 
     "--- host walks 2 s: the client should see it move"

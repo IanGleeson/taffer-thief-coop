@@ -2,8 +2,9 @@
     <!-- Taffer's Co-op: a short notice (tfcoop.notice), e.g. why a save or load was refused. -->
     <head>
         <link type="text/template" href="tpl_dialog.rml" />
+        <link type="text/rcss" href="rcss/coop.rcss" />
     </head>
-    <body template="dialog" class="message orange" onload="tfcoop.fill_notice(document)">
+    <body template="dialog" class="message orange coop_one" onload="tfcoop.fill_notice(document)">
         <dialog_title>Co-op</dialog_title>
         <dialog_message><span id="coop_notice_text"></span></dialog_message>
         <dialog_links>

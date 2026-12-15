@@ -1273,7 +1273,6 @@ function TfcLinkPoll(plr)
     else if (st == "nosave") TfcSay("In co-op only the host can save.", 4000);
     else if (st == "noload") TfcSay("In co-op only the host can load a save.", 4000);
     // v37: the host's load or restart for both players
-    else if (st == "hostrestart") TfcSay(TfcPartnerName() + " is restarting the mission. You join them when it begins.", 600000, "host");
     else if (st == "loadagain") TfcSay("Press quick load again to load the quick save for both players.", 3000, "load");
     else if (st == "loadwait") TfcSay("Wait until " + TfcPartnerMid() + " is in the mission, then load.", 4000, "load");
     else if (st == "reloadfail") TfcSay("The load for both players didn't happen. You are both still in the mission.", 6000, "load");

@@ -496,3 +496,9 @@ coop_openlist sliderbar:hover {
 coop_heading coop_link {
     font-size: 20dp;
 }
+
+/* v38: a co-op message box with one link (Back) showed the game's two button frames with "Back" across the join.
+   This box has one wide frame (make_hud_art.py: coop_popup_one.png); the lone link fills the row as before. */
+body.message.orange.coop_one dialog {
+    decorator: image(/menu/assets/coop_popup_one.png);
+}

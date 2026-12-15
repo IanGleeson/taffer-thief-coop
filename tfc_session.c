@@ -111,6 +111,7 @@ static struct {
     int reloadReady;         // v37 host: the partner has the save (the menu's wait dialog loads it)
     char reloadWhy[120];     // v37 host: why the last one didn't happen
     int synching;            // v37: in a mission that waits for the partner's load (no load or restart then)
+    int hostRestart;         // v38 client: the host restarted the mission while we were out of it (fail screen)
     char gold[12];           // v11: own / shared / split - whose loot pays for each player's next shop (host's applies)
     int partnerLoot;         // v11: the partner's loot in the last mission (M_LOOT at their mission end)
     int relayReady;          // v11 client: the host's new mission (relay) is stored in slot 20, not loaded yet
@@ -1237,6 +1238,7 @@ static void WriteState(void)   // session thread; takes the lock itself
     Put(body, sizeof body, "reloading = %s, reloadfail = %d, reloadready = %d, reloadslot = %d, synching = %s, ", g_reload ? "true" : "false",
         S.reloadFail, S.reloadReady, g_reload == 1 ? g_reloadSlot : -1, S.synching ? "true" : "false");   // v37
     PutStr(body, sizeof body, "reloadwhy", S.reloadWhy);
+    Put(body, sizeof body, "hostrestart = %s, ", S.hostRestart ? "true" : "false");   // v38
     Put(body, sizeof body, "upnpstate = %ld, upnpfail = %ld, ", (long)g_upnpState, (long)g_upnpFail);
     PutStr(body, sizeof body, "extip", g_upnpExt);
     PutStr(body, sizeof body, "mystats", S.myStats); PutStr(body, sizeof body, "pstats", S.pStats);
@@ -1328,6 +1330,7 @@ static void PartnerGone(const char *fmt)
     // v20: also while this mission loads (our synch started, not finished): the script reads it once it runs
     if (wasPeer && (ingame || (g_playerSince && !g_nudged))) LinkWrite("gone");
     if (wasPeer) g_kitAbort = 1;   // v19: a shop run / host's-save load under way is off (game thread clears it)
+    SesLock(); S.hostRestart = 0; SesUnlock();   // v38
     // v37: a load for both under way: the host loads alone if it was waiting for the partner; a client's old mission
     // ends ("gone"). Nobody else is told anything now, so the flag goes (it would hide the next mission's end).
     if (g_reload) {
@@ -1461,6 +1464,7 @@ static void HandleMsg(int type, const char *p, unsigned len)
         // v37: the host's load or restart during the mission we are still in: this copy loads it at once (the game
         // thread, LoopExtra). No command for the Co-op page, which would load it a second time when next opened.
         int reload = g_reload && S.ingame;
+        if (hostSlot != TFC_RELAY_SLOT) S.hostRestart = 0;   // v38: the host loaded a save instead of restarting
         if (g_reload && !reload) { Log("reload: we left the mission meanwhile - the save comes the usual way"); g_reload = 0; }
         if (ok && reload) {
             S.relayReady = 0; S.saveWaiting = 0;
@@ -1490,11 +1494,16 @@ static void HandleMsg(int type, const char *p, unsigned len)
     if (type == M_RELOAD && len >= 4) {   // v37 client: the host loads a save (1) or restarts the mission (2)
         int kind; memcpy(&kind, p, 4);
         int ingame; SesLock(); ingame = S.ingame; SesUnlock();
-        if (!ingame) { Log("reload: the host's %s, but we aren't in the mission - it comes the usual way", kind == 2 ? "restart" : "load"); return; }
+        if (!ingame) {
+            // v38: on our fail-screen debrief our Restart now goes to our own briefing and shop (modscript.lua)
+            if (kind == 2) { SesLock(); S.hostRestart = 1; S.dirty = 1; SesUnlock(); }
+            Log("reload: the host's %s, but we aren't in the mission - it comes the usual way", kind == 2 ? "restart" : "load");
+            return;
+        }
         g_reload = (kind == 2) ? 2 : 1;
         SesLock(); S.dirty = 1; SesUnlock();
         Log("reload: the host %s for both players", kind == 2 ? "restarts the mission" : "loads a save");
-        if (kind == 2) LinkWrite("hostrestart");   // a load follows at once; a restart waits for the host's briefing and shop
+        if (kind == 2) g_clientRestart = 1;   // v38: our game restarts too (LoopExtra), to our own briefing and shop
         return;
     }
     if (type == M_READY) {
@@ -1730,7 +1739,7 @@ static void DoStart(const char *spec)
         if (!ok) PartnerGone("%s has lost connection.");
     } else if (strcmp(spec, "restart") == 0) {   // batch D: Restart on a failed mission's debrief; relayed when it begins
         g_expectSaveLoad = 0;
-        if (g_reload == 2) { int kind = 2; SendMsg(M_RELOAD, &kind, sizeof kind); }   // v37: from inside the mission: the client waits in it
+        { int kind = 2; SendMsg(M_RELOAD, &kind, sizeof kind); }   // v38: the client restarts too (own briefing and shop)
         const char *note = "The host is restarting the mission. Stay on this page; it loads by itself.";
         SendMsg(M_NOTE, note, (unsigned)strlen(note));
         SesLock(); SesSet("ready", "Restarting the mission. %s joins when it begins.", S.peerName); SesUnlock();
@@ -2104,7 +2113,8 @@ static DWORD WINAPI SessionThread(LPVOID unused)
             if (ingame) { S.relayReady = 0; S.saveWaiting = 0; S.lastEnd = 0; S.nShop = 0; S.pLive[0] = S.pLive[1] = S.pLive[2] = 0; S.myWhere = 0;
                           S.myStats[0] = 0; S.pStats[0] = 0;
                           S.partnerLoot = 0;     // v18: the last mission's loot is spent; a late M_LOOT mustn't count twice
-                          ShareReread(); }       // v37: confirmLoad as the file says now (set by hand)
+                          ShareReread();         // v37: confirmLoad as the file says now (set by hand)
+                          S.hostRestart = 0; }   // v38: the restart has happened
             if (S.peer && ingame) SesSet("playing", "In a co-op mission.");
             else if (S.peer && !ingame && strcmp(S.phase, "playing") == 0)
                 SesSet("ready", S.finalMission && S.lastEnd == 2

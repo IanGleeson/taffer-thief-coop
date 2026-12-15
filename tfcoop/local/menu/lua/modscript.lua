@@ -162,6 +162,9 @@ function tfcoop.fill_reload(doc, fromClick)
         pcall(function() yes:SetAttribute("autofocus", "") end)
         if back ~= nil then pcall(function() back:RemoveAttribute("autofocus") end) end
     end
+    if tfcoop.reload_mode ~= "ask" then   -- Back alone: the box with one wide button frame (coop.rcss)
+        pcall(function() doc:SetClass("coop_one", true) end)
+    end
     if yes ~= nil and tfcoop.reload_mode ~= "ask" then
         -- not removed from inside its own click (Load pressed): hidden then
         if fromClick or not pcall(function() yes.parent_node:RemoveChild(yes) end) then
@@ -560,6 +563,14 @@ if not tfcoop.wrapped and thief ~= nil then
                 kex.execute("tfcoop_where 3")
                 return tfcoop.orig_continue(...)
             end
+            -- v38: the host has already restarted the failed mission: our Restart restarts it here too, to our own
+            -- briefing and shop (own money and purchases); Play there joins the host's relayed start. Before the host
+            -- has chosen, the Co-op page waits as before (the host may load a save instead).
+            if st.hostend == 1 and st.hostrestart == true then
+                kex.execute("tfcoop_log menu: the host restarted - the client restarts to its own briefing and shop")
+                kex.execute("tfcoop_where 3")
+                return tfcoop.orig_continue(...)
+            end
             thief.end_game()
             return
         end
@@ -575,8 +586,8 @@ if not tfcoop.wrapped and thief ~= nil then
         return tfcoop.orig_continue(...)
     end
 
-    -- v37: the host restarts a co-op mission for both: the partner waits in it until the host's new start
-    -- arrives (as on the fail screen). The client can't restart: only its own copy would start again.
+    -- v37: the host restarts a co-op mission for both. v38: the client's game restarts too (the proxy), to its own
+    -- briefing and shop, and joins the host's relayed start from there. The client can't start a restart itself.
     tfcoop.orig_restart = thief.restart
     thief.restart = function(...)
         local on, st = tfcoop.in_session()

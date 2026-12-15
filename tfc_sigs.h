@@ -141,6 +141,7 @@ enum {
     SIG_RVA_MOTSET_BUILDMAP,
     SIG_RVA_LOCK_KNOB,
     SIG_RVA_FN_AVATARSLOAD,
+    SIG_RVA_FN_ENDACTION,
     SIG_COUNT
 };
 
@@ -283,6 +284,7 @@ static const TfcSig g_sigDefs[SIG_COUNT] = {
     { "RVA_MOTSET_BUILDMAP", 0, 0, 0, "40 53 56 57 41 54 41 57 48 83 EC 40 48 63 59 40", 0, 0, 0, 0, 0, 0, 0x56AB0u, 0, 0x56AB0u },
     { "RVA_LOCK_KNOB", 0, 0, 0, "40 56 48 83 EC 40 8B F1 0F 29 74 24 30 48 8B 0D ?? ?? ?? ??", 0, 0, 0, 0, 0, 0, 0x471E80u, 0, 0x471E80u },
     { "RVA_FN_AVATARSLOAD", 0, 0, 0, "48 8B C4 48 89 58 08 44 89 40 18 55 56 57 41 54 41 55 41 56 41 57 48 8D 68 A1", 0, 0, 0, 0, 0, 0, 0x4AC500u, 0, 0x4AC500u },
+    { "RVA_FN_ENDACTION", 0, 0, 0, "48 89 5C 24 08 57 48 83 EC 20 48 63 F9 48 8B 0D ?? ?? ?? ??", 0, 0, 0, 0, 0, 0, 0x439870u, 0, 0x439870u },
 };
 
 static unsigned g_rva[SIG_COUNT];
@@ -422,3 +424,4 @@ static unsigned g_rva[SIG_COUNT];
 #define RVA_MOTSET_BUILDMAP (g_rva[SIG_RVA_MOTSET_BUILDMAP])
 #define RVA_LOCK_KNOB (g_rva[SIG_RVA_LOCK_KNOB])
 #define RVA_FN_AVATARSLOAD (g_rva[SIG_RVA_FN_AVATARSLOAD])
+#define RVA_FN_ENDACTION (g_rva[SIG_RVA_FN_ENDACTION])

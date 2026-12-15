@@ -136,3 +136,4 @@ RVA_MOTSET_SETUP           0x0056780  exe  # v30: void (motion set, handle, moti
 RVA_MOTSET_BUILDMAP        0x0056930  exe  # v30: void (motion set): sizes the motion player and gives every motion with data a handle (end of the set's load)
 RVA_LOCK_KNOB              0x0470BC0  exe  # v35: (lock, float frac): the knob's target angle (the pick code, 0x443890)
 RVA_FN_AVATARSLOAD         0x04AB0E0  exe  # v37: (netman, tag file, ?): loads the netman's AVATARS save chunk (replaced: saves made in co-op load like single-player ones)
+RVA_FN_ENDACTION           0x04385B0  exe  # v38: void (int action): what the mission's end leads to (thief.restart: 2, then EndMission)
