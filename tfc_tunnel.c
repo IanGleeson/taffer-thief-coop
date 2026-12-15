@@ -354,7 +354,7 @@ static struct {
 } T;
 
 // v29: the lobby data last published (HostLobbyPublish)
-static struct { char list[2], sid[24], exe[24], info[200], mods[TFC_MODS_MAX]; int loc; double last, lastLoc; } g_pub;
+static struct { char list[2], sid[24], exe[24], info[200], mods[TFC_MODS_MAX], fm[300]; int loc; double last, lastLoc; } g_pub;
 
 static int g_tl;   // phase 3: the link being dealt with (TL)
 #define TL (T.k[g_tl])
@@ -769,7 +769,8 @@ static void HostLobbyPoll(void)   // Steam: the lobby's creation result
 
 // v29: what the open games list shows about this game, kept in the lobby's data (tunnel thread, once a second).
 // Keys: tfc_list "1" = listed (the search asks for it), sid (owner), exe (game build), mods (name:bytes,...,
-// compared as the handshake does), info (what is being played), loc (Steam ping location, for an estimate).
+// compared as the handshake does), fm (the campaign, as the hello says it; absent = the original one), info (what
+// is being played), loc (Steam ping location, for an estimate).
 // A game is listed only while the host's setting says so and nobody is connected; tfc_list goes last, so a
 // search never finds a listed game with half its data.
 static void PubSet(const char *key, char *have, size_t n, const char *want)
@@ -786,7 +787,7 @@ static void HostLobbyPublish(void)
     if (now - g_pub.last < 1000) return;
     g_pub.last = now;
     static char mods[TFC_MODS_MAX];
-    char info[200], exe[24], sid[24];
+    char info[200], exe[24], sid[24], fm[300];
     int listed;
     SesLock();
     listed = strcmp(S.listing, "listed") == 0;   // review: while there is room (it went once anyone was linked)
@@ -795,10 +796,12 @@ static void HostLobbyPublish(void)
     SesUnlock();
     listed = listed && AcceptRefusal() == NULL;
     ExeStamp(exe, sizeof exe);
+    FmField(fm, sizeof fm);   // campaign check: read each time (it can change while we host)
     _snprintf_s(sid, sizeof sid, _TRUNCATE, "%llu", (unsigned long long)ST.me);
     PubSet("sid", g_pub.sid, sizeof g_pub.sid, sid);
     PubSet("exe", g_pub.exe, sizeof g_pub.exe, exe);
     PubSet("mods", g_pub.mods, sizeof g_pub.mods, mods);
+    PubSet("fm", g_pub.fm, sizeof g_pub.fm, fm);
     PubSet("info", g_pub.info, sizeof g_pub.info, info);
     if (!g_pub.loc && ST.havePing && now - g_pub.lastLoc > 2000) {   // Steam needs a few seconds to measure it
         g_pub.lastLoc = now;
@@ -1224,10 +1227,11 @@ static void OpenResult(int count)
 {
     static char mine[TFC_MODS_MAX];
     static TunOpenGame got[TUN_OPEN_MAX];
-    char myExe[24], myProto[8];
+    char myExe[24], myProto[8], myFm[300];
     int n = 0;
     SesLock(); strcpy_s(mine, sizeof mine, S.modsMine); SesUnlock();
     ExeStamp(myExe, sizeof myExe);
+    FmField(myFm, sizeof myFm);   // campaign check
     _snprintf_s(myProto, sizeof myProto, _TRUNCATE, "%d", TFC_PROTO);
     __try {
         for (int i = 0; i < count && n < TUN_OPEN_MAX; i++) {
@@ -1253,8 +1257,11 @@ static void OpenResult(int count)
             else if (strcmp(proto, myProto)) _snprintf_s(g->why, sizeof g->why, _TRUNCATE, "A different co-op version (the host's %s, yours %s). Both players need the same tfcoop release.", proto, myProto);
             else if (strcmp(exe, myExe)) strcpy_s(g->why, sizeof g->why, "A different game version. Both players need the same Thief update.");
             else {
-                v = ST.GetLobbyData(ST.mm, id, "mods");
-                if (!v || strcmp(v, mine)) ModDiff(mine, v ? v : "", g->why, sizeof g->why);
+                v = ST.GetLobbyData(ST.mm, id, "fm");   // campaign check: FmSame writes why when they differ
+                if (FmSame(myFm, v ? v : "", g->why, sizeof g->why)) {
+                    v = ST.GetLobbyData(ST.mm, id, "mods");
+                    if (!v || strcmp(v, mine)) ModDiff(mine, v ? v : "", g->why, sizeof g->why);
+                }
             }
             n++;
         }

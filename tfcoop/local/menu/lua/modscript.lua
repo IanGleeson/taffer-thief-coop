@@ -632,6 +632,26 @@ if not tfcoop.wrapped and thief ~= nil then
         return tfcoop.orig_end_game(...)
     end
 
+    -- Campaign check: the host's saves and mission starts belong to its campaign, so the proxy lets only players
+    -- with the same one join. Loading another campaign (main menu > Campaign) with players connected leaves the
+    -- co-op game first; the Co-op page says why. A host waiting alone keeps hosting (the proxy reads the campaign
+    -- again for each player who joins).
+    tfcoop.orig_load_campaign = thief.load_campaign
+    if tfcoop.orig_load_campaign ~= nil then
+        thief.load_campaign = function(...)
+            if tfcoop.in_session() then
+                kex.execute("tfcoop_log menu: another campaign loads - this player leaves the co-op game")
+                kex.execute("tfcoop_leave")
+                kex.execute("net_leave")
+                tfcoop.notice = "You loaded another campaign, so you left the co-op game. Everyone has to play the same campaign."
+                if coop ~= nil then
+                    coop.warn_notice = tfcoop.notice   -- amber: it says what happened, nothing failed
+                end
+            end
+            return tfcoop.orig_load_campaign(...)
+        end
+    end
+
     -- Client, Play on its own shop screen: this mission start is only for the shop (the "shop run"). The
     -- proxy takes the gear the client ended up with and loads the host's mission instead. Until the host's
     -- mission has arrived, a small dialog waits and then starts by itself.

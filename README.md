@@ -24,6 +24,7 @@ Experimental. The current version is 0.11.0. Everything has been tested with two
 
 - Thief: The Dark Project Remastered on Steam, the same game version on every PC.
 - The same mods on every PC, in the same order. If anything differs, the Co-op pages say which mods differ.
+- The same campaign on every PC: the original one, or the same fan mission (Campaign on the main menu). A player who loads another campaign while the others are connected leaves the co-op game.
 - Steam running makes joining easiest. Without it, players on the same network find each other by themselves, and over the internet the host forwards port 5069 (the game can ask the router itself: Settings, off at first) or both use a virtual network such as Tailscale or ZeroTier.
 
 ## Installing
@@ -59,7 +60,7 @@ The download puts a file called `dxgi.dll` in the game folder, which Windows loa
 - Everything the other players' games send each other goes through the host's game, so over the internet the host's connection carries more with every player.
 - A player who joins a running mission while their old game is still listed on the host's side (up to about a minute after it was lost) waits until the host's game lets go of the old one.
 - The game pauses until every player is in the mission.
-- Not tested yet: playing over the internet (with two players or more), gongs, and a few mission-specific achievements for the other players.
+- Not tested yet: playing over the internet (with two players or more), fan missions, gongs, and a few mission-specific achievements for the other players.
 - If two players trip one of Garrett's spoken lines at the same moment, each may hear it twice.
 
 ## Building

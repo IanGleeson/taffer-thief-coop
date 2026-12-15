@@ -99,6 +99,16 @@ $CFG = "$SG\tp_coop.json"; $CFGB = "$Q\tp_coop.json.$tag.bak"; $hadCfg = Test-Pa
 # v29 openlist: the host lists its game (open games list); the client's Join page should find it (same account: greyed "your own game")
 if ($args -contains 'openlist') { [System.IO.File]::WriteAllText($CFG, '{ "settings": { "listing": "listed" } }') }
 $TS = "$SG\saves\game0005.sav"; $TSB = "$Q\game0005.sav.$tag.bak"; Copy-Item $TS $TSB -Force; $tsHash = (Get-FileHash $TS).Hash   # the test save (File 6) must never change
+# campaign check: fm=<name>: that fan mission keeps its saves in saves\<name>. With none there the main menu has no
+# Continue, every button moves up one and the menu checks (and New Game = second button) miss. A copy of the test
+# save there brings Continue back; the folder goes after the run (only when the run made it).
+$fmSeedDir = $null
+$fmOpt = @($args | Where-Object { $_ -like 'fm=*' })
+if ($fmOpt.Count) {
+  $d = "$SG\saves\$($fmOpt[0].Substring(3))"
+  if (-not (Test-Path $d)) { New-Item -ItemType Directory $d | Out-Null; Copy-Item "$SG\saves\game0005.sav" "$d\game0005.sav"; $fmSeedDir = $d; "fm: made $d with a copy of the test save (Continue on the menu)" }
+  else { "fm: $d already there (left as it is)" }
+}
 $QS = "$SG\saves\quick.sav"; $QSB = "$Q\quick.sav.$tag.bak"; $hadQs = Test-Path $QS; if ($hadQs) { Copy-Item $QS $QSB -Force; $qsHash = (Get-FileHash $QS).Hash }   # the user's own quick save: put back after the run
 # the tfcoop package (as build.py would put it in the kpf) + the co-op menu
 & python -I "$SRC\mods-src\build.py" stage _coop/tfcoop "$G\res" | Out-Null
@@ -142,7 +152,9 @@ foreach ($opt in $args) { if ("$opt" -match '^sim=(\d+),(\d+),(\d+)$') { [System
 try {
   $runClock = [Diagnostics.Stopwatch]::StartNew()
   if ($args -contains 'fakever') { $env:TFCOOP_FAKEMODS = '1.0' }   # v33 fakever: testmod 1.0 here, 2.0 on the client (a version mismatch)
-  $env:TG_ARGS = '-multiplayer'; tg start; $env:TG_ARGS = $null   # launches through Steam, waits for the menu
+  # campaign check: fm=<name> = both copies play that fan mission (-fm=<name>, a file in the game's fms folder)
+  $fmBoth = @($args | Where-Object { $_ -like 'fm=*' }); $fmBoth = if ($fmBoth.Count) { $fmBoth[0].Substring(3) } else { '' }
+  $env:TG_ARGS = '-multiplayer' + $(if ($fmBoth) { " -fm=$fmBoth" } else { '' }); tg start; $env:TG_ARGS = $null   # launches through Steam, waits for the menu
   $env:TFCOOP_FAKEMODS = $null
   if ($TGRC) { throw "host didn't reach the main menu" }
   $A = (Get-Process -Name Thief1Remastered | Sort-Object StartTime | Select-Object -First 1).Id; "host A pid $A"
@@ -189,11 +201,15 @@ try {
   # fakemods: the client's proxy adds a mod to its handshake (mismatch test; environment of the 2nd copy only)
   if ($args -contains 'fakemods') { $env:TFCOOP_FAKEMODS = '1' }
   if ($args -contains 'fakever') { $env:TFCOOP_FAKEMODS = '2.0' }
+  # campaign check: fakefm = the client's proxy says it plays a fan mission (testfm.kpf); fmB=<name> = the client
+  # really loads one (-fm=<name>, a file in the game's fms folder)
+  if ($args -contains 'fakefm') { $env:TFCOOP_FAKEFM = 'testfm.kpf' }
+  $fmArg = @($args | Where-Object { $_ -like 'fmB=*' }); if ($fmArg.Count) { $env:TFCOOP_FM_ARG = $fmArg[0].Substring(4) } elseif ($fmBoth) { $env:TFCOOP_FM_ARG = $fmBoth }
   $env:TFCOOP_NAME = 'Player Two'   # both copies share one Steam account: give the 2nd its own name
   if ($args -contains 'nosynch') { $env:TFCOOP_NOSYNCH = '1' }   # v20: the client never calls StartSynch
   & powershell -NoProfile -File $M launchB | Out-Null
   $env:TFCOOP_NOSYNCH = $null
-  $env:TFCOOP_FAKEMODS = $null; $env:TFCOOP_NAME = $null
+  $env:TFCOOP_FAKEMODS = $null; $env:TFCOOP_NAME = $null; $env:TFCOOP_FAKEFM = $null; $env:TFCOOP_FM_ARG = $null
   $t0 = Get-Date; while (((Get-Date) - $t0).TotalSeconds -lt 40) { $ps = @(Get-Process -Name Thief1Remastered -ErrorAction SilentlyContinue | Sort-Object StartTime); if ($ps.Count -ge 2 -and $ps[-1].MainWindowHandle -ne 0) { break }; Start-Sleep -Milliseconds 200 }
   $B = (Get-Process -Name Thief1Remastered | Sort-Object StartTime | Select-Object -Last 1).Id; "client B pid $B"
   if ($B -eq $A) { throw "the second copy didn't start" }
@@ -1238,5 +1254,9 @@ try {
   if ((Get-FileHash $TS).Hash -ne $tsHash) { Copy-Item $TSB $TS -Force; "WARNING: the test save (game0005.sav) CHANGED during the run - restored from $TSB" } else { "test save unchanged" }
   if ($hadQs) { if ((Get-FileHash $QS).Hash -ne $qsHash) { Copy-Item $QSB $QS -Force; "quick.sav (the user's) put back from $QSB" } }
   elseif (Test-Path $QS) { Remove-Item $QS -Force; "quick.sav made by the run removed" }
+  if ($fmSeedDir) {   # campaign check: what the run left in the fan mission's saves folder, then the folder goes
+    "fm folder at the end:"; Get-ChildItem $fmSeedDir | ForEach-Object { "  $($_.Name) $($_.Length) bytes $($_.LastWriteTime.ToString('HH:mm:ss'))" }
+    Remove-Item $fmSeedDir -Recurse -Force -ErrorAction SilentlyContinue; "fm: removed $fmSeedDir"
+  }
   "cleanup: dxgi.dll=$(Test-Path "$G\dxgi.dll") steam_appid.txt=$(Test-Path "$G\steam_appid.txt") res=$(Test-Path "$G\res") local=$(Test-Path "$G\local")"
 }

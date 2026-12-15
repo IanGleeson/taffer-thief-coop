@@ -767,6 +767,8 @@ static void ModVersion(const char *name, char *out, size_t n)
     if (ReadWholeFile(path, &text, &size)) { VersionFromJson(text, size, out, n); free(text); }
 }
 
+static void FmField(char *out, size_t n);   // campaign check (below, with the other campaign helpers)
+
 static void BuildHello(char *out, size_t n, const char *key)   // v40: key: the client's join key ("" for a host)
 {
     static char mods[TFC_MODS_MAX], vers[TFC_VERS_MAX], line[TFC_MODPATH_MAX];
@@ -805,8 +807,9 @@ static void BuildHello(char *out, size_t n, const char *key)   // v40: key: the 
     strcpy_s(S.modsMine, sizeof S.modsMine, mods);
     strcpy_s(S.versMine, sizeof S.versMine, vers);
     char exe[24]; ExeStamp(exe, sizeof exe);
+    char fm[300]; FmField(fm, sizeof fm);   // campaign check: "" = the original campaign
     // v40: key = the key a client joins with (a host's hello has none: it goes out only after the client's passed)
-    _snprintf_s(out, n, _TRUNCATE, "proto=%d\nexe=%s\nmods=%s\nname=%s\nmodver=%s\nkey=%s\n", TFC_PROTO, exe, mods, S.myName, vers, key);
+    _snprintf_s(out, n, _TRUNCATE, "proto=%d\nexe=%s\nfm=%s\nmods=%s\nname=%s\nmodver=%s\nkey=%s\n", TFC_PROTO, exe, fm, mods, S.myName, vers, key);
 }
 
 // v33: a mod's version in a "name:ver,name:ver" list ("" when it isn't listed)
@@ -842,6 +845,73 @@ static void HelloField(const char *hello, const char *key, char *out, size_t n)
     }
 }
 
+// Campaign check: the campaign this copy plays, as "name:bytes": the game's active fan mission (RVA_CURRENT_FM, set when a
+// campaign loads from the main menu's Campaign list) and the size of its file in fms\, so two versions of one fan
+// mission differ too. "" = the original campaign. A Workshop one ("workshop:<id>") has no file there: size 0.
+// The game changes the name only while a campaign loads; a read in the middle of that is corrected by the next.
+static void FmName(char *name, size_t n)   // the game's own name for it ("" = the original campaign)
+{
+    name[0] = 0;
+    if (!g_img || n == 0) return;
+    const volatile char *src = (const volatile char *)(g_img + RVA_CURRENT_FM);
+    size_t k = 0;
+    for (; k < n - 1 && k < 255 && src[k]; k++) name[k] = src[k];
+    name[k] = 0;
+    CleanText(name);   // one hello line, one lobby value
+}
+static void FmField(char *out, size_t n)
+{
+    char name[256];
+    out[0] = 0;
+    if (GetEnvironmentVariableA("TFCOOP_FAKEFM", name, sizeof name)) {   // test only: a fan mission without one (coop_run fakefm)
+        CleanText(name);
+        _snprintf_s(out, n, _TRUNCATE, "%s:1", name);
+        return;
+    }
+    FmName(name, sizeof name);
+    if (!name[0]) return;
+    unsigned long long bytes = 0;
+    if (_strnicmp(name, "workshop:", 9) != 0) {
+        static const char *const forms[] = { "%s\\fms\\%s", "%s\\fms\\%s.kpf" };
+        for (int i = 0; i < 2 && !bytes; i++) {
+            char path[MAX_PATH]; WIN32_FILE_ATTRIBUTE_DATA fa;
+            _snprintf_s(path, sizeof path, _TRUNCATE, forms[i], g_gameDir, name);
+            if (GetFileAttributesExA(path, GetFileExInfoStandard, &fa) && !(fa.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+                bytes = ((unsigned long long)fa.nFileSizeHigh << 32) | fa.nFileSizeLow;
+        }
+    }
+    _snprintf_s(out, n, _TRUNCATE, "%s:%llu", name, bytes);
+}
+
+// Campaign check: an FmField value as players read it: "the original campaign", "the fan mission thief-ttm" (without .kpf),
+// "the Workshop fan mission <id>"
+static void FmLabel(const char *field, char *out, size_t n)
+{
+    char name[300];
+    strncpy_s(name, sizeof name, field, _TRUNCATE);
+    char *colon = strrchr(name, ':');   // the size (a Workshop name has a colon of its own)
+    if (colon) *colon = 0;
+    if (!name[0]) { strncpy_s(out, n, "the original campaign", _TRUNCATE); return; }
+    if (_strnicmp(name, "workshop:", 9) == 0) { _snprintf_s(out, n, _TRUNCATE, "the Workshop fan mission %s", name + 9); return; }
+    size_t k = strlen(name);
+    if (k > 4 && _stricmp(name + k - 4, ".kpf") == 0) name[k - 4] = 0;
+    _snprintf_s(out, n, _TRUNCATE, "the fan mission %s", name);
+}
+
+// Campaign check: 1 when both copies play the same campaign; otherwise writes why (the handshake and the open games list).
+// The saves and mission starts the host sends belong to its campaign: another one here would load the wrong maps.
+static int FmSame(const char *mine, const char *theirs, char *why, size_t n)
+{
+    if (!strcmp(mine, theirs)) return 1;
+    char a[300], b[300];
+    FmLabel(mine, a, sizeof a); FmLabel(theirs, b, sizeof b);
+    if (!strcmp(a, b))   // the same name in another file
+        _snprintf_s(why, n, _TRUNCATE, "Different copies of %s (the files differ). Both players need the same version of it.", a);
+    else
+        _snprintf_s(why, n, _TRUNCATE, "Different campaigns: this PC has %s loaded, the other PC %s. Both players need the same one (main menu > Campaign).", a, b);
+    return 0;
+}
+
 // Returns 1 when compatible; otherwise writes a reason for the page.
 static int CompareHello(const char *mine, const char *theirs, char *why, size_t n)
 {
@@ -850,6 +920,8 @@ static int CompareHello(const char *mine, const char *theirs, char *why, size_t 
     if (strcmp(a, b)) { _snprintf_s(why, n, _TRUNCATE, "Different co-op versions (yours %s, theirs %s). Both players need the same tfcoop release.", a, b); return 0; }
     HelloField(mine, "exe", a, sizeof a); HelloField(theirs, "exe", b, sizeof b);
     if (strcmp(a, b)) { _snprintf_s(why, n, _TRUNCATE, "Different game versions. Both players need the same Thief update."); return 0; }
+    HelloField(mine, "fm", a, sizeof a); HelloField(theirs, "fm", b, sizeof b);   // campaign check
+    if (!FmSame(a, b, why, n)) return 0;
     HelloField(mine, "mods", a, sizeof a); HelloField(theirs, "mods", b, sizeof b);
     if (strcmp(a, b)) {
         // name the first mod that differs (missing on one side, or a different file size)
@@ -1583,10 +1655,45 @@ static void CleanOldStateFiles(void)   // leftovers of earlier runs (the page ke
     FindClose(h);
 }
 
+// Campaign check: the folder this campaign's saves are in. The original campaign: Saved Games\...\saves. A fan mission
+// has its own, saves\<name> (0x4A2A10, "user:/saves/{}/", which every slot's path goes through, quick save too); a
+// Workshop one is named after its install folder, which only the game knows: the folder of the last save path it
+// built (RVA_SAVEDIR_PTR) is taken, as the game builds one before any save or load. The fan mission's folder is
+// made when missing (a player who never saved in it receives the host's save there). Returns 1 in a fan mission.
+static int SaveFolder(char *out, size_t n)
+{
+    char name[256], folder[256] = "";
+    _snprintf_s(out, n, _TRUNCATE, "%s\\saves", g_savedGames);
+    FmName(name, sizeof name);
+    if (!name[0]) return 0;
+    if (_strnicmp(name, "workshop:", 9) == 0) {
+        char last[MAX_PATH] = "";
+        __try {
+            const char *t = *(const char *volatile *)(g_img + RVA_SAVEDIR_PTR);
+            if (t) { size_t k = 0; for (; k < sizeof last - 1 && t[k]; k++) last[k] = t[k]; last[k] = 0; }
+        } __except (EXCEPTION_EXECUTE_HANDLER) { last[0] = 0; }
+        if (_strnicmp(last, "user:/saves/", 12) == 0) {
+            const char *f = last + 12, *e = strchr(f, '/');
+            if (e && e > f && (size_t)(e - f) < sizeof folder) { memcpy(folder, f, e - f); folder[e - f] = 0; }
+        }
+    } else strcpy_s(folder, sizeof folder, name);
+    if (!folder[0] || strpbrk(folder, "\\/:*?\"<>|") || !strcmp(folder, ".") || !strcmp(folder, "..")) {
+        static char warned[256];
+        if (strcmp(warned, name)) { strcpy_s(warned, sizeof warned, name); Log("session: ERROR no saves folder known for the fan mission \"%s\" - using saves", name); }
+        return 0;
+    }
+    size_t at = strlen(out);
+    _snprintf_s(out + at, n - at, _TRUNCATE, "\\%s", folder);
+    CreateDirectoryA(out, NULL);   // (already there: nothing happens)
+    return 1;
+}
+
 static void SaveSlotPath(int slot, char *out, size_t n)
 {
-    if (slot == 15) _snprintf_s(out, n, _TRUNCATE, "%s\\saves\\quick.sav", g_savedGames);
-    else _snprintf_s(out, n, _TRUNCATE, "%s\\saves\\game%04d.sav", g_savedGames, slot);
+    char dir[MAX_PATH];
+    SaveFolder(dir, sizeof dir);   // campaign check: a fan mission's own folder
+    if (slot == 15) _snprintf_s(out, n, _TRUNCATE, "%s\\quick.sav", dir);
+    else _snprintf_s(out, n, _TRUNCATE, "%s\\game%04d.sav", dir, slot);
 }
 
 // --- message handling ----------------------------------------------------------------------------------
@@ -1934,6 +2041,11 @@ static void HandleMsg(int type, const char *p, unsigned len)
                     SesLock(); SesSet(S.peer ? NULL : "listening", "%s tried to join your mission. Your settings don't let anyone join a running mission.", name[0] ? name : "A player"); SesUnlock();
                     return;
                 }
+            }
+            {   // campaign check: it may have changed since Host was clicked (main menu > Campaign): say the one we play now
+                char now[300], was[300];
+                FmField(now, sizeof now); HelloField(g_myHello, "fm", was, sizeof was);
+                if (strcmp(now, was)) { Log("session: the campaign changed since Host (\"%s\" -> \"%s\")", was, now); BuildHello(g_myHello, sizeof g_myHello, ""); }
             }
             SendMsg(M_HELLO, g_myHello, (unsigned)strlen(g_myHello));   // v40: ours only now (it went out at once before)
         }
@@ -3110,7 +3222,13 @@ static void SesGearSend(const char *text)
     memcpy(c, text, n);
     SesLock(); free(S.gearOut); S.gearOut = c; S.reqGear = 1; SesUnlock(); SesWake();
 }
-static void GearPath(int slot, char *out, size_t n) { _snprintf_s(out, n, _TRUNCATE, "%s\\tfcoop_gear_%d.txt", g_savedGames, slot); }
+// Campaign check: a fan mission's slots are other saves than the original campaign's: their gear goes in its saves folder
+static void GearPath(int slot, char *out, size_t n)
+{
+    char dir[MAX_PATH];
+    if (SaveFolder(dir, sizeof dir)) _snprintf_s(out, n, _TRUNCATE, "%s\\tfcoop_gear_%d.txt", dir, slot);
+    else _snprintf_s(out, n, _TRUNCATE, "%s\\tfcoop_gear_%d.txt", g_savedGames, slot);
+}
 // host: every client's latest gear with this save, each under its owner's name (phase 2: several "name=" sections)
 static void GearSaveFor(int slot)
 {

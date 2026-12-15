@@ -926,9 +926,9 @@ local function notice_html()
     return html
 end
 
--- v32: game version, mods and link, as one small line once both copies match
+-- v32: game version, mods and link, as one small line once both copies match (campaign check: and the campaign)
 local function match_html(st)
-    return '<coop_help><coop_ok>Same game version and mods (' .. tostring(st.modcount) .. ').</coop_ok> ' .. link_text(st) .. '</coop_help>'
+    return '<coop_help><coop_ok>Same game version, campaign and mods (' .. tostring(st.modcount) .. ').</coop_ok> ' .. link_text(st) .. '</coop_help>'
 end
 
 -- v29: games anyone can join (the host listed them), found by a Steam search every 10 s while the Join page

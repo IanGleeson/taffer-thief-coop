@@ -29,8 +29,8 @@ PLAYING
   decides whether strangers can find the game: "players you invite or
   give the code" (the default) keeps it to invites, the code and Steam
   friends; "anyone, in the open games list" also shows it on every Join
-  page whose player has the same game version and mods, while there is
-  room, and then no code is needed. "Players in a game, you included" in
+  page whose player has the same game version, campaign and mods, while
+  there is room, and then no code is needed. "Players in a game, you included" in
   Settings sets how many can play: 2, 3 or 4 (4 at first); once the game
   is full, anyone else who tries is told so. Once the others have joined,
   choose a save with Load Game or start one with New Game, as usual. The
@@ -178,6 +178,10 @@ PLAYING
   order. If anything differs, the Co-op pages say so and list the mods
   that differ.
 
+  Everyone also plays the same campaign: the original one, or the same
+  fan mission, chosen with Campaign on the main menu. A player who loads
+  another campaign while the others are connected leaves the co-op game.
+
 CONNECTING OVER THE INTERNET
   With Steam, nothing needs setting up: an invite or the join code goes
   through Steam, which links each player's game with the host's directly
@@ -211,8 +215,8 @@ KNOWN LIMITATIONS
     the old one.
   - The game pauses until every player is in the mission; the panel at
     the top left says who you are waiting for.
-  - Not tested yet: gongs, and a few mission-specific achievements for the
-    other players.
+  - Not tested yet: fan missions, gongs, and a few mission-specific
+    achievements for the other players.
   - If two players trip one of Garrett's spoken lines at the same moment,
     each may hear it twice.
   - Connecting over the internet hasn't been tested yet either; everything
