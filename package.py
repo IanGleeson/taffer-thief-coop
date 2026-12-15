@@ -37,7 +37,14 @@ def kpf_bytes():
     return buf.getvalue()
 
 
+def checked():
+    """build.py check for tfcoop (syntax, versions, defaults): nothing is written if it fails."""
+    if build.check([PKG]):
+        sys.exit('stopped: fix the errors build.py check found in tfcoop first')
+
+
 def main():
+    checked()
     info = json.load(open(os.path.join(ROOT, 'modinfo.json'), encoding='utf-8'))
     dll = os.path.join(HERE, 'dxgi.dll')
     if not os.path.exists(dll):
@@ -64,6 +71,7 @@ def main():
 
 if __name__ == '__main__':
     if len(sys.argv) == 3 and sys.argv[1] == '--kpf':   # just the kpf, to that path (modtest.ps1: the test copy's mods\)
+        checked()
         open(sys.argv[2], 'wb').write(kpf_bytes())
         print(f'{sys.argv[2]}: kpf written')
     else:

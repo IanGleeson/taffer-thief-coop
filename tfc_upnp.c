@@ -3,7 +3,8 @@
 // #included by tfc_session.c. Uses Windows' own UPnP NAT object (natupnp.h); it can take a few seconds, so it
 // runs on its own thread. Static mappings stay on the router until removed: Leave removes them, and a marker
 // file (Saved Games\...\tfcoop_upnp.txt) makes the next start remove them if the game was closed while hosting.
-// Setting "upnp": "on" / "off" (tp_coop.json, Settings page, host).
+// Setting "upnp": "on" / "off" (tp_coop.json, Settings page, host). v40: off by default (an open port 5069 lets anyone
+// try to join; the code and Steam invites need none).
 
 #include <natupnp.h>
 #pragma comment(lib, "oleaut32.lib")
@@ -55,22 +56,25 @@ static void UpnpDo(int open)
         Log("upnp: no UPnP router answered (hr %08lX)", (unsigned long)hr);
         if (open) { InterlockedExchange(&g_upnpFail, 1); InterlockedExchange(&g_upnpState, 3); }
     } else if (open) {
-        char ip[64]; wchar_t wip[64];
+        char ip[64]; wchar_t wip[64] = L"";
         OutboundIp(ip, sizeof ip);
-        MultiByteToWideChar(CP_ACP, 0, ip, -1, wip, 64);
+        if (ip[0] && MultiByteToWideChar(CP_ACP, 0, ip, -1, wip, 64) <= 0) { Log("upnp: ERROR this PC's address %s didn't convert (%lu)", ip, GetLastError()); ip[0] = 0; }
         int ok = ip[0] != 0, any = 0;
         for (int i = 0; i < 2 && ok; i++) {
             BSTR proto = SysAllocString(i ? L"UDP" : L"TCP"), client = SysAllocString(wip), desc = SysAllocString(L"Taffer's Co-op (Thief)");
             IStaticPortMapping *m = NULL;
             hr = col->lpVtbl->Add(col, TFC_PORT, proto, TFC_PORT, client, VARIANT_TRUE, desc, &m);
-            if (FAILED(hr) || !m) { ok = 0; Log("upnp: the router refused %s %d (hr %08lX)", i ? "UDP" : "TCP", TFC_PORT, (unsigned long)hr); }
+            if (FAILED(hr) || !m) { ok = 0; Log("upnp: ERROR the router refused %s %d (hr %08lX)", i ? "UDP" : "TCP", TFC_PORT, (unsigned long)hr); }
             else {
                 // v19: the marker as soon as anything is forwarded (TCP mapped + UDP refused left TCP open for good)
                 if (!any++) WriteWholeFile(marker, "5069\r\n", 6);
                 BSTR ext = NULL;
                 if (SUCCEEDED(m->lpVtbl->get_ExternalIPAddress(m, &ext)) && ext) {
-                    char e[64]; WideCharToMultiByte(CP_ACP, 0, ext, -1, e, sizeof e, NULL, NULL);
-                    SesLock(); strcpy_s(g_upnpExt, sizeof g_upnpExt, e); S.dirty = 1; SesUnlock();
+                    // v40: checked and cut: a 64+ character answer from the router ended the game (strcpy_s)
+                    char e[64] = "";
+                    if (WideCharToMultiByte(CP_ACP, 0, ext, -1, e, sizeof e, NULL, NULL) <= 0) { Log("upnp: ERROR the router's public address didn't convert (%lu)", GetLastError()); e[0] = 0; }
+                    e[sizeof e - 1] = 0; CleanText(e);
+                    SesLock(); strncpy_s(g_upnpExt, sizeof g_upnpExt, e, _TRUNCATE); S.dirty = 1; SesUnlock();
                     SysFreeString(ext);
                 }
                 m->lpVtbl->Release(m);

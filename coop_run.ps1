@@ -1,9 +1,9 @@
 ﻿# One co-op test run on this PC: host via Steam, client from the exe, both join, both load the test save (File 6).
-# usage: coop_run.ps1 <tag> [menu] [probe] [nopause] [aighost] [manual] [test=<name>] [quiet] [wait=N] [newgame [mission=N] [ending]]
+# usage: coop_run.ps1 <tag> [menu] [probe] [nopause] [manual] [test=<name>] [quiet] [wait=N] [newgame [mission=N] [ending]]
 #   menu:  start the session through the Co-op pages (Host / Join / Load Game) instead of console commands
 #   probe: also install the probe scripts (on-screen/log probe, door and loot watch)
 # Installs for the run only, and removes afterwards: dxgi.dll, steam_appid.txt (2nd copy), res\ (the tfcoop
-# package staged by build.py, plus the probe), local\ (the co-op menu). Launch option: -multiplayer only
+# package staged by build.py, the test script tests\zz_coop_tests.nut, the probe), local\ (the co-op menu). Launch option: -multiplayer only
 # (the proxy patches what -local / -lg-unset no_network / -lg-set net_media=lan used to do).
 $tag = $args[0]; $nopause = ($args -contains 'nopause'); $probe = ($args -contains 'probe'); $menu = ($args -contains 'menu')
 $wait = 0; foreach ($opt in $args) { if ("$opt" -match '^wait=(\d+)$') { $wait = [int]$Matches[1] } }   # wait=N: watch both copies N more seconds (shots every 10 s)
@@ -102,6 +102,9 @@ $TS = "$SG\saves\game0005.sav"; $TSB = "$Q\game0005.sav.$tag.bak"; Copy-Item $TS
 $QS = "$SG\saves\quick.sav"; $QSB = "$Q\quick.sav.$tag.bak"; $hadQs = Test-Path $QS; if ($hadQs) { Copy-Item $QS $QSB -Force; $qsHash = (Get-FileHash $QS).Hash }   # the user's own quick save: put back after the run
 # the tfcoop package (as build.py would put it in the kpf) + the co-op menu
 & python -I "$SRC\mods-src\build.py" stage _coop/tfcoop "$G\res" | Out-Null
+# the driven tests and test-run logging (not in the package): tests\zz_coop_tests.nut, its __WHERE__ marks filled in as build.py does
+& python -I -c "import sys; sys.path.insert(0, sys.argv[1]); import build; open(sys.argv[3], 'wb').write(build.content(sys.argv[2]))" "$SRC\mods-src" "$SRC\mods-src\_coop\tests\zz_coop_tests.nut" "$G\res\sq_scripts\zz_coop_tests.nut"
+if (-not (Test-Path "$G\res\sq_scripts\zz_coop_tests.nut")) { "WARNING: tests\zz_coop_tests.nut not installed - no driven test or test logging in this run" }
 Copy-Item "$SRC\mods-src\_coop\tfcoop\local" "$G\local" -Recurse
 # gold=own|shared|split: the host's shop money setting (both copies read this file; the host's applies)
 Remove-Item "$SG\tfcoop_kit.txt" -ErrorAction SilentlyContinue
@@ -134,12 +137,7 @@ if ($nopause) { [System.IO.File]::WriteAllText("$SG\tfcoop_nopause.txt", "test")
 # the client types the host's code. sim=<lag>,<jitter>,<loss%>: simulated network on both sending sides.
 if ($args -contains 'link') { [System.IO.File]::WriteAllText("$SG\tfcoop_testlink.txt", "test"); "link: test link" } else { Remove-Item "$SG\tfcoop_testlink.txt" -ErrorAction SilentlyContinue }
 Remove-Item "$SG\tfcoop_netsim.txt" -ErrorAction SilentlyContinue
-# v18 seqwrap: both copies jump their reliable sequence numbers near the 16-bit wrap every 15 s; noackfix: without
-# the ack wrap fix (to see the failure)
-foreach ($f in 'seqwrap','noackfix') { if ($args -contains $f) { [System.IO.File]::WriteAllText("$SG\tfcoop_$f.txt", "test"); "${f}: on" } else { Remove-Item "$SG\tfcoop_$f.txt" -ErrorAction SilentlyContinue } }
 foreach ($opt in $args) { if ("$opt" -match '^sim=(\d+),(\d+),(\d+)$') { [System.IO.File]::WriteAllText("$SG\tfcoop_netsim.txt", "lag=$($Matches[1]) jitter=$($Matches[2]) loss=$($Matches[3])"); "sim: $($Matches[1]) ms lag, $($Matches[2]) ms jitter, $($Matches[3])% loss" } }
-# aighost: the proxy registers every AI with the ghost system after the synch (v5)
-if ($args -contains 'aighost') { [System.IO.File]::WriteAllText("$SG\tfcoop_aighost.txt", "test") } else { Remove-Item "$SG\tfcoop_aighost.txt" -ErrorAction SilentlyContinue }
 try {
   $runClock = [Diagnostics.Stopwatch]::StartNew()
   if ($args -contains 'fakever') { $env:TFCOOP_FAKEMODS = '1.0' }   # v33 fakever: testmod 1.0 here, 2.0 on the client (a version mismatch)
@@ -200,10 +198,14 @@ try {
   if ($B -eq $A) { throw "the second copy didn't start" }
   TgP $B waitmenu 30
   if ($menu) {
-    $addr = '127.0.0.1'; if ($args -contains 'link') { $addr = 'TEST-123' }   # v18: the test link's join code
+    $addr = '127.0.0.1'; if ($args -contains 'link') { $addr = 'TEST-1234-5678' }   # v18: the test link's join code (v40: 12 characters)
+    if (-not ($args -contains 'link')) {   # v40: an address join needs the host's join key as well ("<address> <key>": the page splits it)
+      WaitLog $A 0 'session: hosting, join key' 15 'host key'
+      $km = [regex]::Match((CoopLog $A), 'hosting, join key (\S+)'); if ($km.Success) { $addr = "127.0.0.1 $($km.Groups[1].Value)" }   # not $m: names ignore case ($M = mp2.ps1)
+    }
     if ($args -contains 'steamcode') {   # v18: the host's real Steam join code (same account: expect "your own game")
       WaitLog $A 0 'Steam lobby .* ready, code' 15 'Steam lobby'
-      $m = [regex]::Match((CoopLog $A), 'ready, code (\S+)'); if ($m.Success) { $addr = $m.Groups[1].Value }
+      $sm = [regex]::Match((CoopLog $A), 'ready, code (\S+)'); if ($sm.Success) { $addr = $sm.Groups[1].Value }
     }
     foreach ($opt in $args) { if ("$opt" -match '^addr=(.+)$') { $addr = $Matches[1] } }   # addr=: type another address
     "--- client: Co-op > Join > $addr > Connect"
@@ -220,7 +222,6 @@ try {
       Start-Sleep -Milliseconds 800; Shot $B 'client_openlist'
       $ol = (CoopLog $B) -split "`n" | Select-String 'open games|lobby search'; "  client: $($ol -join ' / ')"
     }
-    if ($args -contains 'recentseed') { KeyP $B '14F'; KeyP $B '0E' 40 }   # v39: the seeded last host filled the field: End, then Backspace
     TgP $B type $addr | Out-Null
     $markB = tgLogSize "tfcoop_$B.log"; $markA = tgLogSize "tfcoop_$A.log"
     KeyP $B enter                          # v18: Enter in the field connects (Tab landed on a LAN row)
@@ -1148,10 +1149,10 @@ try {
 } finally {
   Get-Process -Name Thief1Remastered -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.Id -Force; $_.WaitForExit(10000) | Out-Null }   # closed before the files go (the proxy rewrites local\)
   Start-Sleep -Milliseconds 300
-  Remove-Item "$G\steam_appid.txt", "$G\dxgi.dll", "$SG\tfcoop_nopause.txt", "$SG\tfcoop_aighost.txt" -Force -ErrorAction SilentlyContinue
+  Remove-Item "$G\steam_appid.txt", "$G\dxgi.dll", "$SG\tfcoop_nopause.txt" -Force -ErrorAction SilentlyContinue
   Remove-Item "$G\res", "$G\local" -Recurse -Force -ErrorAction SilentlyContinue
   Remove-Item "$SG\saves\game0020.sav", "$SG\saves\game0021.sav" -Force -ErrorAction SilentlyContinue   # hidden co-op slots (client's copy, host's relay)
-  Remove-Item "$SG\tfcoop_slowsend.txt", "$SG\tfcoop_kit.txt", "$SG\tfcoop_testlink.txt", "$SG\tfcoop_netsim.txt", "$SG\tfcoop_seqwrap.txt", "$SG\tfcoop_noackfix.txt", "$SG\tfcoop_bmseed.txt" -Force -ErrorAction SilentlyContinue
+  Remove-Item "$SG\tfcoop_slowsend.txt", "$SG\tfcoop_kit.txt", "$SG\tfcoop_testlink.txt", "$SG\tfcoop_netsim.txt", "$SG\tfcoop_bmseed.txt" -Force -ErrorAction SilentlyContinue
   if (Test-Path $GEAR) { "gear file at the end:"; Get-Content $GEAR | Select-Object -First 4 }
   if ($hadGear) { Copy-Item $GEARB $GEAR -Force } else { Remove-Item $GEAR -Force -ErrorAction SilentlyContinue }
   if ($hadGearQ) { Copy-Item $GEARQB $GEARQ -Force } else { Remove-Item $GEARQ -Force -ErrorAction SilentlyContinue }

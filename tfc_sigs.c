@@ -4,6 +4,11 @@
 // module's code (one pass over .text for all of them). A pattern has to occur exactly once. The exe's entries are
 // resolved in DllMain; co-op stays off unless every one of them is found. Mission DLL entries (mod 1 = miss05) are
 // resolved when that DLL is loaded.
+// v41: kind 3 entries (OFF_*) are structure offsets read out of the game's own code: an instruction that uses the field
+// (mov eax,[rcx+1CCh]) is found by pattern with the offset's bytes as wildcards, and the value there is what the proxy
+// uses. A game update that changes such a structure moves the value with it, or breaks the pattern: then the offset is
+// missing like an address (co-op off, or only its feature when it is optional), instead of the proxy reading the wrong
+// field.
 
 // (tfc_sigs.h is included at the top of dxgi_proxy.c)
 
@@ -15,10 +20,17 @@ static int SigParse(const char *s, SigPat *p)
     while (s && *s && p->n < 128) {
         while (*s == ' ') s++;
         if (!*s) break;
-        if (s[0] == '?') { p->b[p->n] = 0; p->m[p->n] = 0; s += 2; }
+        // v40 (audit 1.10): two characters per byte, checked (a lone '?' or hex digit at the end stepped past the string)
+        if (!s[1] || (s[2] && s[2] != ' ')) return 0;
+        if (s[0] == '?' && s[1] == '?') { p->b[p->n] = 0; p->m[p->n] = 0; s += 2; }
         else {
             unsigned v = 0;
-            for (int k = 0; k < 2; k++, s++) v = v * 16 + (unsigned)(*s <= '9' ? *s - '0' : (*s | 0x20) - 'a' + 10);
+            for (int k = 0; k < 2; k++, s++) {
+                char c = (char)(*s | 0x20);
+                if (*s >= '0' && *s <= '9') v = v * 16 + (unsigned)(*s - '0');
+                else if (c >= 'a' && c <= 'f') v = v * 16 + (unsigned)(c - 'a' + 10);
+                else return 0;
+            }
             p->b[p->n] = (unsigned char)v; p->m[p->n] = 1;
         }
         p->n++;
@@ -51,9 +63,11 @@ static int SigText(unsigned char *base, unsigned *va, unsigned *size)
     return 0;
 }
 
-// kind 1: RIP-relative (next instruction + disp32); kind 2: an image-base-relative table read, the disp32 is the rva
+// kind 1: RIP-relative (next instruction + disp32); kind 2: an image-base-relative table read, the disp32 is the rva;
+// kind 3 (v41): a structure offset, the signed disp8 / disp32 / imm32 (end = its size) at dispOff
 static unsigned SigData(unsigned char *base, int kind, unsigned at, int dispOff, int end, int addend)
 {
+    if (kind == 3) return end == 1 ? (unsigned)(int)*(signed char *)(base + at + dispOff) : (unsigned)*(int *)(base + at + dispOff);
     int disp = *(int *)(base + at + dispOff);
     return kind == 2 ? (unsigned)disp + (unsigned)addend : (unsigned)((long long)at + end + disp + addend);
 }
@@ -61,8 +75,31 @@ static unsigned SigData(unsigned char *base, int kind, unsigned at, int dispOff,
 static int g_sigsOk;   // 1 when every exe entry was found (optional ones aside)
 
 // v36 (review): entries co-op works without (cosmetic): when one isn't found it stays 0 and is logged, but co-op isn't
-// switched off for it; the code using it checks for 0
-static int SigOptional(const char *name) { return strcmp(name, "RVA_LOCK_KNOB") == 0; }
+// switched off for it; the code using it checks for 0. v40 (audit 1.9): test commands, achievement logging and checks,
+// the verbose ghost table, the partner avatar's motions and poses, the Mods-page pictures - a game update that moves
+// one of them no longer switches co-op off.
+static int SigOptional(const char *name)
+{
+    static const char *const opt[] = {
+        "RVA_LOCK_KNOB",                                                      // the partner's lock knob angle
+        "RVA_FROB_SEND", "RVA_DROP_ITEM",                                     // test commands (tfcoop_frob / tfcoop_drop)
+        "RVA_ACH_UNLOCK", "RVA_ACH_PROGRESS", "RVA_ACH_INCSTAT", "RVA_ACH_SETSTAT",   // achievement log lines
+        "RVA_ACH_REQUEST", "RVA_ACH_SRV_OBJ", "RVA_ACH_MAIN", "RVA_STAT_GET", "RVA_ON_GROUND",   // knockout achievement checks
+        "RVA_GHOST_LOCAL_HASH",                                               // verbose ghost table log
+        "RVA_MOTION_SET", "RVA_MOTION_DB", "RVA_TAG_TYPE", "RVA_MP_REGISTER", "RVA_MP_USED", "RVA_MP_CAP",
+        "RVA_INTARRAY_SIZE", "RVA_MOTSET_SETUP", "RVA_MOTSET_BUILDMAP",       // the partner avatar's own motions
+        "RVA_CREATURE_MGR", "RVA_NEW_COORD", "RVA_CREATURE_MODE", "RVA_GHOST_PLAY", "RVA_CREATURE_ATTACH_REL",   // carried-body pose
+        "RVA_ZIP_LOAD", "RVA_RML_LOADTEX",                                    // Mods-page pictures
+        // v41: structure offsets of the same features
+        "OFF_GSTATE_TURN", "OFF_GSTATE_HEAD",                                 // a climbing avatar faces the ladder
+        "OFF_GHOST_COORD", "OFF_GHOST_MOTION", "OFF_GHOST_SIZE",              // carried-body pose (the stand-in's ghost record)
+        "OFF_CRMGR_INDEX", "OFF_CRMGR_LIST", "OFF_CRMGR_COUNT",
+        "OFF_MDB_NAMES", "OFF_MDB_ACTBITS", "OFF_MDB_RECS", "OFF_MDB_COUNT", "OFF_MDB_ACTORS", "OFF_MDB_TAGDB",   // avatar motions
+        "OFF_MSET_INFO", "OFF_MSET_INFOCOUNT", "OFF_MSET_MAP", "OFF_MSET_MAPCOUNT", "OFF_MSET_HANDLES", "OFF_MSET_HCOUNT", "OFF_MSET_MOTIONS",
+    };
+    for (int i = 0; i < (int)(sizeof opt / sizeof opt[0]); i++) if (strcmp(name, opt[i]) == 0) return 1;
+    return 0;
+}
 
 // Resolves every entry of module mod (0 exe, 1 miss05) loaded at base. Returns the number not found.
 static int SigResolve(unsigned char *base, int mod)
@@ -119,15 +156,19 @@ static int SigResolve(unsigned char *base, int mod)
     for (int i = 0; i < SIG_COUNT; i++) {
         const TfcSig *d = &g_sigDefs[i];
         if (d->mod != mod) continue;
-        if (count[i][0] != 1) { Log("sigs: %s: found %d times%s", d->name, count[i][0], SigOptional(d->name) ? " (optional: co-op goes on without it)" : ""); if (!SigOptional(d->name)) missing++; continue; }
+        if (count[i][0] != 1) { Log("%ssigs: %s: found %d times%s", SigOptional(d->name) ? "" : "ERROR ", d->name, count[i][0], SigOptional(d->name) ? " (optional: co-op goes on without it)" : ""); if (!SigOptional(d->name)) missing++; continue; }
         unsigned v = d->kind == 0 ? found[i][0] + d->off : SigData(base, d->kind, found[i][0], d->dispOff, d->end, d->addend);
-        if (v >= isize) { Log("sigs: %s: %X is outside the module", d->name, v); if (!SigOptional(d->name)) missing++; continue; }
+        if (d->kind == 3 ? (v == 0 || v >= 0x100000) : v >= isize) {   // v41: an offset is never 0 or negative here
+            Log("%ssigs: %s: %X is %s", SigOptional(d->name) ? "" : "ERROR ", d->name, v, d->kind == 3 ? "no plausible structure offset" : "outside the module");
+            if (!SigOptional(d->name)) missing++;
+            continue;
+        }
         if (d->pat2 && count[i][1] == 1) {   // a second reference, if it is still there, has to agree
             unsigned v2 = SigData(base, d->kind, found[i][1], d->dispOff2, d->end2, d->addend);
-            if (v2 != v) { Log("sigs: %s: references disagree (%X / %X)", d->name, v, v2); if (!SigOptional(d->name)) missing++; continue; }
+            if (v2 != v) { Log("%ssigs: %s: references disagree (%X / %X)", SigOptional(d->name) ? "" : "ERROR ", d->name, v, v2); if (!SigOptional(d->name)) missing++; continue; }
         }
         g_rva[i] = v;
-        if (v != d->hint) Log("sigs: %s at %X (was %X in the checked build)", d->name, v, d->hint);
+        if (v != d->hint) Log("sigs: %s %s %X (was %X in the checked build)", d->name, d->kind == 3 ? "is" : "at", v, d->hint);
     }
     Log("sigs: module %d: %s, %d address(es) not found", mod, scanned ? "a hint missed - every pattern searched for" : "all at their hints", missing);
     return missing;

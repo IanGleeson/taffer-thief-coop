@@ -21,21 +21,26 @@ PLAYING
 
   The host clicks Host. With Steam running, Invite Friend opens Steam's
   friends list to send an invite, and the page shows a join code such as
-  K7M2-QX9 (Copy puts it on the clipboard). The code is new every time the
-  host clicks Host. The page also shows the host's address, for players
-  on the same network. "Who can join" on the same page decides whether
-  strangers can find the game: "players you invite or give the code"
-  (the default) keeps it to invites, the code and Steam friends; "anyone,
-  in the open games list" also shows it on every Join page whose player
-  has the same game version and mods, until someone joins. Once the other player has joined, choose a save
+  K7M2-QX9R-4TD5 (Copy puts it on the clipboard). The code is new every
+  time the host clicks Host, and its last five characters are a secret
+  for this game: without them nobody but the host's Steam friends gets
+  in. The page also shows the host's address, for players on the same
+  network; they enter the code as well. "Who can join" on the same page
+  decides whether strangers can find the game: "players you invite or
+  give the code" (the default) keeps it to invites, the code and Steam
+  friends; "anyone, in the open games list" also shows it on every Join
+  page whose player has the same game version and mods, until someone
+  joins, and then no code is needed. Once the other player has joined, choose a save
   with Load Game or start one with New Game, as usual. The other player's
   game loads the same thing by itself.
 
   The other player either accepts the Steam invite (or uses "Join Game" on
   the host in the Steam friends list), which opens the Co-op page and
-  joins by itself, or clicks Join, types the code or the host's address
-  (or picks the host from "Steam friends hosting", "Open games", "On this
-  network" or "Recent") and presses Enter or Connect. Open games come
+  joins by itself, or clicks Join, types the code (and, only to join
+  without Steam, the host's address under it), or picks the host from
+  "Steam friends hosting", "Open games", "On this network" or "Recent",
+  and presses Enter or Connect. A host on this network or a recent one
+  still needs the code, unless the game is listed. Open games come
   from a Steam search every 10 seconds, from anywhere in the world, with
   an estimate of the delay to each. A greyed game can't be joined from
   this PC; click it to see why (usually different mods). Then they stay on the Co-op page
@@ -161,13 +166,16 @@ CONNECTING OVER THE INTERNET
 
   Without Steam (or to use an address anyway): on the same home network the
   host appears under "On this network" (the search uses UDP port 5070), or
-  use the address the host's page shows. Over the internet the host needs
-  one of these:
+  use the address the host's page shows. Either way the other player also
+  enters the host's code; without Steam the host's page shows a short
+  code beside the address for this. Over the internet the host needs one
+  of these:
   - port 5069 forwarded to their PC, both TCP and UDP. If the router
-    allows it (UPnP), the host's game asks for this by itself while
-    hosting and the page shows the public address to give out; Settings
-    can switch that off. Otherwise set the forward up in the router. The
-    other player joins with the host's public address.
+    allows it (UPnP), the host's game can ask for this by itself while
+    hosting: switch on "Ask the router to forward port 5069" in Settings
+    (it is off at first), and the page shows the public address to give
+    out. Otherwise set the forward up in the router. The other player
+    joins with the host's public address and code.
   - a virtual network such as Tailscale or ZeroTier on both PCs. The other
     player joins with the address that program shows for the host's PC.
 

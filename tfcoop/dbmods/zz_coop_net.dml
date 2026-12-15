@@ -77,7 +77,8 @@ CreateArch "MetaProperty" "TFC_UseWatch"
 	}
 }
 
-// v34, tests only (test=usemsgs): logs every message a lock gets while it is used
+// v34, tests only (test=usereal, usekeyc): logs every message a lock or key gets while it is used. Its script
+// TfcMsgProbe is in tests/zz_coop_tests.nut (test installs only): nothing in a release install gets this metaproperty.
 CreateArch "MetaProperty" "TFC_MsgProbe"
 {
 	+ObjProp "Scripts"

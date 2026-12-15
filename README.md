@@ -24,7 +24,7 @@ Experimental. The current version is 0.8.2. Everything has been tested with two 
 
 - Thief: The Dark Project Remastered on Steam, the same game version on both PCs.
 - The same mods on both PCs, in the same order. If anything differs, both players' Co-op pages say which mods differ.
-- Steam running makes joining easiest. Without it, players on the same network find each other by themselves, and over the internet the host forwards port 5069 or both use a virtual network such as Tailscale or ZeroTier.
+- Steam running makes joining easiest. Without it, players on the same network find each other by themselves, and over the internet the host forwards port 5069 (the game can ask the router itself: Settings, off at first) or both use a virtual network such as Tailscale or ZeroTier.
 
 ## Installing
 
@@ -39,7 +39,7 @@ To remove it, delete `dxgi.dll`, the `local` folder and `mods\tfcoop.kpf`.
 Both players open main menu > Co-op.
 
 - **The host** clicks Host. With Steam running, Invite Friend opens Steam's friends list, and the page shows a join code to pass on. Once the other player has joined, the host chooses a save with Load Game or starts with New Game, as usual.
-- **The other player** accepts the Steam invite, or clicks Join and enters the code or the host's address, or picks the host from the lists on the page. Their game then loads whatever the host loads.
+- **The other player** accepts the Steam invite, or clicks Join and enters the code (plus the host's address only to join without Steam), or picks the host from the lists on the page. The code ends in a secret that is new each time the host clicks Host, so only invited players, the host's Steam friends and players with the code get in, unless the host lists the game for anyone. Their game then loads whatever the host loads.
 
 During a mission the host can also load a save, quick load or restart, and the other player's game follows. Only the host can save. To carry on another day, both open the Co-op page, the other player joins, and the host loads the last save. The player README in the download ([tfcoop/README.txt](tfcoop/README.txt)) has the details: the settings, connecting without Steam, and what happens when someone leaves.
 

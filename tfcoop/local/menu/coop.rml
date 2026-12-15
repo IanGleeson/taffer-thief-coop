@@ -28,7 +28,10 @@
                 </coop_now_text>
             </coop_now>
             <coop_join id="coop_join" class="hidden">
-                <coop_label>Host's code or address</coop_label>
+                <!-- v40: the code carries the host's key, so an address join needs it too -->
+                <coop_label>Host's code</coop_label>
+                <input type="text" id="coop_code" maxlength="40" value="" onkeydown="coop.addr_keydown(event)" />
+                <coop_label class="second">Host's address (only to join without Steam)</coop_label>
                 <input type="text" id="coop_addr" maxlength="100" value="" onkeydown="coop.addr_keydown(event)" />
                 <coop_help>Or pick a game below. A Steam invite joins by itself.</coop_help>
             </coop_join>

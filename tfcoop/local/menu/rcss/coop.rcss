@@ -399,6 +399,11 @@ coop_label {
     margin-bottom: 8dp;
 }
 
+/* v40: the address field's label, under the code field */
+coop_label.second {
+    margin-top: 12dp;
+}
+
 coop_join input {
     nav: auto;
     tab-index: auto;

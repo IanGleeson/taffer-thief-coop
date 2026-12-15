@@ -2,6 +2,8 @@
 // checked against 6B1C7F6F (hints = the addresses in that build, tried first).
 // kind 0: code, address = match + off. kind 1: data, address = match + end + disp32 at match + dispOff (+ addend);
 // kind 2: data read image-base-relative ([reg+reg*4+disp32]), address = disp32 at match + dispOff (+ addend);
+// kind 3: a structure offset, the signed disp8/disp32/imm32 at match + dispOff (end = its size, 1 or 4), hint =
+// its value in the checked build; the proxy uses the value read from the code;
 // pat2 (when present) is a second reference that has to agree. at/at2 = where the pattern starts and hint =
 // the address, both in the checked build: tried first, the code is scanned only when they do not match.
 
@@ -27,11 +29,7 @@ enum {
     SIG_RVA_FN_SAVEGAME,
     SIG_RVA_FN_LOADSAVE,
     SIG_RVA_FN_FLUSHPLAYER,
-    SIG_RVA_AIMANAGER,
     SIG_RVA_OBJNET,
-    SIG_RVA_FN_GHOSTLOCAL,
-    SIG_RVA_FN_GHOSTREMOTE,
-    SIG_RVA_FN_GHOSTLOOP,
     SIG_RVA_PLAYER_MODE_PTR,
     SIG_RVA_SIM_TIME_MS,
     SIG_RVA_CONV_START,
@@ -96,7 +94,6 @@ enum {
     SIG_RVA_GHOST_RECV_BODY,
     SIG_RVA_GHOST_REMOTE_HASH,
     SIG_RVA_ACK_COMPARE,
-    SIG_RVA_VERIFYMSG,
     SIG_RVA_ZIP_LOAD,
     SIG_RVA_RML_LOADTEX,
     SIG_RVA_FX_DISPATCH,
@@ -142,6 +139,51 @@ enum {
     SIG_RVA_LOCK_KNOB,
     SIG_RVA_FN_AVATARSLOAD,
     SIG_RVA_FN_ENDACTION,
+    SIG_OFF_NET_PLAYERS,
+    SIG_OFF_NET_MYNUM,
+    SIG_OFF_NET_QUEUE2,
+    SIG_OFF_NET_VT_SEND,
+    SIG_OFF_PMODE_MODE,
+    SIG_OFF_PMODE_FADESTART,
+    SIG_OFF_PMODE_FADERATE,
+    SIG_OFF_KEX_HEAD,
+    SIG_OFF_KEX_TAIL,
+    SIG_OFF_PHYS_SUBCOUNT,
+    SIG_OFF_PHYS_SUBPOS,
+    SIG_OFF_PHYS_SUBOFF,
+    SIG_OFF_PHYS_POS,
+    SIG_OFF_PHYS_ANG,
+    SIG_OFF_PHYS_KIND,
+    SIG_OFF_PHYS_DYN,
+    SIG_OFF_PHYS_DYNPTR,
+    SIG_OFF_PDYN_ROTVEL,
+    SIG_OFF_GHOST_TYPE,
+    SIG_OFF_GHOST_RECV,
+    SIG_OFF_GHOST_MODE,
+    SIG_OFF_GHOST_PRED,
+    SIG_OFF_GHOST_PREDVEL,
+    SIG_OFF_GHOST_PICKED,
+    SIG_OFF_GSTATE_TURN,
+    SIG_OFF_GSTATE_HEAD,
+    SIG_OFF_GHOST_COORD,
+    SIG_OFF_GHOST_MOTION,
+    SIG_OFF_GHOST_SIZE,
+    SIG_OFF_CRMGR_INDEX,
+    SIG_OFF_CRMGR_LIST,
+    SIG_OFF_CRMGR_COUNT,
+    SIG_OFF_MDB_NAMES,
+    SIG_OFF_MDB_ACTBITS,
+    SIG_OFF_MDB_RECS,
+    SIG_OFF_MDB_COUNT,
+    SIG_OFF_MDB_ACTORS,
+    SIG_OFF_MDB_TAGDB,
+    SIG_OFF_MSET_INFO,
+    SIG_OFF_MSET_INFOCOUNT,
+    SIG_OFF_MSET_MAP,
+    SIG_OFF_MSET_MAPCOUNT,
+    SIG_OFF_MSET_HANDLES,
+    SIG_OFF_MSET_HCOUNT,
+    SIG_OFF_MSET_MOTIONS,
     SIG_COUNT
 };
 
@@ -170,11 +212,7 @@ static const TfcSig g_sigDefs[SIG_COUNT] = {
     { "RVA_FN_SAVEGAME", 0, 0, 0, "40 55 56 B8 28 10 00 00 E8 ?? ?? ?? ?? 48 2B E0", 0, 0, 0, 0, 0, 0, 0x43FF20u, 0, 0x43FF20u },
     { "RVA_FN_LOADSAVE", 0, 0, 0, "48 89 5C 24 08 48 89 6C 24 20 56 57 41 56 48 81 EC 60 04 00 00", 0, 0, 0, 0, 0, 0, 0x440EC0u, 0, 0x440EC0u },
     { "RVA_FN_FLUSHPLAYER", 0, 0, 0, "48 8B C4 44 89 40 18 48 89 48 08 41 55 41 57 48 83 EC 58", 0, 0, 0, 0, 0, 0, 0x4ABF30u, 0, 0x4ABF30u },
-    { "RVA_AIMANAGER", 0, 1, 0, "48 8B 05 ?? ?? ?? ?? 33 C9 44 8B 40 60 45 85 C0", 3, 7, 0, "48 89 74 24 38 48 8B 35 ?? ?? ?? ?? 39 5E 60 76 38", 8, 12, 0x5DE02u, 0x334345u, 0x157BCD8u },
     { "RVA_OBJNET", 0, 1, 0, "48 8B 0D ?? ?? ?? ?? 48 8B 01 8B D3 FF 50 40 85 C0 0F 84 ?? ?? ?? ?? 8B CB", 3, 7, 0, "48 8B 0D ?? ?? ?? ?? 48 8B 01 8B D7 FF 50 40 85 C0 74 24", 3, 7, 0x3F03F2u, 0x420903u, 0x19E89F0u },
-    { "RVA_FN_GHOSTLOCAL", 0, 0, 0, "85 C9 0F 88 ?? ?? ?? ?? 48 89 74 24 10 57 48 83 EC 50", 0, 0, 0, 0, 0, 0, 0x18F190u, 0, 0x18F190u },
-    { "RVA_FN_GHOSTREMOTE", 0, 0, 0, "85 C9 0F 88 ?? ?? ?? ?? 48 89 74 24 18 57 48 83 EC 50", 0, 0, 0, 0, 0, 0, 0x18F2D0u, 0, 0x18F2D0u },
-    { "RVA_FN_GHOSTLOOP", 0, 0, 0, "48 89 5C 24 18 48 89 74 24 20 57 48 83 EC 30 0F 29 74 24 20", 0, 0, 0, 0, 0, 0, 0x190100u, 0, 0x190100u },
     { "RVA_PLAYER_MODE_PTR", 0, 1, 0, "48 8B 0D ?? ?? ?? ?? F3 0F 58 C0 48 8B 5C 24 30", 3, 7, 0, "48 8B 05 ?? ?? ?? ?? 83 78 24 07 75 23 66 0F 1F 84 00 00 00 00 00", 3, 7, 0x160DF2u, 0x16DB0Au, 0xF721D00u },
     { "RVA_SIM_TIME_MS", 0, 1, 0, "48 8B 05 ?? ?? ?? ?? 85 C9 74 04 3B C1 76 19 83 4B 70 02", 3, 7, 0, "8B 05 ?? ?? ?? ?? 48 8D 0D ?? ?? ?? ?? BD FF FF FF FF", 2, 6, 0x5DEADu, 0x18F363u, 0x19DE0C0u },
     { "RVA_CONV_START", 0, 0, 0, "48 89 5C 24 08 48 89 6C 24 10 56 57 41 54 41 56 41 57 48 83 EC 30 44 8B E2", 0, 0, 0, 0, 0, 0, 0x3D4F70u, 0, 0x3D4F70u },
@@ -239,7 +277,6 @@ static const TfcSig g_sigDefs[SIG_COUNT] = {
     { "RVA_GHOST_RECV_BODY", 0, 0, 0, "48 8B C4 53 56 41 56 41 57 48 83 EC 58 4C 63 F9", 0, 0, 0, 0, 0, 0, 0x192308u, 0, 0x192308u },
     { "RVA_GHOST_REMOTE_HASH", 0, 1, 0, "48 8D 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B 45 90 48 85 C0 0F 84 ?? ?? ?? ?? 4C 39 30", 3, 7, 0, "48 8D 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B 45 90 48 85 C0 74 05", 3, 7, 0x4471Cu, 0x44A1Du, 0x19C9220u },
     { "RVA_ACK_COMPARE", 0, 0, 0, "66 41 3B CE 0F 87 ?? ?? ?? ?? 83 FA 01 73 53 41 B9 47 05 00 00", 0, 0, 0, 0, 0, 0, 0x10F049u, 0, 0x10F049u },
-    { "RVA_VERIFYMSG", 0, 0, 0, "48 89 5C 24 10 48 89 74 24 18 55 57 41 54 41 56 41 57 48 8B EC 48 83 EC 70 49 8B F8", 0, 0, 0, 0, 0, 0, 0x1104E0u, 0, 0x1104E0u },
     { "RVA_ZIP_LOAD", 0, 0, 0, "48 89 4C 24 08 56 57 41 56 48 81 EC D0 02 00 00", 0, 0, 0, 0, 0, 0, 0x49E070u, 0, 0x49E070u },
     { "RVA_RML_LOADTEX", 0, 0, 0, "48 89 5C 24 08 55 56 57 41 54 41 55 41 56 41 57 48 8D AC 24 50 F9 FF FF", 0, 0, 0, 0, 0, 0, 0x5B1FA0u, 0, 0x5B1FA0u },
     { "RVA_FX_DISPATCH", 0, 0, 0, "48 89 5C 24 10 48 89 6C 24 18 48 89 74 24 20 57 41 56 41 57 48 83 EC 30 4D 8B F9", 0, 0, 0, 0, 0, 0, 0x3A2610u, 0, 0x3A2610u },
@@ -285,6 +322,51 @@ static const TfcSig g_sigDefs[SIG_COUNT] = {
     { "RVA_LOCK_KNOB", 0, 0, 0, "40 56 48 83 EC 40 8B F1 0F 29 74 24 30 48 8B 0D ?? ?? ?? ??", 0, 0, 0, 0, 0, 0, 0x471E80u, 0, 0x471E80u },
     { "RVA_FN_AVATARSLOAD", 0, 0, 0, "48 8B C4 48 89 58 08 44 89 40 18 55 56 57 41 54 41 55 41 56 41 57 48 8D 68 A1", 0, 0, 0, 0, 0, 0, 0x4AC500u, 0, 0x4AC500u },
     { "RVA_FN_ENDACTION", 0, 0, 0, "48 89 5C 24 08 57 48 83 EC 20 48 63 F9 48 8B 0D ?? ?? ?? ??", 0, 0, 0, 0, 0, 0, 0x439870u, 0, 0x439870u },
+    { "OFF_NET_PLAYERS", 0, 3, 0, "83 3D ?? ?? ?? ?? 00 74 07 8B 81 ?? ?? ?? ?? C3", 11, 4, 0, 0, 0, 0, 0x4ADB29u, 0, 0x1CCu },
+    { "OFF_NET_MYNUM", 0, 3, 0, "83 3D ?? ?? ?? ?? 00 B8 01 00 00 00 74 06 8B 81 ?? ?? ?? ??", 16, 4, 0, 0, 0, 0, 0x4ADB40u, 0, 0x200u },
+    { "OFF_NET_QUEUE2", 0, 3, 0, "48 8B 9F ?? ?? ?? ?? 48 85 DB 74 20 66 66 0F 1F 84 00 00 00 00 00", 3, 4, 0, "48 8B 9F ?? ?? ?? ?? 48 85 DB 74 21 66 66 66 0F 1F 84 00 00 00 00 00", 3, 4, 0x4AD27Au, 0x4AD2F9u, 0x2F0u },
+    { "OFF_NET_VT_SEND", 0, 3, 0, "FF 90 ?? ?? ?? ?? EB 83 48 8B CF E8 ?? ?? ?? ??", 2, 4, 0, 0, 0, 0, 0x4AD2ACu, 0, 0x198u },
+    { "OFF_PMODE_MODE", 0, 3, 0, "8B 14 90 89 51 0C 80 7B 4E 00 75 05 E8 ?? ?? ?? ?? 8B 43 24 89 7B ??", 22, 1, 0, 0, 0, 0, 0x1A2106u, 0, 0x24u },
+    { "OFF_PMODE_FADESTART", 0, 3, 0, "41 8B 4A ?? 2B C1 0F 2F CF F3 48 0F 2A C0 F3 0F 59 C1", 3, 1, 0, 0, 0, 0, 0x571C11u, 0, 0x40u },
+    { "OFF_PMODE_FADERATE", 0, 3, 0, "F3 41 0F 10 4A ?? 0F 2E CF 7A 06 0F 84 ?? ?? ?? ??", 5, 1, 0, 0, 0, 0, 0x571BF7u, 0, 0x44u },
+    { "OFF_KEX_HEAD", 0, 3, 0, "48 89 98 ?? ?? ?? ?? 48 8B 88 48 00 01 00 48 85 C9", 3, 4, 0, 0, 0, 0, 0x1406C1u, 0, 0x10040u },
+    { "OFF_KEX_TAIL", 0, 3, 0, "48 89 98 ?? ?? ?? ?? EB 66 48 8D 05 ?? ?? ?? ??", 3, 4, 0, 0, 0, 0, 0x1406D8u, 0, 0x10048u },
+    { "OFF_PHYS_SUBCOUNT", 0, 3, 0, "44 39 42 ?? 0F 8E ?? ?? ?? ?? 8B 7C 24 28 33 C9", 3, 1, 0, 0, 0, 0, 0x1A31BEu, 0, 0x1Cu },
+    { "OFF_PHYS_SUBPOS", 0, 3, 0, "0F 84 ?? ?? ?? ?? 48 8B 82 ?? ?? ?? ?? 45 33 C0", 9, 4, 0, 0, 0, 0, 0x1A317Eu, 0, 0x11Cu },
+    { "OFF_PHYS_SUBOFF", 0, 3, 0, "48 8B 82 ?? ?? ?? ?? F2 41 0F 11 14 01 41 89 7C 01 08", 3, 4, 0, 0, 0, 0, 0x1A31E0u, 0, 0x124u },
+    { "OFF_PHYS_POS", 0, 3, 0, "F2 0F 11 4B ?? F2 0F 11 4B 74 F2 0F 11 4B 5C 44 89 5B 4C", 4, 1, 0, "F2 0F 10 43 ?? F3 0F 10 1D ?? ?? ?? ?? F3 0F 10 15 ?? ?? ?? ??", 4, 1, 0x1A327Cu, 0x5102FBu, 0x44u },
+    { "OFF_PHYS_ANG", 0, 3, 0, "0F B7 43 ?? 66 0F 6E C0 48 8B 45 20 0F 5B C0 F3 0F 59 C3 F3 0F 59 C2 F3 0F 11 40 0C", 3, 1, 0, 0, 0, 0, 0x51031Au, 0, 0x54u },
+    { "OFF_PHYS_KIND", 0, 3, 0, "48 8B 83 ?? ?? ?? ?? 0F 5B C0 83 38 03 0F 5A C8", 3, 4, 0, 0, 0, 0, 0x1A3335u, 0, 0xE8u },
+    { "OFF_PHYS_DYN", 0, 3, 0, "48 81 C3 ?? ?? ?? ?? EB 07 48 8B 9B 1C 02 00 00", 3, 4, 0, 0, 0, 0, 0x1A335Bu, 0, 0x154u },
+    { "OFF_PHYS_DYNPTR", 0, 3, 0, "48 8B 9B ?? ?? ?? ?? F3 0F 11 73 48 33 C0 F3 0F 11 7B 4C", 3, 4, 0, 0, 0, 0, 0x1A3364u, 0, 0x21Cu },
+    { "OFF_PDYN_ROTVEL", 0, 3, 0, "F3 0F 11 73 ?? 33 C0 F3 0F 11 7B 4C F3 0F 59 F6", 4, 1, 0, 0, 0, 0, 0x1A336Bu, 0, 0x48u },
+    { "OFF_GHOST_TYPE", 0, 3, 0, "8B 47 ?? 4C 8D 05 ?? ?? ?? ?? 0F B6 57 2C 83 E0 03", 2, 1, 0, 0, 0, 0, 0x193E56u, 0, 0x8u },
+    { "OFF_GHOST_RECV", 0, 3, 0, "F2 0F 10 47 ?? F2 0F 11 06 8B 47 14 89 46 08 0F 10 06", 4, 1, 0, "0F 10 47 ?? 0F 10 4F 1C 0F 11 47 3C 0F 10 47 2C", 3, 1, 0x1924CEu, 0x192587u, 0xCu },
+    { "OFF_GHOST_MODE", 0, 3, 0, "0F B6 57 ?? 83 E0 03 3C 03 75 36 8D 42 FF 83 F8 06", 3, 1, 0, "88 47 ?? B8 00 02 00 00 66 85 46 1E 75 09 0F B6 47 5D", 2, 1, 0x193E60u, 0x192541u, 0x2Cu },
+    { "OFF_GHOST_PRED", 0, 3, 0, "0F 11 47 ?? 0F 10 47 2C 0F 11 4F 4C 0F 11 47 5C", 3, 1, 0, 0, 0, 0, 0x19258Fu, 0, 0x3Cu },
+    { "OFF_GHOST_PREDVEL", 0, 3, 0, "F2 0F 10 57 ?? 8B 47 50 0F 10 47 0C 0F 10 4F 1C", 4, 1, 0, "F2 0F 11 57 ?? 89 47 50 48 8B 8C 24 A0 00 00 00", 4, 1, 0x19257Fu, 0x1925A5u, 0x48u },
+    { "OFF_GHOST_PICKED", 0, 3, 0, "0F B6 47 ?? 3C 0E 74 09 3C 0F 74 05 40 B6 0E EB 15", 3, 1, 0, "40 88 77 ?? 48 8B C3 48 83 C4 20 41 5E 5F 5E 5D", 3, 1, 0x193E87u, 0x19400Au, 0x7Cu },
+    { "OFF_GSTATE_TURN", 0, 3, 0, "0F BF 4B ?? F3 41 0F 2C C1 0F AF C8 B8 D3 4D 62 10", 3, 1, 0, 0, 0, 0, 0x191EFDu, 0, 0x1Au },
+    { "OFF_GSTATE_HEAD", 0, 3, 0, "66 01 53 ?? 4C 8D 9C 24 C0 00 00 00 F2 0F 11 03", 3, 1, 0, 0, 0, 0, 0x191F1Au, 0, 0x1Cu },
+    { "OFF_GHOST_COORD", 0, 3, 0, "49 8B 7F ?? 48 8B 1F 48 8B CF FF 53 50 4C 8D 45 87", 3, 1, 0, 0, 0, 0, 0x193A23u, 0, 0x70u },
+    { "OFF_GHOST_MOTION", 0, 3, 0, "C7 43 ?? FF FF FF FF 89 3B E8 ?? ?? ?? ?? 48 8B CB", 2, 1, 0, 0, 0, 0, 0x18F390u, 0, 0x78u },
+    { "OFF_GHOST_SIZE", 0, 3, 0, "BA ?? ?? ?? ?? E8 ?? ?? ?? ?? 33 D2 41 B8 E8 00 00 00 48 8B C8 48 8B D8 E8 ?? ?? ?? ?? 8B 05 ?? ?? ?? ??", 1, 4, 0, 0, 0, 0, 0x18F346u, 0, 0xE8u },
+    { "OFF_CRMGR_INDEX", 0, 3, 0, "48 8B 81 ?? ?? ?? ?? 4C 63 04 B8 45 85 C0 0F 8E ?? ?? ?? ??", 3, 4, 0, 0, 0, 0, 0x405A8u, 0, 0x168u },
+    { "OFF_CRMGR_LIST", 0, 3, 0, "48 8B 81 ?? ?? ?? ?? 4E 8B 04 C0 49 8B 58 08 48 85 DB", 3, 4, 0, "48 8B 88 ?? ?? ?? ?? 48 8B 34 F9 48 85 F6 74 66", 3, 4, 0x405BCu, 0x41487u, 0x148u },
+    { "OFF_CRMGR_COUNT", 0, 3, 0, "4C 63 A0 ?? ?? ?? ?? 4D 85 E4 0F 8E ?? ?? ?? ??", 3, 4, 0, 0, 0, 0, 0x41463u, 0, 0x150u },
+    { "OFF_MDB_NAMES", 0, 3, 0, "48 8D 4B ?? 44 8B C0 E8 ?? ?? ?? ?? 48 8B 5C 24 50", 3, 1, 0, 0, 0, 0, 0x52F0Du, 0, 0x40u },
+    { "OFF_MDB_ACTBITS", 0, 3, 0, "48 8D 53 ?? 48 8B 01 FF 50 38 48 8B 07 48 8D 54 24 30", 3, 1, 0, 0, 0, 0, 0x52DDEu, 0, 0x78u },
+    { "OFF_MDB_RECS", 0, 3, 0, "48 8B 9B ?? ?? ?? ?? 48 03 D9 48 8D 45 D7 48 3B D8", 3, 4, 0, 0, 0, 0, 0x53186u, 0, 0x98u },
+    { "OFF_MDB_COUNT", 0, 3, 0, "44 8B AB ?? ?? ?? ?? 44 89 6D E3 41 8D 55 01 48 8D 8B 98 00 00 00", 3, 4, 0, 0, 0, 0, 0x5315Cu, 0, 0xA0u },
+    { "OFF_MDB_ACTORS", 0, 3, 0, "41 3B 8C 24 ?? ?? ?? ?? 0F 8D ?? ?? ?? ?? 41 83 7E 10 00", 4, 4, 0, 0, 0, 0, 0x52FF3u, 0, 0xA4u },
+    { "OFF_MDB_TAGDB", 0, 3, 0, "48 8B 8B ?? ?? ?? ?? 48 8B 01 81 FA 80 69 67 FF", 3, 4, 0, "48 8B 8B ?? ?? ?? ?? 48 8D 53 78 48 8B 01 FF 50 38", 3, 4, 0x52EE3u, 0x52DD7u, 0xA8u },
+    { "OFF_MSET_INFO", 0, 3, 0, "48 8B 46 ?? 48 8D 14 C8 48 8D 45 97 48 3B D0 74 11", 3, 1, 0, 0, 0, 0, 0x56D39u, 0, 0x8u },
+    { "OFF_MSET_INFOCOUNT", 0, 3, 0, "44 39 7E ?? 74 14 41 8B D7 48 8D 4E 08 E8 ?? ?? ?? ??", 3, 1, 0, "44 89 7E ?? 44 8B 7D 67 33 DB 8B FB 45 85 FF 74 4B", 3, 1, 0x56CF4u, 0x56D06u, 0x10u },
+    { "OFF_MSET_MAP", 0, 3, 0, "48 8B 47 ?? 48 8D 0C A8 48 8D 44 24 20 48 3B C8", 3, 1, 0, "48 8B 47 ?? 8B 4F 28 FF C9 48 8D 14 A8 48 8D 44 24 24", 3, 1, 0x56BBBu, 0x56C02u, 0x14u },
+    { "OFF_MSET_MAPCOUNT", 0, 3, 0, "39 5F ?? 74 0E 8B D3 48 8D 4F 14 E8 ?? ?? ?? ??", 2, 1, 0, "E8 ?? ?? ?? ?? 89 5F ?? 33 F6 85 DB 0F 8E ?? ?? ?? ??", 7, 1, 0x56B17u, 0x56B22u, 0x1Cu },
+    { "OFF_MSET_HANDLES", 0, 3, 0, "48 8B 47 ?? 89 34 88 48 8B 47 14 8B 4F 28 FF C9", 3, 1, 0, 0, 0, 0, 0x56BFBu, 0, 0x20u },
+    { "OFF_MSET_HCOUNT", 0, 3, 0, "8B 57 ?? 48 8D 4F 20 FF C2 E8 ?? ?? ?? ?? 8B 4F 28", 2, 1, 0, "89 47 ?? 48 8B 47 20 89 34 88 48 8B 47 14 8B 4F 28", 2, 1, 0x56BE4u, 0x56BF8u, 0x28u },
+    { "OFF_MSET_MOTIONS", 0, 3, 0, "48 8B 87 ?? ?? ?? ?? 49 83 7C 06 68 00 75 1A 48 8B 47 14", 3, 4, 0, 0, 0, 0, 0x56BACu, 0, 0xB4u },
 };
 
 static unsigned g_rva[SIG_COUNT];
@@ -310,11 +392,7 @@ static unsigned g_rva[SIG_COUNT];
 #define RVA_FN_SAVEGAME (g_rva[SIG_RVA_FN_SAVEGAME])
 #define RVA_FN_LOADSAVE (g_rva[SIG_RVA_FN_LOADSAVE])
 #define RVA_FN_FLUSHPLAYER (g_rva[SIG_RVA_FN_FLUSHPLAYER])
-#define RVA_AIMANAGER (g_rva[SIG_RVA_AIMANAGER])
 #define RVA_OBJNET (g_rva[SIG_RVA_OBJNET])
-#define RVA_FN_GHOSTLOCAL (g_rva[SIG_RVA_FN_GHOSTLOCAL])
-#define RVA_FN_GHOSTREMOTE (g_rva[SIG_RVA_FN_GHOSTREMOTE])
-#define RVA_FN_GHOSTLOOP (g_rva[SIG_RVA_FN_GHOSTLOOP])
 #define RVA_PLAYER_MODE_PTR (g_rva[SIG_RVA_PLAYER_MODE_PTR])
 #define RVA_SIM_TIME_MS (g_rva[SIG_RVA_SIM_TIME_MS])
 #define RVA_CONV_START (g_rva[SIG_RVA_CONV_START])
@@ -379,7 +457,6 @@ static unsigned g_rva[SIG_COUNT];
 #define RVA_GHOST_RECV_BODY (g_rva[SIG_RVA_GHOST_RECV_BODY])
 #define RVA_GHOST_REMOTE_HASH (g_rva[SIG_RVA_GHOST_REMOTE_HASH])
 #define RVA_ACK_COMPARE (g_rva[SIG_RVA_ACK_COMPARE])
-#define RVA_VERIFYMSG (g_rva[SIG_RVA_VERIFYMSG])
 #define RVA_ZIP_LOAD (g_rva[SIG_RVA_ZIP_LOAD])
 #define RVA_RML_LOADTEX (g_rva[SIG_RVA_RML_LOADTEX])
 #define RVA_FX_DISPATCH (g_rva[SIG_RVA_FX_DISPATCH])
@@ -425,3 +502,48 @@ static unsigned g_rva[SIG_COUNT];
 #define RVA_LOCK_KNOB (g_rva[SIG_RVA_LOCK_KNOB])
 #define RVA_FN_AVATARSLOAD (g_rva[SIG_RVA_FN_AVATARSLOAD])
 #define RVA_FN_ENDACTION (g_rva[SIG_RVA_FN_ENDACTION])
+#define OFF_NET_PLAYERS (g_rva[SIG_OFF_NET_PLAYERS])
+#define OFF_NET_MYNUM (g_rva[SIG_OFF_NET_MYNUM])
+#define OFF_NET_QUEUE2 (g_rva[SIG_OFF_NET_QUEUE2])
+#define OFF_NET_VT_SEND (g_rva[SIG_OFF_NET_VT_SEND])
+#define OFF_PMODE_MODE (g_rva[SIG_OFF_PMODE_MODE])
+#define OFF_PMODE_FADESTART (g_rva[SIG_OFF_PMODE_FADESTART])
+#define OFF_PMODE_FADERATE (g_rva[SIG_OFF_PMODE_FADERATE])
+#define OFF_KEX_HEAD (g_rva[SIG_OFF_KEX_HEAD])
+#define OFF_KEX_TAIL (g_rva[SIG_OFF_KEX_TAIL])
+#define OFF_PHYS_SUBCOUNT (g_rva[SIG_OFF_PHYS_SUBCOUNT])
+#define OFF_PHYS_SUBPOS (g_rva[SIG_OFF_PHYS_SUBPOS])
+#define OFF_PHYS_SUBOFF (g_rva[SIG_OFF_PHYS_SUBOFF])
+#define OFF_PHYS_POS (g_rva[SIG_OFF_PHYS_POS])
+#define OFF_PHYS_ANG (g_rva[SIG_OFF_PHYS_ANG])
+#define OFF_PHYS_KIND (g_rva[SIG_OFF_PHYS_KIND])
+#define OFF_PHYS_DYN (g_rva[SIG_OFF_PHYS_DYN])
+#define OFF_PHYS_DYNPTR (g_rva[SIG_OFF_PHYS_DYNPTR])
+#define OFF_PDYN_ROTVEL (g_rva[SIG_OFF_PDYN_ROTVEL])
+#define OFF_GHOST_TYPE (g_rva[SIG_OFF_GHOST_TYPE])
+#define OFF_GHOST_RECV (g_rva[SIG_OFF_GHOST_RECV])
+#define OFF_GHOST_MODE (g_rva[SIG_OFF_GHOST_MODE])
+#define OFF_GHOST_PRED (g_rva[SIG_OFF_GHOST_PRED])
+#define OFF_GHOST_PREDVEL (g_rva[SIG_OFF_GHOST_PREDVEL])
+#define OFF_GHOST_PICKED (g_rva[SIG_OFF_GHOST_PICKED])
+#define OFF_GSTATE_TURN (g_rva[SIG_OFF_GSTATE_TURN])
+#define OFF_GSTATE_HEAD (g_rva[SIG_OFF_GSTATE_HEAD])
+#define OFF_GHOST_COORD (g_rva[SIG_OFF_GHOST_COORD])
+#define OFF_GHOST_MOTION (g_rva[SIG_OFF_GHOST_MOTION])
+#define OFF_GHOST_SIZE (g_rva[SIG_OFF_GHOST_SIZE])
+#define OFF_CRMGR_INDEX (g_rva[SIG_OFF_CRMGR_INDEX])
+#define OFF_CRMGR_LIST (g_rva[SIG_OFF_CRMGR_LIST])
+#define OFF_CRMGR_COUNT (g_rva[SIG_OFF_CRMGR_COUNT])
+#define OFF_MDB_NAMES (g_rva[SIG_OFF_MDB_NAMES])
+#define OFF_MDB_ACTBITS (g_rva[SIG_OFF_MDB_ACTBITS])
+#define OFF_MDB_RECS (g_rva[SIG_OFF_MDB_RECS])
+#define OFF_MDB_COUNT (g_rva[SIG_OFF_MDB_COUNT])
+#define OFF_MDB_ACTORS (g_rva[SIG_OFF_MDB_ACTORS])
+#define OFF_MDB_TAGDB (g_rva[SIG_OFF_MDB_TAGDB])
+#define OFF_MSET_INFO (g_rva[SIG_OFF_MSET_INFO])
+#define OFF_MSET_INFOCOUNT (g_rva[SIG_OFF_MSET_INFOCOUNT])
+#define OFF_MSET_MAP (g_rva[SIG_OFF_MSET_MAP])
+#define OFF_MSET_MAPCOUNT (g_rva[SIG_OFF_MSET_MAPCOUNT])
+#define OFF_MSET_HANDLES (g_rva[SIG_OFF_MSET_HANDLES])
+#define OFF_MSET_HCOUNT (g_rva[SIG_OFF_MSET_HCOUNT])
+#define OFF_MSET_MOTIONS (g_rva[SIG_OFF_MSET_MOTIONS])

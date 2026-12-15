@@ -12,7 +12,8 @@
     "skin": "How you look to the other player. This is your own choice. \"garrett\", \"thief\", \"guard\", \"bafford\", \"mage\" or \"hammer\".",
     "colour": "The colour of your outfit: \"original\", \"red\", \"blue\", \"green\" or \"grey\". Bafford's guard has no other colours, the Hammerite no red.",
     "shareSettings": "Host's choice. \"on\": the other player uses your settings files for the other mods (tp_shop.json, tp_tools.json and the rest), so both games' shops and items match. \"off\": each player uses their own.",
-    "confirmLoad": "Host's choice. When the host loads a save or quick loads during a mission, the other player's game loads it too. \"on\": the game asks first (for quick load, press it again within 3 seconds). \"off\": it loads straight away, as in the original game."
+    "confirmLoad": "Host's choice. When the host loads a save or quick loads during a mission, the other player's game loads it too. \"on\": the game asks first (for quick load, press it again within 3 seconds). \"off\": it loads straight away, as in the original game.",
+    "upnp": "Host's choice (also on the Co-op page's Settings). \"on\": while hosting, the game asks the router to forward port 5069 to this PC, so players outside your network can join by address. \"off\": no forward. The code and Steam invites work either way."
   },
   "settings": {
     "onDeath": "endMission",
@@ -26,6 +27,7 @@
     "skin": "garrett",
     "colour": "original",
     "shareSettings": "on",
-    "confirmLoad": "off"
+    "confirmLoad": "off",
+    "upnp": "off"
   }
 }

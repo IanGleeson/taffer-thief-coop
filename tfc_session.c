@@ -36,12 +36,14 @@
 #include <shlobj.h>
 #include <knownfolders.h>
 #include <time.h>
+#include <bcrypt.h>
+#pragma comment(lib, "bcrypt.lib")   // v40: the join key
 #pragma comment(lib, "ws2_32.lib")
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "user32.lib")
 
-#define TFC_PROTO        5   // v27: M_CFG (an older proxy would drop it without a word); v28: its 0xFFFF "not shared" count; v37: M_RELOAD
+#define TFC_PROTO        6   // v27: M_CFG; v28: its 0xFFFF "not shared" count; v37: M_RELOAD; v40: the join key (hello, tunnel HELLO, codes, LAN answer)
 #define TFC_PORT         5069
 #define TFC_LAN_PORT     5070
 #define TFC_COOP_SLOT    20
@@ -49,12 +51,14 @@
 #define TFC_MAX_MSG      (64u << 20)   // a save is about 2.5 MB; refuse anything absurd
 #define TFC_RECENT       5
 #define TFC_LAN_MAX      8
+#define TFC_KEY_LEN      5    // v40: the host's join key, base32 (25 bits; a wrong guess costs a second, see KeyFailRecent / g_keyFailAt)
+#define TFC_LOOT_MAX     100000   // v40: a partner's loot figure above this (or below 0) is refused
 
-enum { M_HELLO = 1, M_START_SAVE = 2, M_START_MISSION = 3, M_READY = 4, M_BYE = 5, M_PING = 6, M_END = 7,
+enum { M_HELLO = 1, M_START_SAVE = 2, /* 3 was M_START_MISSION, never sent (v40: removed) */ M_READY = 4, M_BYE = 5, M_PING = 6, M_END = 7,
        M_STATE = 8, M_NOTE = 9, M_PONG = 10, M_INFO = 11, M_SETTINGS = 12, M_LOOT = 13,
        M_LOOTLIVE = 14, M_FRESH = 15, M_GEAR = 16, M_GEARLOAD = 17, M_SHOP = 18, M_STATS = 19,
        M_STIM = 20, M_CREDIT = 21,
-       M_BUSY = 22,       // v19 host -> a second joiner: already playing with someone (text)
+       M_BUSY = 22,       // v19 host -> a second joiner: already playing with someone (text); v40: or a wrong key
        M_LOADFAIL = 23,   // v19 client -> host: the save couldn't be stored or loaded (text)
        M_CFG = 24,        // v27 host -> client: the host's tp_*.json settings files (see CfgSend)
        M_RELOAD = 25 };   // v37 host -> client: int 1 = the host loads a save, 2 = restarts the mission, during a co-op mission
@@ -78,6 +82,8 @@ static struct {
     char addrs[256];     // host: this PC's IPv4 addresses
     char myName[64], peerName[64], peerAddr[64];
     char via[8];         // v18: how the partner is linked: direct / steam / test
+    char hostKey[8];     // v40 host: this session's join key (new at every Host; the end of the code)
+    char joinKey[8];     // v40 client: the key we join with (from the code, an invite or the code field)
     int peer;            // TCP partner connected and handshake passed
     int pingMs;          // -1 unknown
     int pingLow[3];      // v22: the last three round trips (the resend timer takes the lowest: a stall isn't the line)
@@ -130,12 +136,13 @@ static struct {
     char shopOut[4096]; int reqShop;   // batch D: a queue of lines (one buy or sell-back each)
     char *gearOut; int reqGear;           // v12 client: our gear for the host's saves
     char *partnerGear;                    // v12 host: the client's latest gear
+    char partnerGearName[64];             // v41 host: whose gear that is (kept over a disconnect; see PartnerStateReset)
     int myWhere;                          // v13: 3 = in our own briefing/shop (reported as state 3); 4 = watching the campaign ending (state 6)
     int finalMission;                     // the mission being played ends the campaign (its MISSFLAG.STR flags hold "end")
     char partnerFile[96];                 // v13: what tfcoop_partner_p<N>.txt last said
     struct { char addr[128]; char name[64]; } recent[TFC_RECENT];
     int nRecent;
-    struct { char addr[64]; char name[64]; int port, busy; ULONGLONG seen; } lan[TFC_LAN_MAX];
+    struct { char addr[64]; char name[64]; int port, busy, open; ULONGLONG seen; } lan[TFC_LAN_MAX];   // v40 open: listed, no code needed
     int nLan, scanning;
     int stateSeq;
     // requests from the game thread (console commands)
@@ -143,7 +150,7 @@ static struct {
     int reqHost, reqJoin, reqLeave, reqStart, reqEnd, reqInfo, reqSettings;   // reqEnd: 1 mission failed, 2 complete
     int reqLoadFail;   // v19 client: the menu couldn't load the host's save
     int reqDrop;       // v20: the game thread gave up on a partner whose load never finished
-    char joinAddr[128];
+    char joinAddr[160];   // v41: "<address up to 100> <code up to 40>" from the menu
     char startSpec[64];
     int dirty;
 } S;
@@ -270,6 +277,19 @@ static char g_cfgNames[CFG_MAX_FILES * 50];   // client: the names in the curren
 static int g_cfgActive;                       // client: a set is in place (it may hold no files: the host has none)
 static ULONGLONG g_cfgBeat;
 
+// v40: name is one whole line of the "\n"-separated list (a substring match let "tp_x.json" keep "tp_tp_x.json")
+static int ListHasLine(const char *list, const char *name)
+{
+    size_t k = strlen(name);
+    for (const char *p = list; p && *p; ) {
+        const char *e = strchr(p, '\n');
+        size_t len = e ? (size_t)(e - p) : strlen(p);
+        if (len == k && strncmp(p, name, k) == 0) return 1;
+        p = e ? e + 1 : NULL;
+    }
+    return 0;
+}
+
 // keep: a "\n"-separated list of names whose tfcoop_cfg_<name> stays (NULL: remove the whole set, list too)
 static void CfgClearExcept(const char *keep)
 {
@@ -281,9 +301,7 @@ static void CfgClearExcept(const char *keep)
         do {
             if (keep) {
                 if (_stricmp(fd.cFileName, "tfcoop_cfg.txt") == 0) continue;
-                const char *n = fd.cFileName + 11;   // after "tfcoop_cfg_"
-                char line[80]; _snprintf_s(line, sizeof line, _TRUNCATE, "%s\n", n);
-                if (strncmp(fd.cFileName, "tfcoop_cfg_", 11) == 0 && strstr(keep, line)) continue;
+                if (strncmp(fd.cFileName, "tfcoop_cfg_", 11) == 0 && ListHasLine(keep, fd.cFileName + 11)) continue;   // after "tfcoop_cfg_"
             }
             char f[MAX_PATH]; _snprintf_s(f, sizeof f, _TRUNCATE, "%s\\%s", g_savedGames, fd.cFileName); DeleteFileA(f);
         } while (FindNextFileA(fh, &fd));
@@ -358,9 +376,9 @@ static void CfgReceive(const char *p, unsigned len)   // client
     if (len < 2) return;
     unsigned short count; memcpy(&count, p, 2);
     if (count == 0xFFFF) { CfgClear(); Log("session: the host doesn't share its settings files: ours apply"); return; }
-    unsigned pos = 2;
+    unsigned pos = 2, i;
     g_cfgNames[0] = 0;   // the new set: its files are written over the old ones, then the list, then the rest go
-    for (unsigned i = 0; i < count && i < CFG_MAX_FILES; i++) {
+    for (i = 0; i < count && i < CFG_MAX_FILES; i++) {
         if (pos + 1 > len) break;
         unsigned nl = (unsigned char)p[pos++];
         if (nl == 0 || nl > 48 || pos + nl + 4 > len) break;
@@ -371,6 +389,11 @@ static void CfgReceive(const char *p, unsigned len)   // client
         char path[MAX_PATH]; _snprintf_s(path, sizeof path, _TRUNCATE, "%s\\tfcoop_cfg_%s", g_savedGames, name);
         if (WriteWholeFile(path, p + pos, size)) { strcat_s(g_cfgNames, sizeof g_cfgNames, name); strcat_s(g_cfgNames, sizeof g_cfgNames, "\n"); }
         pos += size;
+    }
+    if (i != count) {   // v40: a broken set is not used at all (half of the host's files would mix with ours)
+        Log("session: ERROR the host's settings files arrived broken (%u of %u read) - ours apply", i, (unsigned)count);
+        CfgClear();
+        return;
     }
     g_cfgActive = 1;
     CfgWriteList();
@@ -528,7 +551,7 @@ static void SettingsLoad(void)   // session thread, at start
     strcpy_s(S.dist, sizeof S.dist, "on");
     strcpy_s(S.skin, sizeof S.skin, "garrett");
     strcpy_s(S.colour, sizeof S.colour, "original");
-    strcpy_s(S.upnp, sizeof S.upnp, "on");
+    strcpy_s(S.upnp, sizeof S.upnp, "off");   // v40: off unless the host turns it on (the code and invites need no open port)
     strcpy_s(S.share, sizeof S.share, "on");
     strcpy_s(S.listing, sizeof S.listing, "unlisted");   // v29: code and invites only, unless the host lists it
     strcpy_s(S.confirm, sizeof S.confirm, "off");        // v37: a host's load during a mission goes ahead without asking
@@ -601,14 +624,6 @@ static void RecentLoad(void)
             strncpy_s(S.recent[S.nRecent].name, sizeof S.recent[0].name, tab ? tab + 1 : "", _TRUNCATE);
             S.nRecent++;
         }
-        free(t);
-        return;
-    }
-    // older builds remembered one address in tfcoop_last.txt
-    _snprintf_s(path, sizeof path, _TRUNCATE, "%s\\tfcoop_last.txt", g_savedGames);
-    if (ReadWholeFile(path, &t, &n)) {
-        char *e = t + strcspn(t, "\r\n"); *e = 0;
-        if (*t) { strncpy_s(S.recent[0].addr, sizeof S.recent[0].addr, t, _TRUNCATE); S.recent[0].name[0] = 0; S.nRecent = 1; }
         free(t);
     }
 }
@@ -722,7 +737,7 @@ static void ModVersion(const char *name, char *out, size_t n)
     if (ReadWholeFile(path, &text, &size)) { VersionFromJson(text, size, out, n); free(text); }
 }
 
-static void BuildHello(char *out, size_t n)
+static void BuildHello(char *out, size_t n, const char *key)   // v40: key: the client's join key ("" for a host)
 {
     static char mods[TFC_MODS_MAX], vers[TFC_VERS_MAX], line[TFC_MODPATH_MAX];
     char ini[MAX_PATH];
@@ -760,8 +775,8 @@ static void BuildHello(char *out, size_t n)
     strcpy_s(S.modsMine, sizeof S.modsMine, mods);
     strcpy_s(S.versMine, sizeof S.versMine, vers);
     char exe[24]; ExeStamp(exe, sizeof exe);
-    // modver last: an older proxy cuts a long hello short, and loses only that
-    _snprintf_s(out, n, _TRUNCATE, "proto=%d\nexe=%s\nmods=%s\nname=%s\nmodver=%s\n", TFC_PROTO, exe, mods, S.myName, vers);
+    // v40: key = the key a client joins with (a host's hello has none: it goes out only after the client's passed)
+    _snprintf_s(out, n, _TRUNCATE, "proto=%d\nexe=%s\nmods=%s\nname=%s\nmodver=%s\nkey=%s\n", TFC_PROTO, exe, mods, S.myName, vers, key);
 }
 
 // v33: a mod's version in a "name:ver,name:ver" list ("" when it isn't listed)
@@ -853,9 +868,10 @@ static SOCKET g_lanHost = INVALID_SOCKET, g_lanScan = INVALID_SOCKET;
 static char *g_rx; static size_t g_rxLen, g_rxCap;
 static ULONGLONG g_lastRx, g_lastTx, g_lastPing, g_lastScan;
 static char g_myHello[TFC_MODS_MAX + TFC_VERS_MAX + 1024];
-static int g_sentKind;   // host: what the last start was (1 save, 2 mission, 3 relay of a fresh mission)
+static int g_sentKind;   // host: what the last start was (1 save, 3 relay of a fresh mission, 4 a load for both)
 static volatile int g_expectSaveLoad;   // host: the next mission start is a co-op save load (no relay)
-static int g_goSlot, g_goMission, g_goDiff, g_goLoot;
+static int g_goSlot;
+static ULONGLONG g_keyFailAt;       // v40 host: a direct join with a wrong key: no new connection taken for a second
 static ULONGLONG g_connAt;          // v19: when g_conn was taken on (handshake time limit)
 static ULONGLONG g_waitReadyAt;     // v19 host: a save went out at this time; 0 = not waiting for READY
 static int g_sendFailed;            // v19: a send failed or timed out: the connection is finished
@@ -908,16 +924,17 @@ static void ConnTake(SOCKET s)
 // v19: a second joiner hears why before the connection closes (one at a time)
 static void RejectBusy(SOCKET c)
 {
-    char t[120];
+    char t[120], one[5 + 120];
     SesLock(); _snprintf_s(t, sizeof t, _TRUNCATE, "%s is already playing with someone.", S.myName[0] ? S.myName : "That host"); SesUnlock();
-    unsigned char head[5]; unsigned total = (unsigned)strlen(t) + 1;
-    memcpy(head, &total, 4); head[4] = M_BUSY;
-    DWORD ms = 2000; setsockopt(c, SOL_SOCKET, SO_SNDTIMEO, (const char *)&ms, sizeof ms);
-    SendAll(c, (const char *)head, 5); SendAll(c, t, (int)strlen(t));
+    unsigned total = (unsigned)strlen(t) + 1;
+    memcpy(one, &total, 4); one[4] = M_BUSY; memcpy(one + 5, t, strlen(t));
+    // v40: non-blocking, one send: a fresh connection's buffer takes 120 bytes at once, and a joiner that doesn't
+    // read can't hold this thread (it waited up to 2 s per piece)
+    u_long nb = 1; ioctlsocket(c, FIONBIO, &nb);
+    send(c, one, (int)(5 + strlen(t)), 0);
     shutdown(c, SD_SEND);
     // closing now with their hello unread would reset the connection and could lose the text: keep it a moment
     if (g_reject != INVALID_SOCKET) closesocket(g_reject);
-    u_long nb = 1; ioctlsocket(c, FIONBIO, &nb);
     g_reject = c; g_rejectAt = GetTickCount64();
 }
 static void RejectPump(void)
@@ -955,20 +972,47 @@ static int SendBig(int type, const char *data, unsigned len)
     return 1;
 }
 
+// v40 (audit 2.7): what one partner left behind must not reach the next one. Their mission stats stay until the next
+// partner's hello: the stats page shows them after a partner leaves on the debrief. The g_kit / g_reload state is the
+// game thread's.
+// v41 (review): the partner's gear stays over a disconnect, with its owner's name (partnerGearName): a partner who
+// crashes and joins again keeps their gear in the host's saves made meanwhile. It goes when a hello from another
+// name is accepted, when we host again, or on Leave (PartnerGearDrop). GearSaveFor stores it under its owner's name,
+// so a save made while someone else is connected never hands it to them.
+static void PartnerGearDrop(const char *why)   // SesLock held
+{
+    if (S.partnerGear) Log("gear: %s's gear dropped (%s)", S.partnerGearName, why);
+    free(S.partnerGear); S.partnerGear = NULL; S.partnerGearName[0] = 0;
+}
+static void PartnerStateReset(void)
+{
+    g_sentKind = 0; g_goSlot = 0;
+    SesLock();
+    S.partnerLoot = 0; memset(S.pLive, 0, sizeof S.pLive);
+    S.nShop = 0; S.shopSeq++;   // shopSeq: the page sees the log change
+    S.nStimIn = 0; S.nCreditIn = 0; S.nStimOut = 0; S.nCreditOut = 0;   // knockouts and credits for the old partner's copy
+    S.dirty = 1;
+    SesUnlock();
+}
+
 static void CloseConn(void)
 {
     if (g_conn != INVALID_SOCKET) { closesocket(g_conn); g_conn = INVALID_SOCKET; }
     g_rxLen = 0; g_sesBusy = 0; g_waitReadyAt = 0; g_sendFailed = 0;
+    if (g_rxCap > (1u << 20)) { free(g_rx); g_rx = NULL; g_rxCap = 0; }   // v40: a save's buffer isn't kept for the session
     SesLock(); S.pingMs = -1; memset(S.pingLow, 0, sizeof S.pingLow); S.xferDir = 0; S.partnerState = 0; S.partnerPage = 0; S.dirty = 1; SesUnlock();
+    PartnerStateReset();
 }
 
 // v32: a failed handshake (mismatch) closes gently. A plain close with something unread (the host's first ping)
 // sends a reset, and on a reset Windows throws away what the other side hasn't read yet: the host lost our hello,
 // never ran its own check and only said "lost connection" (runs ui2, ui5). So: tell the other side we're done
-// sending, read what it still sends until it closes too (at most a second; the socket is non-blocking), then close.
+// sending, read what it still sends until it closes too (at most a second), then close.
 static void CloseConnGently(void)
 {
     if (g_conn != INVALID_SOCKET) {
+        // v40: non-blocking first (ConnectTo left the socket blocking: a peer that went silent held this thread for good)
+        u_long nb = 1; ioctlsocket(g_conn, FIONBIO, &nb);
         shutdown(g_conn, SD_SEND);
         ULONGLONG t0 = GetTickCount64(); char b[4096];
         while (GetTickCount64() - t0 < 1000) {
@@ -1036,7 +1080,7 @@ static int StartListening(void)
     return 1;
 }
 
-// host[:port] -> connected socket (5 s timeout) or INVALID_SOCKET
+// host[:port] -> connected socket (8 s timeout; v40: Leave ends the wait) or INVALID_SOCKET
 static SOCKET ConnectTo(const char *addr, char *why, size_t n, char *peerIp, size_t pn)
 {
     char host[128], port[16];
@@ -1057,9 +1101,15 @@ static SOCKET ConnectTo(const char *addr, char *why, size_t n, char *peerIp, siz
     u_long nb = 1; ioctlsocket(s, FIONBIO, &nb);
     connect(s, res->ai_addr, (int)res->ai_addrlen);
     freeaddrinfo(res);
-    fd_set w, e; FD_ZERO(&w); FD_ZERO(&e); FD_SET(s, &w); FD_SET(s, &e);
-    struct timeval tv = { 8, 0 };
-    int r = select(0, NULL, &w, &e, &tv);
+    // v40: in quarter seconds, so a Leave meanwhile isn't kept waiting for the whole 8 s
+    fd_set w, e; int r = 0;
+    for (int slice = 0; slice < 32 && r == 0; slice++) {
+        FD_ZERO(&w); FD_ZERO(&e); FD_SET(s, &w); FD_SET(s, &e);
+        struct timeval tv = { 0, 250000 };
+        r = select(0, NULL, &w, &e, &tv);
+        int leaving; SesLock(); leaving = S.reqLeave; SesUnlock();
+        if (r == 0 && leaving) { Log("session: connect to %s:%s stopped (Leave)", host, port); closesocket(s); strcpy_s(why, n, "Stopped."); return INVALID_SOCKET; }
+    }
     if (r <= 0 || FD_ISSET(s, &e)) {
         // v19: say which: nobody listening there (refused) or nothing came back at all (router / firewall)
         int err = 0, el = sizeof err;
@@ -1070,7 +1120,7 @@ static SOCKET ConnectTo(const char *addr, char *why, size_t n, char *peerIp, siz
             _snprintf_s(why, n, _TRUNCATE, "This PC can't reach %s. Check the address and your network connection.", host);
         else
             _snprintf_s(why, n, _TRUNCATE, "No answer from %s:%s.", host, port);   // router / code advice: the page's help line
-        Log("session: connect to %s:%s failed (select %d, error %d)", host, port, r, err);
+        Log("session: ERROR connect to %s:%s failed (select %d, error %d)", host, port, r, err);
         closesocket(s); return INVALID_SOCKET;
     }
     nb = 0; ioctlsocket(s, FIONBIO, &nb);
@@ -1078,6 +1128,24 @@ static SOCKET ConnectTo(const char *addr, char *why, size_t n, char *peerIp, siz
 }
 
 // --- LAN search ----------------------------------------------------------------------------------------
+// v40: only a local asker gets an answer (private, link-local or loopback, or on one of this PC's subnets): UDP
+// 5070 is reachable from the internet when a router forwards it, and the answer is a free reflector otherwise
+static int LanSourceOk(const struct sockaddr_in *from)
+{
+    unsigned a = ntohl(from->sin_addr.s_addr);
+    if ((a >> 24) == 10 || (a >> 24) == 127 || (a >> 20) == 0xAC1 || (a >> 16) == 0xC0A8 || (a >> 16) == 0xA9FE) return 1;   // 10/8 127/8 172.16/12 192.168/16 169.254/16
+    INTERFACE_INFO ifs[16]; DWORD got = 0; int ok = 0;
+    SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (s != INVALID_SOCKET && WSAIoctl(s, SIO_GET_INTERFACE_LIST, NULL, 0, ifs, sizeof ifs, &got, NULL, NULL) == 0) {
+        for (DWORD i = 0; i < got / sizeof ifs[0]; i++) {
+            unsigned me = ntohl(ifs[i].iiAddress.AddressIn.sin_addr.s_addr), mask = ntohl(ifs[i].iiNetmask.AddressIn.sin_addr.s_addr);
+            if (mask && me && (me & mask) == (a & mask)) { ok = 1; break; }
+        }
+    }
+    if (s != INVALID_SOCKET) closesocket(s);
+    return ok;
+}
+
 static void LanAnswer(void)   // host: someone asked "TFCOOP?"
 {
     char buf[64]; struct sockaddr_in from; int fl = sizeof from;
@@ -1085,9 +1153,15 @@ static void LanAnswer(void)   // host: someone asked "TFCOOP?"
     if (k <= 0) return;
     buf[k] = 0;
     if (strncmp(buf, "TFCOOP?", 7) != 0) return;
-    char reply[160]; int busy;
-    SesLock(); busy = S.peer || g_conn != INVALID_SOCKET;
-    _snprintf_s(reply, sizeof reply, _TRUNCATE, "TFCOOP!%d\t%s\t%d\t%d", TFC_PROTO, S.myName, TFC_PORT, busy);
+    if (!LanSourceOk(&from)) {
+        static int told;
+        if (told++ < 5) { char ip[64]; inet_ntop(AF_INET, &from.sin_addr, ip, sizeof ip); Log("session: LAN search from %s (not this network) - not answered", ip); }
+        return;
+    }
+    char reply[160]; int busy, open;
+    SesLock(); busy = S.peer || g_conn != INVALID_SOCKET; open = strcmp(S.listing, "listed") == 0;
+    // v40: open = listed (joins without the code); the key itself is never in the answer
+    _snprintf_s(reply, sizeof reply, _TRUNCATE, "TFCOOP!%d\t%s\t%d\t%d\t%d", TFC_PROTO, S.myName, TFC_PORT, busy, open);
     SesUnlock();
     sendto(g_lanHost, reply, (int)strlen(reply), 0, (struct sockaddr *)&from, fl);
 }
@@ -1116,9 +1190,9 @@ static void LanScanRecv(void)
     if (k <= 0) return;
     buf[k] = 0;
     if (strncmp(buf, "TFCOOP!", 7) != 0) return;
-    char *f[4] = { buf + 7, NULL, NULL, NULL };
-    for (int i = 1; i < 4; i++) { f[i] = f[i - 1] ? strchr(f[i - 1], '\t') : NULL; if (f[i]) *f[i]++ = 0; }
-    if (!f[1] || !f[2] || !f[3]) return;
+    char *f[5] = { buf + 7, NULL, NULL, NULL, NULL };
+    for (int i = 1; i < 5; i++) { f[i] = f[i - 1] ? strchr(f[i - 1], '\t') : NULL; if (f[i]) *f[i]++ = 0; }
+    if (!f[1] || !f[2] || !f[3] || !f[4] || atoi(f[0]) != TFC_PROTO) return;   // v40: another co-op version can't be joined
     char ip[64]; inet_ntop(AF_INET, &from.sin_addr, ip, sizeof ip);
     int loop = strncmp(ip, "127.", 4) == 0;
     SesLock();
@@ -1131,7 +1205,7 @@ static void LanScanRecv(void)
     if (at >= 0) {
         strncpy_s(S.lan[at].addr, sizeof S.lan[at].addr, ip, _TRUNCATE);
         strncpy_s(S.lan[at].name, sizeof S.lan[at].name, f[1], _TRUNCATE); CleanText(S.lan[at].name);
-        S.lan[at].port = atoi(f[2]); S.lan[at].busy = atoi(f[3]); S.lan[at].seen = GetTickCount64();
+        S.lan[at].port = atoi(f[2]); S.lan[at].busy = atoi(f[3]); S.lan[at].open = atoi(f[4]); S.lan[at].seen = GetTickCount64();
         S.dirty = 1;
     }
     SesUnlock();
@@ -1192,7 +1266,7 @@ static void WriteState(void)   // session thread; takes the lock itself
         PutStr(body, sizeof body, "code", tv.lobbyState == 2 ? tv.code : "");
         Put(body, sizeof body, "steam = %s, lobby = %d, tport = %d, relayed = %d, inviteseq = %d, ",
             tv.kind != TK_NONE && tv.lobbyState != 3 ? "true" : "false", tv.lobbyState, S.role == R_CLIENT && tv.up ? tv.bridgePort : 0, tv.relayed, tv.inviteSeq);
-        char il[40]; _snprintf_s(il, sizeof il, _TRUNCATE, "steam:%llu", (unsigned long long)tv.inviteLobby);
+        char il[48]; _snprintf_s(il, sizeof il, _TRUNCATE, "steam:%llu%s%s", (unsigned long long)tv.inviteLobby, tv.inviteKey[0] ? " " : "", tv.inviteKey);   // v40: with the key
         PutStr(body, sizeof body, "invite", tv.inviteSeq ? il : "");
         Put(body, sizeof body, "simlag = %d, simloss = %d, ", tv.up ? tv.lag : 0, tv.up ? tv.loss : 0);
         char fn[TUN_FRIENDS_MAX][64], fp[TUN_FRIENDS_MAX][8]; uint64_t fl[TUN_FRIENDS_MAX];
@@ -1216,6 +1290,7 @@ static void WriteState(void)   // session thread; takes the lock itself
         Put(body, sizeof body, "}, ");
     }
     PutStr(body, sizeof body, "listing", S.listing);
+    PutStr(body, sizeof body, "key", S.role == R_HOST ? S.hostKey : "");   // v40: the code without Steam (address joins)
     PutStr(body, sizeof body, "last", S.nRecent ? S.recent[0].addr : "");
     Put(body, sizeof body, "peer = %s, ping = %d, players = %d, ingame = %s, ", S.peer ? "true" : "false", S.pingMs, S.players, S.ingame ? "true" : "false");
     Put(body, sizeof body, "pstate = %d, ppage = %s, ", S.partnerState, S.partnerPage ? "true" : "false");
@@ -1255,7 +1330,7 @@ static void WriteState(void)   // session thread; takes the lock itself
     Put(body, sizeof body, "}, scanning = %s, lan = { ", S.scanning ? "true" : "false");
     for (int i = 0; i < S.nLan; i++) {
         Put(body, sizeof body, "{ "); PutStr(body, sizeof body, "a", S.lan[i].addr); PutStr(body, sizeof body, "n", S.lan[i].name);
-        Put(body, sizeof body, "p = %d, busy = %s }, ", S.lan[i].port, S.lan[i].busy ? "true" : "false");
+        Put(body, sizeof body, "p = %d, busy = %s, open = %s }, ", S.lan[i].port, S.lan[i].busy ? "true" : "false", S.lan[i].open ? "true" : "false");
     }
     Put(body, sizeof body, "}, cmdseq = %d, cmd = \"%s\", slot = %d, mission = %d, diff = %d, loot = %d, port = %d }\n",
         S.cmdSeq, S.cmd, S.slot, S.mission, S.diff, S.loot, TFC_PORT);
@@ -1324,7 +1399,7 @@ static void PartnerGone(const char *fmt)
     if (S.role != R_NONE) SesSet("left", "%s", why);
     int ingame = S.ingame, client = S.role == R_CLIENT;
     SesUnlock();
-    CloseConn();
+    if (g_conn != INVALID_SOCKET) { closesocket(g_conn); g_conn = INVALID_SOCKET; }   // v40: the rest of CloseConn at the end
     if (client) TunStop();   // v18: out of the host's Steam lobby (a host keeps its own for the next player)
     if (client) CfgClear();  // v27: back to our own settings files
     // v20: also while this mission loads (our synch started, not finished): the script reads it once it runs
@@ -1333,18 +1408,18 @@ static void PartnerGone(const char *fmt)
     SesLock(); S.hostRestart = 0; SesUnlock();   // v38
     // v37: a load for both under way: the host loads alone if it was waiting for the partner; a client's old mission
     // ends ("gone"). Nobody else is told anything now, so the flag goes (it would hide the next mission's end).
-    if (g_reload) {
+    if (ReloadSeen()) {   // v40: as it will be on the game thread
         if (!client && g_sentKind == 4) { g_sentKind = 0; g_waitReadyAt = 0; ReloadGo("the partner went - loading alone"); }
-        if (client && !g_reloadNow) g_reloadGo = 0;   // the host's save isn't loaded after the session ended
-        g_reload = 0;
+        GameReq(GR_RELOAD_GONE, client);   // v40: the game thread drops it (a client's save isn't loaded after the session ended)
     }
+    CloseConn();   // v40: last: it clears g_sentKind (PartnerStateReset), which the reload lines above read
 }
 
 // v37: the host's load for both didn't happen (the save couldn't be read or sent, or the partner couldn't take it):
 // both stay in the mission. The menu's wait dialog (reloadfail) or the HUD says so.
 static void ReloadCancel(const char *why)
 {
-    g_reload = 0; g_reloadGo = 0; g_reloadGoAt = 0; g_reloadNow = 0;
+    GameReq(GR_RELOAD_CANCEL, 0);   // v40: g_reload / g_reloadNow change on the game thread
     SesLock(); S.reloadFail++; strncpy_s(S.reloadWhy, sizeof S.reloadWhy, why, _TRUNCATE); S.dirty = 1; SesUnlock();
     Log("reload: cancelled - %s", why);
     LinkWrite("reloadfail");   // the HUD too: the menu's wait dialog may have been closed
@@ -1362,7 +1437,7 @@ static void ReloadGo(const char *why)
 {
     Log("reload: %s", why);
     if (g_reloadMenu) { SesLock(); S.reloadReady++; S.dirty = 1; SesUnlock(); g_reloadGoAt = GetTickCount64() + 3000; }
-    else g_reloadGo = 1;
+    else GameReq(GR_RELOAD_GO, 0);   // v40: in order with the other requests
 }
 
 // v19: who may send what. Before the handshake passes only hello/ping/busy count (a stranger reaching an open
@@ -1370,17 +1445,20 @@ static void ReloadGo(const char *why)
 // messages the other role sends.
 static int MsgAllowed(int type, int peer, int role)
 {
-    if (type == M_PING || type == M_PONG || type == M_HELLO) return 1;
+    if (type == M_PING || type == M_PONG) return 1;
+    if (type == M_HELLO) return !peer;   // v40: once; a second one re-sent ~1 MB of settings or dropped the peer uncleaned
     if (type == M_BUSY) return !peer && role == R_CLIENT;
     if (!peer) return 0;
     switch (type) {
-    case M_START_SAVE: case M_START_MISSION: case M_NOTE: case M_INFO: case M_SETTINGS: case M_FRESH:
+    case M_START_SAVE: case M_NOTE: case M_INFO: case M_SETTINGS: case M_FRESH:
     case M_GEARLOAD: case M_END: case M_CFG: case M_RELOAD:
         return role == R_CLIENT;   // from the host
     case M_READY: case M_GEAR: case M_LOADFAIL:
         return role == R_HOST;     // from the client
+    case M_BYE: case M_STATE: case M_LOOT: case M_LOOTLIVE: case M_SHOP: case M_STATS: case M_STIM: case M_CREDIT:
+        return 1;                  // both ways
     default:
-        return 1;                  // both ways (bye, state, loot, shop, stats, stims, credits)
+        return 0;                  // v40: no such message (3, the old M_START_MISSION, among them)
     }
 }
 
@@ -1416,8 +1494,9 @@ static void HandleMsg(int type, const char *p, unsigned len)
         return;
     }
     if (type == M_PONG && len == 8) {
-        ULONGLONG sent; memcpy(&sent, p, 8);
-        int ms = (int)(GetTickCount64() - sent);
+        ULONGLONG sent, now = GetTickCount64(); memcpy(&sent, p, 8);
+        if (sent > now || now - sent >= 60000) return;   // v40: only a time we could have sent (it is our own ping's)
+        int ms = (int)(now - sent);
         SesLock(); if (ms != S.pingMs) { S.pingMs = ms; S.dirty = 1; }
         S.pingLow[2] = S.pingLow[1]; S.pingLow[1] = S.pingLow[0]; S.pingLow[0] = ms + 1;   // +1: 0 = no reading
         SesUnlock();
@@ -1431,11 +1510,42 @@ static void HandleMsg(int type, const char *p, unsigned len)
         Log("session: partner hello: %s", theirs);
         HelloField(theirs, "name", name, sizeof name); CleanText(name);
         HelloField(theirs, "mods", mods, sizeof mods);
-        HelloField(theirs, "modver", vers, sizeof vers);   // v33 ("" from an older proxy)
+        HelloField(theirs, "modver", vers, sizeof vers);   // v33
+        if (SesRole() == R_HOST) {
+            // v40: an address join needs this session's key unless the game is listed (the tunnel checked its own
+            // joiners: key, Steam friend or listed). Nothing about this game goes to a joiner without it.
+            char kt[24], key[8], mine[8], via[8], host[64], pr[16]; int listed;
+            HelloField(theirs, "key", kt, sizeof kt); KeyFromText(kt, key);
+            HelloField(theirs, "proto", pr, sizeof pr); CleanText(pr);
+            SesLock(); strcpy_s(mine, sizeof mine, S.hostKey); strcpy_s(via, sizeof via, S.via); strcpy_s(host, sizeof host, S.myName);
+            listed = strcmp(S.listing, "listed") == 0; SesUnlock();
+            if (strcmp(pr, "") == 0 || atoi(pr) != TFC_PROTO) {   // first, so another release hears why and not "code"
+                char t[200];
+                _snprintf_s(t, sizeof t, _TRUNCATE, "Different co-op versions (yours %s, the host's %d). Both players need the same tfcoop release.", pr, TFC_PROTO);
+                SendMsg(M_BUSY, t, (unsigned)strlen(t));
+                SesLock(); SesSet("listening", "%s couldn't join. Different co-op versions (yours %d, theirs %s). Both players need the same tfcoop release.",
+                                  name[0] ? name : "A player", TFC_PROTO, pr); SesUnlock();
+                CloseConnGently();
+                return;
+            }
+            if (strcmp(via, "direct") == 0 && !listed && !(key[0] && strcmp(key, mine) == 0)) {
+                char t[160];
+                if (key[0]) _snprintf_s(t, sizeof t, _TRUNCATE, "That code doesn't match %s's game. Check it with them.", host);
+                else _snprintf_s(t, sizeof t, _TRUNCATE, "%s's game needs its code as well as the address. Ask them for it.", host);
+                SendMsg(M_BUSY, t, (unsigned)strlen(t));
+                Log("session: address join %s - refused", key[0] ? "with a wrong key" : "without a key");
+                g_keyFailAt = GetTickCount64();   // no new connection for a second (guessing)
+                CloseConnGently();
+                SesLock(); SesSet("listening", "Someone tried to join without the right code. Waiting for a player to join."); SesUnlock();
+                return;
+            }
+            SendMsg(M_HELLO, g_myHello, (unsigned)strlen(g_myHello));   // v40: ours only now (it went out at once before)
+        }
         int ok = CompareHello(g_myHello, theirs, why, sizeof why);
         SesLock();
         S.peer = ok;
         strcpy_s(S.peerName, sizeof S.peerName, name[0] ? name : "Player");
+        if (ok && S.partnerGear && strcmp(S.partnerGearName, S.peerName) != 0) PartnerGearDrop("another player joined");   // v41
         strcpy_s(S.modsPeer, sizeof S.modsPeer, mods);
         strcpy_s(S.versPeer, sizeof S.versPeer, vers);
         int count = 0; for (const char *q = S.modsMine; *q; q++) if (*q == ':') count++;
@@ -1443,11 +1553,16 @@ static void HandleMsg(int type, const char *p, unsigned len)
         if (ok) SesSet("ready", S.role == R_HOST ? "%s has joined the game." : "Connected to %s.", S.peerName);
         else if (S.role == R_HOST) SesSet("listening", "%s couldn't join. %s", S.peerName, why);   // free for a retry
         else SesSet("mismatch", "%s", why);
-        if (ok && S.role == R_CLIENT && strcmp(S.via, "direct") == 0) RecentAdd(S.joinAddr, S.peerName);   // codes change every session
+        if (ok && S.role == R_CLIENT && strcmp(S.via, "direct") == 0) {   // codes change every session
+            char ra[160]; strcpy_s(ra, sizeof ra, S.joinAddr); char *sp = strchr(ra, ' '); if (sp) *sp = 0;   // v40: without the code
+            RecentAdd(ra, S.peerName);
+        }
         SesUnlock();
         if (!ok) { CloseConnGently(); return; }   // v32: gently, so the other side reads our hello and says why too
         g_hostEnd = 0; g_partnerOutPre = 0; g_outPreSince = 0;   // v20
-        SesLock(); S.partnerState = 0; S.myState = -1; S.myPageSent = -1; SesUnlock();   // -1: send ours on the next loop
+        InterlockedExchange(&g_gearResend, 1);      // v41: the client's gear goes to the host again, changed or not (CmdGear)
+        InterlockedExchange(&g_koEarlyLogged, 0);   // v41: a new session's start-up knockout gets its one line again
+        SesLock(); S.partnerState = 0; S.myState = -1; S.myPageSent = -1; S.pStats[0] = 0; SesUnlock();   // -1: send ours on the next loop; v40: a new partner's stats
         if (SesRole() == R_HOST) { SendSettings(); SendInfo(); CfgSend(); }
         LinkWrite("ok");
         return;
@@ -1463,9 +1578,10 @@ static void HandleMsg(int type, const char *p, unsigned len)
         SesLock();
         // v37: the host's load or restart during the mission we are still in: this copy loads it at once (the game
         // thread, LoopExtra). No command for the Co-op page, which would load it a second time when next opened.
-        int reload = g_reload && S.ingame;
+        int seen = ReloadSeen();   // v40: M_RELOAD's request may not have run on the game thread yet
+        int reload = seen && S.ingame;
         if (hostSlot != TFC_RELAY_SLOT) S.hostRestart = 0;   // v38: the host loaded a save instead of restarting
-        if (g_reload && !reload) { Log("reload: we left the mission meanwhile - the save comes the usual way"); g_reload = 0; }
+        if (seen && !reload) { Log("reload: we left the mission meanwhile - the save comes the usual way"); GameReq(GR_RELOAD_CLEAR, 0); }
         if (ok && reload) {
             S.relayReady = 0; S.saveWaiting = 0;
             SesSet("loading", "Loading the host's save...");
@@ -1477,18 +1593,8 @@ static void HandleMsg(int type, const char *p, unsigned len)
         SesUnlock();
         if (ok) SendMsg(M_READY, NULL, 0);
         else { const char *t = "it couldn't be stored on their PC"; SendMsg(M_LOADFAIL, t, (unsigned)strlen(t)); }   // v19: the host isn't left waiting
-        if (ok && reload) { Log("reload: the host's %s - loading it now", g_reload == 2 ? "restarted mission" : "save"); g_reloadGo = 1; }
-        else if (reload) { g_reload = 0; if (g_kit == 3) g_kit = 0; }   // our old mission goes on (the host doesn't load either)
-        return;
-    }
-    if (type == M_START_MISSION && len >= 12) {
-        int v[3]; memcpy(v, p, 12);
-        g_partnerOutPre = 0; g_outPreSince = 0; SesLock(); if (S.myWhere < 0) S.myWhere = 0; SesUnlock();   // v20
-        SesLock();
-        strcpy_s(S.cmd, sizeof S.cmd, "start"); S.mission = v[0]; S.diff = v[1]; S.loot = v[2]; S.cmdSeq++;
-        SesSet("loading", "Starting the host's mission...");
-        SesUnlock();
-        SendMsg(M_READY, NULL, 0);
+        if (ok && reload) { Log("reload: the host's %s - loading it now", seen == 2 ? "restarted mission" : "save"); GameReq(GR_RELOAD_GO, 0); }
+        else if (reload) GameReq(GR_RELOAD_DROP, 0);   // our old mission goes on (the host doesn't load either); v40: game thread
         return;
     }
     if (type == M_RELOAD && len >= 4) {   // v37 client: the host loads a save (1) or restarts the mission (2)
@@ -1500,13 +1606,15 @@ static void HandleMsg(int type, const char *p, unsigned len)
             Log("reload: the host's %s, but we aren't in the mission - it comes the usual way", kind == 2 ? "restart" : "load");
             return;
         }
-        g_reload = (kind == 2) ? 2 : 1;
+        GameReq(GR_RELOAD_SET, kind == 2 ? 2 : 1);   // v40: the game thread sets it (and g_clientRestart for a restart)
         SesLock(); S.dirty = 1; SesUnlock();
         Log("reload: the host %s for both players", kind == 2 ? "restarts the mission" : "loads a save");
-        if (kind == 2) g_clientRestart = 1;   // v38: our game restarts too (LoopExtra), to our own briefing and shop
+        // v38: a restart: our game restarts too (LoopExtra), to our own briefing and shop
         return;
     }
     if (type == M_READY) {
+        // v40: only for a start we are waiting on (a late READY after the 90 s give-up started "mission 0")
+        if (!g_waitReadyAt) { Log("session: READY with no start waiting for it - ignored"); return; }
         g_waitReadyAt = 0;
         if (g_sentKind == 4) {   // v37: the partner has our save and is loading it: we load too
             g_sentKind = 0;
@@ -1519,8 +1627,8 @@ static void HandleMsg(int type, const char *p, unsigned len)
             SesUnlock();
             return;
         }
-        if (g_sentKind == 1) { strcpy_s(S.cmd, sizeof S.cmd, "load"); S.slot = g_goSlot; }
-        else { strcpy_s(S.cmd, sizeof S.cmd, "start"); S.mission = g_goMission; S.diff = g_goDiff; S.loot = g_goLoot; }
+        if (g_sentKind != 1) { SesUnlock(); Log("session: READY for start kind %d - ignored", g_sentKind); return; }
+        strcpy_s(S.cmd, sizeof S.cmd, "load"); S.slot = g_goSlot;
         S.cmdSeq++;
         SesSet("loading", "%s is loading too.", S.peerName);
         SesUnlock();
@@ -1540,13 +1648,14 @@ static void HandleMsg(int type, const char *p, unsigned len)
         if (st == 5 && prev != 5 && !g_nudged) g_outPreSince = GetTickCount64();
         else if (st >= 1 && st <= 4) { g_partnerOutPre = 0; g_outPreSince = 0; }
         if (!ingame || prev == st) return;
-        if (g_reload == 2 && role == R_CLIENT && st == 5) {   // review: the host gave up its restart (End Game): it left
-            g_reload = 0;
+        int seen = ReloadSeen();   // v40
+        if (seen == 2 && role == R_CLIENT && st == 5) {   // review: the host gave up its restart (End Game): it left
+            GameReq(GR_RELOAD_CLEAR2, 0);   // v40: game thread
             Log("reload: the host ended the game instead of restarting");
             LinkWrite("out");
             return;
         }
-        if (g_reload) return;   // v37: both are on their way to the reloaded mission: nobody "left"
+        if (seen) return;   // v37: both are on their way to the reloaded mission: nobody "left"
         if ((prev == 1 || prev == 2) && st != 1 && st != 2) {   // the partner left the mission (End Game, debrief, ...)
             if (!(role == R_CLIENT && g_hostEnd)) LinkWrite("out");
         } else if (role == R_CLIENT && prev == 1 && st == 2) LinkWrite("hostmenu");
@@ -1574,12 +1683,19 @@ static void HandleMsg(int type, const char *p, unsigned len)
     }
     if (type == M_LOOTLIVE && len >= 12) {   // v12: the partner's loot so far (host: loot goals count the team)
         int v[3]; memcpy(v, p, 12);
+        for (int i = 0; i < 3; i++) if (v[i] < 0 || v[i] > TFC_LOOT_MAX) { Log("session: ERROR the partner's loot %d %d %d refused", v[0], v[1], v[2]); return; }   // v40
         SesLock(); S.pLive[0] = v[0]; S.pLive[1] = v[1]; S.pLive[2] = v[2]; SesUnlock();
         Log("session: the partner carries loot %d gold, %d gems, %d goods", v[0], v[1], v[2]);
         return;
     }
     if (type == M_FRESH && len >= 12) {   // v12 client: the host starts a new mission - our own briefing and shop first
         int v[3]; memcpy(v, p, 12);
+        // v40: mission files are miss1..miss99 (17 in the campaign, fan missions may number more), difficulty 0-3,
+        // starting loot 0..TFC_LOOT_MAX: the page passes them to the game's start_game as they are
+        if (v[0] < 1 || v[0] > 99 || v[1] < 0 || v[1] > 3 || v[2] < 0 || v[2] > TFC_LOOT_MAX) {
+            Log("session: ERROR the host's new mission %d (difficulty %d, loot %d) refused", v[0], v[1], v[2]);
+            return;
+        }
         if (len >= 16) { unsigned seed; memcpy(&seed, p + 12, 4); BmSeedWrite(seed); Log("session: black market seed %u from the host", seed); }   // batch D
         g_partnerOutPre = 0; g_outPreSince = 0; SesLock(); if (S.myWhere < 0) S.myWhere = 0; SesUnlock();   // v20
         SesLock();
@@ -1592,7 +1708,7 @@ static void HandleMsg(int type, const char *p, unsigned len)
         char *t = (char *)malloc(len + 1);
         if (!t) return;
         memcpy(t, p, len); t[len] = 0;
-        SesLock(); free(S.partnerGear); S.partnerGear = t; SesUnlock();
+        SesLock(); free(S.partnerGear); S.partnerGear = t; strcpy_s(S.partnerGearName, sizeof S.partnerGearName, S.peerName); SesUnlock();
         return;
     }
     if (type == M_GEARLOAD) {   // v12 client: our gear as it was when the host made the save it is loading
@@ -1639,6 +1755,7 @@ static void HandleMsg(int type, const char *p, unsigned len)
     }
     if (type == M_LOOT && len >= 4) {   // v11: the partner's loot in the mission that just ended
         int v; memcpy(&v, p, 4);
+        if (v < 0 || v > TFC_LOOT_MAX) { Log("session: ERROR the partner's loot %d refused", v); return; }   // v40
         SesLock(); S.partnerLoot = v; S.dirty = 1; SesUnlock();
         Log("session: the partner's loot this mission: %d", v);
         return;
@@ -1689,6 +1806,7 @@ static void PumpRx(void)
         memmove(g_rx, g_rx + 4 + total, g_rxLen - 4 - total);
         g_rxLen -= 4 + (size_t)total;
     }
+    if (!g_rxLen && g_rxCap > (1u << 20)) { free(g_rx); g_rx = NULL; g_rxCap = 0; }   // v40: a save came: give the memory back
 }
 
 static void DoStart(const char *spec)
@@ -1809,7 +1927,7 @@ static DWORD WINAPI SessionThread(LPVOID unused)
     SettingsLoad();
     RecentLoad();
     SesUnlock();
-    BuildHello(g_myHello, sizeof g_myHello);
+    BuildHello(g_myHello, sizeof g_myHello, "");
     Log("session: ready (saved games %s, game %s); my hello: %s", g_savedGames, g_gameDir, g_myHello);
     DeleteFileA("local\\tfcoop\\invite.lua");   // v18: an old run's invite
     {   // v19: link/partner files a crashed or closed game left (two copies on one PC: only ones idle for 2 minutes)
@@ -1849,7 +1967,7 @@ static DWORD WINAPI SessionThread(LPVOID unused)
     ULONGLONG lastWrite = 0;
     for (;;) {
         // requests from the console commands
-        int host, join, leave, start, endHow, info, settings; char addr[128], spec[64];
+        int host, join, leave, start, endHow, info, settings; char addr[160], spec[64];   // v41: as S.joinAddr
         SesLock();
         host = S.reqHost; join = S.reqJoin; leave = S.reqLeave; start = S.reqStart; endHow = S.reqEnd; info = S.reqInfo; settings = S.reqSettings;
         S.reqEnd = 0; S.reqInfo = 0; S.reqSettings = 0;
@@ -1908,7 +2026,7 @@ static DWORD WINAPI SessionThread(LPVOID unused)
                 }
             }
             int oldRole = SesRole();
-            if (g_reload) { Log("reload: the session ended - none for both now"); g_reload = 0; g_sentKind = 0; }   // v37
+            if (ReloadSeen()) { Log("reload: the session ended - none for both now"); GameReq(GR_RELOAD_CLEAR, 0); g_sentKind = 0; }   // v37; v40: game thread
             if (oldRole != R_NONE) LinkClear(oldRole);
             if (oldRole != R_NONE && g_savedGames[0]) {   // v19: the partner file too (it kept the last partner's name)
                 char pp[MAX_PATH]; _snprintf_s(pp, sizeof pp, _TRUNCATE, "%s\\tfcoop_partner_p%d.txt", g_savedGames, oldRole == R_HOST ? 1 : 2);
@@ -1921,21 +2039,41 @@ static DWORD WINAPI SessionThread(LPVOID unused)
             // v18: take the router forward away again (v19: also after a half-done open - TCP forwarded, UDP refused)
             if (g_upnpState != 0) UpnpRun(0);
             g_kitAbort = 1;   // v19: a shop run or a load for this session must not carry over into a solo game
-            SesLock(); S.role = R_NONE; S.peer = 0; S.info[0] = 0; S.hostSettings[0] = 0; S.peerName[0] = 0; S.peerAddr[0] = 0; S.partnerFile[0] = 0; SesSet("idle", ""); SesUnlock();
+            SesLock(); PartnerGearDrop("left the session"); S.role = R_NONE; S.peer = 0; S.info[0] = 0; S.hostSettings[0] = 0; S.peerName[0] = 0; S.peerAddr[0] = 0; S.partnerFile[0] = 0; SesSet("idle", ""); SesUnlock();
             InterlockedIncrement(&g_leaveCount);
+        }
+        char joinKey[8] = "";
+        if (join) {   // v40: "<code | steam:<lobby> | address> [code]": the key from the code, or from the second word
+            char *sp = strchr(addr, ' ');
+            if (sp) { *sp = 0; KeyFromText(sp + 1, joinKey); }
+            uint64_t dummy;
+            if (!joinKey[0] && strncmp(addr, "steam:", 6) != 0) CodeToLobby(addr, &dummy, joinKey);
         }
         if (host || join) {   // Steam is only up once the game has started: ask for the name now, not at start-up
             SesLock(); SteamName(S.myName, sizeof S.myName); SesUnlock();
-            BuildHello(g_myHello, sizeof g_myHello);
+            BuildHello(g_myHello, sizeof g_myHello, joinKey);
         }
         if (host) {
             CloseConn();
+            {   // v40: a new key every time we host (the code changes with it)
+                unsigned char rnd[TFC_KEY_LEN]; char key[8];
+                if (BCryptGenRandom(NULL, rnd, sizeof rnd, BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) {
+                    Log("session: ERROR no random numbers from Windows - the key comes from the clock");
+                    ULONGLONG c = GetTickCount64() * 2654435761ull ^ GetCurrentProcessId();
+                    for (int i = 0; i < TFC_KEY_LEN; i++) { rnd[i] = (unsigned char)c; c >>= 7; }
+                }
+                for (int i = 0; i < TFC_KEY_LEN; i++) key[i] = B32[rnd[i] & 31];
+                key[TFC_KEY_LEN] = 0;
+                SesLock(); strcpy_s(S.hostKey, sizeof S.hostKey, key); S.joinKey[0] = 0; SesUnlock();
+                Log("session: hosting, join key %s", key);   // (coop_run.ps1 reads it for address joins)
+            }
             int ok = StartListening();
             char addrs[256]; LocalAddrs(addrs, sizeof addrs);
             TunHost();   // v18: a Steam lobby as well (invites, Join Game, the code)
             { char up[4]; SesLock(); strcpy_s(up, sizeof up, S.upnp); SesUnlock(); if (strcmp(up, "on") == 0 && ok) UpnpRun(1); }
             SesLock();
             S.role = R_HOST; S.peer = 0; S.peerName[0] = 0;
+            PartnerGearDrop("a new session");   // v41: a partner's gear doesn't carry into the next hosting
             strcpy_s(S.addrs, sizeof S.addrs, addrs);
             if (ok) SesSet("listening", "Waiting for a player to join.");
             // v19: the Steam lobby (code, invites) works without the port, so this isn't the end of hosting
@@ -1945,12 +2083,13 @@ static DWORD WINAPI SessionThread(LPVOID unused)
         if (join) {
             CloseAll();
             uint64_t lobby = 0;
-            int viaTun = strncmp(addr, "steam:", 6) == 0 ? (lobby = _strtoui64(addr + 6, NULL, 10)) != 0 : CodeToLobby(addr, &lobby);
-            SesLock(); S.role = R_CLIENT; S.peer = 0; S.peerName[0] = 0; S.info[0] = 0;
+            char unused[8];
+            int viaTun = strncmp(addr, "steam:", 6) == 0 ? (lobby = _strtoui64(addr + 6, NULL, 10)) != 0 : CodeToLobby(addr, &lobby, unused);
+            SesLock(); S.role = R_CLIENT; S.peer = 0; S.peerName[0] = 0; S.info[0] = 0; S.hostKey[0] = 0; strcpy_s(S.joinKey, sizeof S.joinKey, joinKey);
             SesSet("connecting", viaTun ? "Finding the game..." : "Connecting to %s...", addr); SesUnlock();
             WriteState();
             if (viaTun) {   // v18: a join code or a Steam invite: through the tunnel
-                TunJoin(lobby);
+                TunJoin(lobby, joinKey);
                 SOCKET s = INVALID_SOCKET; char why[300] = "", step[120] = "", shown[120] = "";
                 ULONGLONG t0 = GetTickCount64();
                 int r = 0;
@@ -1988,7 +2127,8 @@ static DWORD WINAPI SessionThread(LPVOID unused)
 
         // sockets
         fd_set r; FD_ZERO(&r);
-        if (g_listen != INVALID_SOCKET) FD_SET(g_listen, &r);
+        // v40: after a wrong key no new connection is taken for a second (they wait in the backlog): one guess a second
+        if (g_listen != INVALID_SOCKET && GetTickCount64() - g_keyFailAt >= 1000) FD_SET(g_listen, &r);
         if (g_conn != INVALID_SOCKET) FD_SET(g_conn, &r);
         if (g_lanHost != INVALID_SOCKET) FD_SET(g_lanHost, &r);
         if (g_lanScan != INVALID_SOCKET) FD_SET(g_lanScan, &r);
@@ -2003,8 +2143,7 @@ static DWORD WINAPI SessionThread(LPVOID unused)
                     if (c != INVALID_SOCKET) {
                         if (g_conn != INVALID_SOCKET) { Log("session: second partner refused (one at a time)"); RejectBusy(c); }
                         else {
-                            ConnTake(c);
-                            SendMsg(M_HELLO, g_myHello, (unsigned)strlen(g_myHello));
+                            ConnTake(c);   // v40: our hello waits for theirs (and its key): HandleMsg M_HELLO
                             SesLock(); inet_ntop(AF_INET, &from.sin_addr, S.peerAddr, sizeof S.peerAddr); strcpy_s(S.via, sizeof S.via, "direct"); SesSet("handshake", "A player is connecting..."); SesUnlock();
                         }
                     }
@@ -2021,8 +2160,7 @@ static DWORD WINAPI SessionThread(LPVOID unused)
                 if (g_conn != INVALID_SOCKET || SesRole() != R_HOST) { Log("session: second partner (tunnel) refused (one at a time)"); closesocket(ts); }
                 else {
                     TunView tv; TunGetView(&tv);
-                    ConnTake(ts);
-                    SendMsg(M_HELLO, g_myHello, (unsigned)strlen(g_myHello));
+                    ConnTake(ts);   // v40: our hello answers theirs (HandleMsg M_HELLO)
                     SesLock();
                     strcpy_s(S.via, sizeof S.via, tv.kind == TK_TEST ? "test" : "steam");
                     strcpy_s(S.peerAddr, sizeof S.peerAddr, tv.kind == TK_TEST ? "test link" : "Steam");
@@ -2077,7 +2215,7 @@ static DWORD WINAPI SessionThread(LPVOID unused)
             // player object appears before the load's own EndMission: a false "left" in run c13)
             ingame = g_img && *(volatile int *)(g_img + RVA_PLAYER_OBJ) != 0 && !g_missionEnded && g_nudged;
             unsigned char *net = g_img ? *(unsigned char * volatile *)(g_img + RVA_NETMAN_PTR) : NULL;
-            if (net && *(volatile int *)(g_img + RVA_NET_ACTIVE)) players = *(volatile int *)(net + 0x1CC);
+            if (net && *(volatile int *)(g_img + RVA_NET_ACTIVE)) players = *(volatile int *)(net + OFF_NET_PLAYERS);   // v41: the found offset, as everywhere else
         } __except (EXCEPTION_EXECUTE_HANDLER) { players = 0; }
         int gameMode = 0, loading = 0;
         __try {
@@ -2283,27 +2421,29 @@ static BOOL CALLBACK FindOwnWindow(HWND h, LPARAM lp)
     if (pid == GetCurrentProcessId() && IsWindowVisible(h) && !GetWindow(h, GW_OWNER)) { *(HWND *)lp = h; return FALSE; }
     return TRUE;
 }
-static void __cdecl CmdCopy(const char *arg)   // host: "<first address>:<port>" (or "code": the join code) to the clipboard
+// host: "<first address>:<port> <key>" (v40: the key unless listed; or "code": the join code) to the clipboard
+static void __cdecl CmdCopy(const char *arg)
 {
-    char t[96], a[64];
+    char t[96], a[64], key[8]; int listed;
     if (arg && strcmp(arg, "code") == 0) {
         TunView tv; TunGetView(&tv);
         if (tv.lobbyState != 2 || !tv.code[0]) return;
         strcpy_s(t, sizeof t, tv.code);
     } else {
-    SesLock(); strncpy_s(a, sizeof a, S.addrs, _TRUNCATE); SesUnlock();
+    SesLock(); strncpy_s(a, sizeof a, S.addrs, _TRUNCATE); strcpy_s(key, sizeof key, S.hostKey); listed = strcmp(S.listing, "listed") == 0; SesUnlock();
     char *comma = strchr(a, ','); if (comma) *comma = 0;
     if (!a[0]) return;
-    _snprintf_s(t, sizeof t, _TRUNCATE, "%s:%d", a, TFC_PORT);
+    _snprintf_s(t, sizeof t, _TRUNCATE, "%s:%d%s%s", a, TFC_PORT, key[0] && !listed ? " " : "", listed ? "" : key);
     }
     HWND w = NULL; EnumWindows(FindOwnWindow, (LPARAM)&w);
-    if (!OpenClipboard(w)) { Log("copy: clipboard busy"); return; }
+    if (!OpenClipboard(w)) { Log("copy: ERROR the clipboard is busy"); return; }
     EmptyClipboard();
     HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, strlen(t) + 1);
-    if (g) {
-        memcpy(GlobalLock(g), t, strlen(t) + 1); GlobalUnlock(g);
-        if (!SetClipboardData(CF_TEXT, g)) GlobalFree(g);
-    }
+    void *gp = g ? GlobalLock(g) : NULL;   // v40: checked
+    if (gp) {
+        memcpy(gp, t, strlen(t) + 1); GlobalUnlock(g);
+        if (!SetClipboardData(CF_TEXT, g)) { GlobalFree(g); Log("copy: ERROR the clipboard refused the text"); }
+    } else { if (g) GlobalFree(g); Log("copy: ERROR no memory for the clipboard"); }
     CloseClipboard();
     Log("copy: %s", t);
 }
@@ -2413,10 +2553,10 @@ static void GearSaveFor(int slot)   // host: keep the client's latest gear with 
     char path[MAX_PATH]; GearPath(slot, path, sizeof path);
     SesLock();
     char *g = NULL;
-    if (S.partnerGear) {
-        size_t n = strlen(S.partnerGear) + strlen(S.peerName) + 16;
+    if (S.partnerGear) {   // v41: under its owner's name, who may be away (crashed) or replaced since
+        size_t n = strlen(S.partnerGear) + strlen(S.partnerGearName) + 16;
         g = (char *)malloc(n);
-        if (g) _snprintf_s(g, n, _TRUNCATE, "name=%s\n%s", S.peerName, S.partnerGear);
+        if (g) _snprintf_s(g, n, _TRUNCATE, "name=%s\n%s", S.partnerGearName, S.partnerGear);
     }
     SesUnlock();
     if (!g) { DeleteFileA(path); Log("gear: save %d made - no gear from the partner yet", slot); return; }
@@ -2444,7 +2584,7 @@ static void KitFromText(const char *t)   // client, session thread: gear for the
 {
     static KitQ parsed[KIT_MAXQ];   // session thread only; goes into g_kitQ under its lock (v21)
     char gear[4096] = "", loot[64] = "0,0,0";
-    int nq = 0;
+    int nq = 0, badType = 0;
     for (const char *ln = t; ln && *ln; ) {
         const char *e = strchr(ln, '\n');
         size_t m = e ? (size_t)(e - ln) : strlen(ln);
@@ -2455,16 +2595,19 @@ static void KitFromText(const char *t)   // client, session thread: gear for the
         else if (line[0] == 'q' && nq < KIT_MAXQ) {
             int ty, v; char nm[48];
             if (sscanf_s(line, "q %d %d %47s", &ty, &v, nm, (unsigned)sizeof nm) == 3) {
-                strcpy_s(parsed[nq].name, sizeof parsed[0].name, nm); parsed[nq].value = v; parsed[nq].type = ty; nq++;
+                if (ty != 0 && ty != 1) {   // v41 (review): campaign (1) or mission (0) only; KitRestore checks again
+                    if (++badType <= 3) Log("ERROR gear: value %s from the host has type %d (only 0 or 1) - refused", nm, ty);
+                } else { strcpy_s(parsed[nq].name, sizeof parsed[0].name, nm); parsed[nq].value = v; parsed[nq].type = ty; nq++; }
             }
         }
         ln = e ? e + 1 : NULL;
     }
+    if (badType > 3) Log("ERROR gear: %d values from the host had a wrong type - refused", badType);
     KitQSet(parsed, nq);
     char path[MAX_PATH]; KitFilePath(path, sizeof path);
     char body[4300]; _snprintf_s(body, sizeof body, _TRUNCATE, "gear=%s\nloot=%s\n", gear, loot);
     WriteWholeFile(path, body, (DWORD)strlen(body));
-    g_kitLeft = 0; g_kit = 3;   // TfcHook restores the values once the save is playing; the script swaps the gear
+    GameReq(GR_KIT_LOAD, 0);   // v40 (game thread): TfcHook restores the values once the save is playing; the script swaps the gear
     Log("gear: our gear for the host's save: %s, loot %s, %d own values", gear[0] ? gear : "(none kept - the host's gear stays)", loot, nq);
 }
 

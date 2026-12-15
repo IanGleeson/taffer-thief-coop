@@ -1,6 +1,8 @@
 # Addresses the co-op proxy uses, as found in Thief1Remastered.exe 1.1.7314 (6B10AA78).
 # make_sigs.py turns each into a byte pattern (from that build) and writes ../tfc_sigs.h.
 # name  old_rva  [module]  [hint]   - module: exe (default) or m05 (miss05-windows-x86_64.dll)
+# v41: name  value  [module]  @site...  - a structure offset: value = the field offset in 1.1.7314, each site an instruction
+# there whose disp8/disp32 (or imm32) is it; the proxy reads the offset out of the game's code (make_sigs.py off_sig).
 RVA_LIMIT_BYTE             0x14AA8C4  exe  # session object (RVA 0x14AA870) + 0x54
 RVA_LIMIT_CHECK            0x0169213  exe  # movzx ecx, byte ptr [rip+...] -> the limit byte
 RVA_REMOTE_INGAME          0xF722A18  exe  # remote players in game mode ("GameMode" net messages)
@@ -22,11 +24,7 @@ RVA_FN_OPENSAVE            0x0951AD0  exe  # (path, 1) -> write stream, vtable s
 RVA_FN_SAVEGAME            0x043EC60  exe  # (description, stream) -> HRESULT
 RVA_FN_LOADSAVE            0x043FC00  exe
 RVA_FN_FLUSHPLAYER         0x04AAB10  exe  # void Flush(netman, playerQueueNode, guaranteed)
-RVA_AIMANAGER              0x1578C98  exe  # cAIManager*: +0x58 IAI* array, +0x60 count, IAI +0xC = obj id
 RVA_OBJNET                 0x19E5880  exe  # ObjNet interface*: vtable +0x38 IsProxy(obj), +0x40 HostedHere(obj)
-RVA_FN_GHOSTLOCAL          0x018EE60  exe  # void GhostAddLocal(int obj, float rate, int flags)
-RVA_FN_GHOSTREMOTE         0x018EFA0  exe  # void GhostAddRemote(int obj, float rate, int flags)
-RVA_FN_GHOSTLOOP           0x018FDD0  exe  # ghost loop handler (msg 0x400 = send local ghosts, 0x80 = remote)
 RVA_PLAYER_MODE_PTR        0xF71EB80  exe  # player mode struct*, +0x24 = mode, +0x40 fade start, +0x44 fade rate
 RVA_SIM_TIME_MS            0x19DAF50  exe  # sim time in ms (the fade code reads it)
 RVA_CONV_START             0x03D3CB0  exe
@@ -91,7 +89,6 @@ RVA_GHOST_RECV             0x0191FD0  exe
 RVA_GHOST_RECV_BODY        0x0191FD8  exe
 RVA_GHOST_REMOTE_HASH      0x19C61D0  exe
 RVA_ACK_COMPARE            0x010ED19  exe
-RVA_VERIFYMSG              0x01101B0  exe
 RVA_ZIP_LOAD               0x049CC40  exe
 RVA_RML_LOADTEX            0x05B0B20  exe
 RVA_FX_DISPATCH            0x03A1350  exe  # (reaction table, effect index, event, params)
@@ -137,3 +134,57 @@ RVA_MOTSET_BUILDMAP        0x0056930  exe  # v30: void (motion set): sizes the m
 RVA_LOCK_KNOB              0x0470BC0  exe  # v35: (lock, float frac): the knob's target angle (the pick code, 0x443890)
 RVA_FN_AVATARSLOAD         0x04AB0E0  exe  # v37: (netman, tag file, ?): loads the netman's AVATARS save chunk (replaced: saves made in co-op load like single-player ones)
 RVA_FN_ENDACTION           0x04385B0  exe  # v38: void (int action): what the mission's end leads to (thief.restart: 2, then EndMission)
+# --- v41: structure offsets (read from the game's code at start-up; the proxy uses what it reads) ---
+# netman (the network manager, RVA_NETMAN_PTR); +0x2E0 (first send queue) is a fixed byte in RVA_HOOK's pattern already
+OFF_NET_PLAYERS            0x1CC  exe  @0x04AC712   # NumPlayers (netman vtable, 0x4AC700): players in the session
+OFF_NET_MYNUM              0x200  exe  @0x04AC72E   # MyPlayerNum (0x4AC720): this machine's player number
+OFF_NET_QUEUE2             0x2F0  exe  @0x04ABE5A @0x04ABED9   # loop handler 0x4AB990, message 0x400: the second send queue
+OFF_NET_VT_SEND            0x198  exe  @0x04ABE8C   # the same branch: vtable slot called after both queues are flushed
+# player mode struct (RVA_PLAYER_MODE_PTR)
+OFF_PMODE_MODE             0x24   exe  @0x01A1DEA   # SetPlayerMode 0x1A1DB0: mov [rbx+24h], edi
+OFF_PMODE_FADESTART        0x40   exe  @0x05707F1   # the renderer's death fade (0x570677): (simTime - [pm+40h]) ...
+OFF_PMODE_FADERATE         0x44   exe  @0x05707D7   # ... * [pm+44h]
+# Kex console (RVA_KEX_CONSOLE_FN): command list
+OFF_KEX_HEAD               0x10040 exe @0x0140391   # 0x140180: a command appended (head when empty ...)
+OFF_KEX_TAIL               0x10048 exe @0x01403A8   # ... and tail)
+# physics model (RVA_PHYS_MODELS): what the death routine 0x1A2DF0 collapses
+OFF_PHYS_SUBCOUNT          0x1C   exe  @0x01A2E8E
+OFF_PHYS_SUBPOS            0x11C  exe  @0x01A2E54
+OFF_PHYS_SUBOFF            0x124  exe  @0x01A2EB0
+OFF_PHYS_POS               0x44   exe  @0x01A2F4C @0x050EEDB   # sPosition (0x50EC50 reads the model's position and angles)
+OFF_PHYS_ANG               0x54   exe  @0x050EEFA   # its angles (bank, pitch, heading)
+OFF_PHYS_KIND              0xE8   exe  @0x01A3005   # [[model+E8h]] == 3: dynamics in the model (+154h), else at [model+21Ch]
+OFF_PHYS_DYN               0x154  exe  @0x01A302B   # add rbx, 154h
+OFF_PHYS_DYNPTR            0x21C  exe  @0x01A3034
+OFF_PDYN_ROTVEL            0x48   exe  @0x01A303B   # the dynamics' rotational velocity (the death spin)
+# ghosts (RVA_GHOST_REMOTE_HASH items): GhostRecvHeartbeat 0x191FD0, the tag picker 0x193AF0
+OFF_GHOST_TYPE             0x08   exe  @0x0193B26   # & 3: 1 AI, 3 player
+OFF_GHOST_RECV             0x0C   exe  @0x019219E @0x0192257   # received state (0x30 bytes)
+OFF_GHOST_MODE             0x2C   exe  @0x0193B30 @0x0192211   # received state +0x20: the player mode byte
+OFF_GHOST_PRED             0x3C   exe  @0x019225F   # predicted state
+OFF_GHOST_PREDVEL          0x48   exe  @0x019224F @0x0192275   # predicted state +0x0C: velocity
+OFF_GHOST_PICKED           0x7C   exe  @0x0193B57 @0x0193CDA   # the tag picker's own byte (the proxy marks a fallen body there)
+OFF_GSTATE_TURN            0x1A   exe  @0x0191BCD   # in a ghost state: turn rate (steering 0x1918D0)
+OFF_GSTATE_HEAD            0x1C   exe  @0x0191BEA   # heading
+OFF_GHOST_COORD            0x70   exe  @0x01936F3   # motion coordinator (the play function 0x193650)
+OFF_GHOST_MOTION           0x78   exe  @0x018F060   # GhostAddRemote 0x18EFA0 sets it to -1
+OFF_GHOST_SIZE             0xE8   exe  @0x018F016   # GhostAddRemote: the allocation's size
+# creature manager (RVA_CREATURE_MGR)
+OFF_CRMGR_INDEX            0x168  exe  @0x0040428   # object id -> creature index (RVA_CREATURE_MODE 0x40410)
+OFF_CRMGR_LIST             0x148  exe  @0x004043C @0x0041307   # the creatures
+OFF_CRMGR_COUNT            0x150  exe  @0x00412E3   # their count (0x41260 walks them)
+# motion database (RVA_MOTION_DB): RegisterTag 0x52D20, AddSchema 0x52DB0, its load 0x52BD0
+OFF_MDB_NAMES              0x40   exe  @0x0052D8D   # tag name map
+OFF_MDB_ACTBITS            0x78   exe  @0x0052C5E   # the action tag table (rebuilt through the tag database's vt+0x38)
+OFF_MDB_RECS               0x98   exe  @0x0053006   # schema records (0x30 each)
+OFF_MDB_COUNT              0xA0   exe  @0x0052FDC   # their count
+OFF_MDB_ACTORS             0xA4   exe  @0x0052E73   # actor count
+OFF_MDB_TAGDB              0xA8   exe  @0x0052D63 @0x0052C57   # tag database
+# motion set (RVA_MOTION_SET): its load 0x56B30 and RVA_MOTSET_BUILDMAP 0x56930
+OFF_MSET_INFO              0x08   exe  @0x0056BB9   # cached motion info (0x18 each)
+OFF_MSET_INFOCOUNT         0x10   exe  @0x0056B74 @0x0056B86
+OFF_MSET_MAP               0x14   exe  @0x0056A3B @0x0056A82   # motion number -> player handle
+OFF_MSET_MAPCOUNT          0x1C   exe  @0x0056997 @0x00569A7
+OFF_MSET_HANDLES           0x20   exe  @0x0056A7B   # handle list
+OFF_MSET_HCOUNT            0x28   exe  @0x0056A64 @0x0056A78
+OFF_MSET_MOTIONS           0xB4   exe  @0x0056A2C   # loaded motions (0x80 each)

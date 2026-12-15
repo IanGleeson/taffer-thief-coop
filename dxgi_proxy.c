@@ -1,24 +1,27 @@
 // Co-op experiment: dxgi.dll proxy for Thief: The Dark Project Remastered (build 1.1.7314).
 //
 // Thief1Remastered.exe imports dxgi.dll, so a dxgi.dll in the game folder loads before the system
-// one. Every real dxgi export is forwarded to C:\Windows\System32\dxgi.dll; the only thing this DLL
-// adds is a background thread that sets the network layer's max-player byte.
+// one. Every real dxgi export is forwarded to C:\Windows\System32\dxgi.dll.
 //
-// Why: the DirectPlay emulation kicks every joining player with "Maximum players reached" because
-// its player limit (one byte at RVA 0x14AA8C4, session object +0x54) is never set in Thief and stays
-// 0 (System Shock 2's multiplayer menu writes 4 there). The thread keeps that byte at MAX_PLAYERS
-// whenever it reads 0 (the game resets it to 0 at startup and on Close).
+// The first need: the DirectPlay emulation kicks every joining player with "Maximum players reached" because
+// its player limit (one byte, session object +0x54: RVA_LIMIT_BYTE) is never set in Thief and stays 0 (System
+// Shock 2's multiplayer menu writes 4 there). The join check itself is patched to a constant (MAX_PLAYERS).
 //
 // Safety:
-//  - does nothing unless the command line contains "-multiplayer";
-//  - checks the exact instruction bytes of the limit check (RVA 0x169213) before writing anything,
-//    so a different exe build is left alone;
+//  - does nothing unless the tfcoop mod is enabled or the command line contains "-multiplayer";
+//  - every game address is found by byte pattern first (tfc_sigs.c), and each patch checks the bytes it replaces;
 //  - logs to Saved Games\Nightdive Studios\Thief Remastered\tfcoop_<pid>.log.
 //
-// v7 patches the frob pickup gate (41FEB3) and waits 1.5 s after load before the synch.
+// v7 patches the frob pickup gate and waits 1.5 s after load before the synch.
 // v8 (co-op death): EndMission gate + console commands tfcoop_hold_death / tfcoop_revive for the script.
 // v37: the host can load a save, quick load or restart during a co-op mission; the partner reloads with it (g_reload).
 // v38: on a restart the client restarts too (own briefing and shop). v39: the death hold goes off at every mission end.
+// v40 (audit 15 December): partner messages checked (knockouts, credits, kit values), one WriteCode / code cave for
+// every patch, hooks that went in late now go in at start-up, g_kit / g_reload changed on the game thread only, the
+// proxy's own quest values no longer go over the network, test flags and pre-v6 paths removed.
+// v41: the structure offsets the proxy reads and writes (netman, player mode, physics model, ghosts, motion database...)
+// are read out of the game's own code at start-up (OFF_* in tfc_sigs.h), so a game update that changes one switches
+// co-op (or only the feature using it) off with a log line instead of the proxy using the wrong field.
 // v6 sends loop message 0x400 from the main loop like System Shock 2 (see LoopExtra).
 // v3 adds a detour (see TfcHook below and tfc_stub.asm) that calls the game's own netman StartSynch
 // once per mission load on the game thread, because Thief never calls it, and logs the synch state.
@@ -62,8 +65,12 @@ FWD(PIXGetCaptureState)
 FWD(SetAppCompatStringPointer)
 FWD(UpdateHMDEmulationStatus)
 
-#define MAX_PLAYERS      4
-// RVA_LIMIT_BYTE: session object (RVA 0x14AA870) + 0x54
+// v40: the join check is "players < limit" with the host counted (decompiled, devlog v21); System Shock 2 writes its 4
+// for four players in all. Co-op is for two, plus one slot of slack (v41, review): a partner who crashed and joins
+// again isn't refused while the engine still lists their old player. A fourth DirectPlay player is refused by the game
+// itself; the session layer (one partner, S.peer) refuses a second partner anyway.
+#define MAX_PLAYERS      3
+// RVA_LIMIT_BYTE: session object (RVA_SESSION) + 0x54
 // RVA_LIMIT_CHECK: movzx ecx, byte ptr [rip+...] -> the limit byte
 // net state read for the log (from static analysis of 1.1.7314; meanings partly inferred)
 // RVA_REMOTE_INGAME: remote players in game mode ("GameMode" net messages)
@@ -75,32 +82,36 @@ static const unsigned char CHECK_BYTES[7] = {   // v26: the displacement is fill
     0x0F, 0xB6, 0x0D, 0xAA, 0x16, 0x34, 0x01 };
 
 static FILE *g_log;
-static volatile int g_loop400;   // 1 when the loop 0x400 sender (v6) is installed
 
 static int g_verbose;   // v9: periodic diagnostics in the log (test runs: -multiplayer or tfcoop_debug.txt)
 
 // v19: one write per line under a lock (lines from several threads no longer interleave), the file stops at
-// 32 MB, and outside test runs one format string logs at most 20 lines per 10 s (per-frame callers can't
+// 32 MB, and outside test runs one call site logs at most 20 lines per 10 s (per-frame callers can't
 // flood it). Test runs keep every line: the harness reads them.
+// v40: the budget is per call site (file + line), not per format string: every Log("%s", ...) shared one budget,
+// and net-state lines were dropped with the rest. LogNet lines (state changes) are never limited.
 #define LOG_CAP_BYTES (32ull << 20)
+#define LOG_SITES 512
 static SRWLOCK g_logLock = SRWLOCK_INIT;
 static unsigned long long g_logBytes;
 static int g_logFull;
-static ULONGLONG g_logStart;   // the first minute (start-up: many hook lines share a format) is never limited
-static struct { const char *fmt; ULONGLONG since; unsigned n, dropped; } g_logRate[128];
-static void Log(const char *fmt, ...)
+static ULONGLONG g_logStart;   // the first minute (start-up: many hook lines) is never limited
+static struct { const char *file; int line; ULONGLONG since; unsigned n, dropped; } g_logRate[LOG_SITES];
+#define Log(...) LogAt(__FILE__, __LINE__, __VA_ARGS__)
+#define LogNet(...) LogAt(NULL, 0, __VA_ARGS__)
+static void LogAt(const char *file, int lineNo, const char *fmt, ...)
 {
     if (!g_log) return;
     char line[4096]; SYSTEMTIME t; GetLocalTime(&t);
     int o = _snprintf_s(line, sizeof line, _TRUNCATE, "%02d:%02d:%02d.%03d ", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
     if (o < 0) o = 0;
     AcquireSRWLockExclusive(&g_logLock);
-    if (!g_verbose && GetTickCount64() - g_logStart > 60000) {
+    if (file && !g_verbose && GetTickCount64() - g_logStart > 60000) {
         ULONGLONG now = GetTickCount64();
-        unsigned h = (unsigned)(((ULONG_PTR)fmt >> 3) % 128);
-        for (int i = 0; i < 8; i++, h = (h + 1) % 128) {
-            if (g_logRate[h].fmt && g_logRate[h].fmt != fmt) continue;
-            if (!g_logRate[h].fmt) { g_logRate[h].fmt = fmt; g_logRate[h].since = now; }
+        unsigned h = (unsigned)((((ULONG_PTR)file >> 3) * 31u + (unsigned)lineNo) % LOG_SITES);
+        for (int i = 0; i < 8; i++, h = (h + 1) % LOG_SITES) {
+            if (g_logRate[h].file && (g_logRate[h].file != file || g_logRate[h].line != lineNo)) continue;
+            if (!g_logRate[h].file) { g_logRate[h].file = file; g_logRate[h].line = lineNo; g_logRate[h].since = now; }
             if (now - g_logRate[h].since > 10000) {
                 if (g_logRate[h].dropped) {
                     int k = _snprintf_s(line + o, sizeof line - o, _TRUNCATE, "(%u more lines like the next were skipped) ", g_logRate[h].dropped);
@@ -129,6 +140,10 @@ static void Log(const char *fmt, ...)
 // and co-op stayed off without a word. The folder comes from the shell's own setting (User Shell Folders,
 // expanded); registry only, because this runs inside DllMain.
 static char g_saveDir[MAX_PATH];   // ...\Nightdive Studios\Thief Remastered
+// v40: the proxy's paths come from ANSI APIs; a character outside the system code page (a user name in another
+// script) comes back as '?', which no Windows file name can hold. Noted here, said in the log and on the Co-op page.
+static int g_pathLossy;
+static void PathCheck(const char *p) { if (strchr(p, '?')) g_pathLossy = 1; }
 static const char *SaveDir(void)
 {
     if (g_saveDir[0]) return g_saveDir;
@@ -140,6 +155,7 @@ static const char *SaveDir(void)
         _snprintf_s(sg, sizeof sg, _TRUNCATE, "%s\\Saved Games", up);
     }
     _snprintf_s(g_saveDir, sizeof g_saveDir, _TRUNCATE, "%s\\Nightdive Studios\\Thief Remastered", sg);
+    PathCheck(g_saveDir);
     return g_saveDir;
 }
 
@@ -298,24 +314,9 @@ static int LoadSlotAny(int slot)   // game thread: any save slot (15 = quick.sav
 static void CmdLoadSlot(const char *arg) { LoadSlot(arg ? atoi(arg) : -1); }
 
 static ULONGLONG g_playerSince;   // when the player object appeared (v7 delays StartSynch by 1.5 s)
-static volatile unsigned long g_hookCalls, g_flushes;
+static volatile unsigned long g_hookCalls;
 // RVA_FN_FLUSHPLAYER: void Flush(netman, playerQueueNode, guaranteed)
-
-// --- AI ghosts (v5) ------------------------------------------------------------------------------
-// cAIManager::CreateAI (0x3E7550) registers each AI with the ghost system (GhostAddLocal on the owner,
-// GhostAddRemote on a proxy machine, flags 0x41, rate 0.4) - but only if netman IsNetworkGame()
-// (0x4AC6D0 = net active && synch done) is already true. Thief creates its AIs when the save loads,
-// before our StartSynch finishes, so no AI is ever ghosted. The generic physics-object pass at synch
-// (0x50A920) skips AIs on purpose. Fix: after the synch, do CreateAI's registration for every AI.
-// Only active when the flag file tfcoop_aighost.txt exists next to the log (for A/B runs).
-// RVA_AIMANAGER: cAIManager*: +0x58 IAI* array, +0x60 count, IAI +0xC = obj id
 // RVA_OBJNET: ObjNet interface*: vtable +0x38 IsProxy(obj), +0x40 HostedHere(obj)
-// RVA_FN_GHOSTLOCAL: void GhostAddLocal(int obj, float rate, int flags)
-// RVA_FN_GHOSTREMOTE: void GhostAddRemote(int obj, float rate, int flags)
-static volatile int g_aiGhostFlag = -1, g_aiGhosted = 0;
-// RVA_FN_GHOSTLOOP: ghost loop handler (msg 0x400 = send local ghosts, 0x80 = remote)
-static volatile int g_noGhostSend = 0;   // set from flag file tfcoop_noghostsend.txt (A/B runs)
-static volatile unsigned long g_ghostSends;
 
 #include "tfc_sigs.c"   // v26: resolves tfc_sigs.h
 
@@ -325,29 +326,6 @@ static int FlagFile(const char *name)
     if (!SaveDir()[0]) return 0;
     _snprintf_s(path, sizeof path, _TRUNCATE, "%s\\%s", SaveDir(), name);
     return GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES;
-}
-
-static void GhostAllAIs(unsigned char *img)
-{
-    unsigned char *mgr = *(unsigned char **)(img + RVA_AIMANAGER);
-    void *objnet = *(void **)(img + RVA_OBJNET);
-    if (!mgr || !objnet) { Log("aighost: no AI manager (%p) or ObjNet (%p)", mgr, objnet); return; }
-    typedef int (*ObjFn)(void *, int);
-    typedef void (*GhostFn)(int, float, int);
-    ObjFn isProxy = (*(ObjFn **)objnet)[0x38 / 8], hostedHere = (*(ObjFn **)objnet)[0x40 / 8];
-    GhostFn addLocal = (GhostFn)(img + RVA_FN_GHOSTLOCAL), addRemote = (GhostFn)(img + RVA_FN_GHOSTREMOTE);
-    void **ais = *(void ***)(mgr + 0x58);
-    unsigned n = *(unsigned *)(mgr + 0x60), loc = 0, rem = 0, skip = 0;
-    char ids[512]; size_t o = 0; ids[0] = 0;
-    for (unsigned i = 0; ais && i < n && i < 2048; i++) {
-        if (!ais[i]) continue;
-        int obj = *(int *)((unsigned char *)ais[i] + 0xC);
-        if (hostedHere(objnet, obj)) { addLocal(obj, 0.4f, 0x41); loc++; }
-        else if (isProxy(objnet, obj)) { addRemote(obj, 0.4f, 0x41); rem++; }
-        else { skip++; continue; }
-        if (o < sizeof ids - 16) o += _snprintf_s(ids + o, sizeof ids - o, _TRUNCATE, " %d", obj);
-    }
-    Log("aighost: %u AIs: %u ghosted local, %u remote, %u neither; objs:%s", n, loc, rem, skip, ids);
 }
 
 // v11: each player's own shop (defined further down)
@@ -372,10 +350,84 @@ static void FadeIn(void);
 // RVA_PLAYER_MODE_PTR: player mode struct*, +0x24 = mode, +0x40 fade start, +0x44 fade rate
 // RVA_SIM_TIME_MS: sim time in ms (the fade code reads it)
 
+// v40 (audit 2.19): g_kit, g_reload and g_reloadNow change on the game thread only (the session thread's
+// check-then-set raced the game thread's). The session thread posts what it wants; LoopExtra and TfcHook run the
+// requests at their start, in the order they came (a gear list, then the save's failure: the kit state is set, then
+// dropped). A request made on the game thread runs at once.
+enum { GR_KIT_LOAD = 1, GR_RELOAD_SET, GR_RELOAD_CLEAR, GR_RELOAD_CLEAR2, GR_RELOAD_DROP, GR_RELOAD_GO, GR_RELOAD_GONE, GR_RELOAD_CANCEL };
+#define GR_MAX 32
+typedef struct { int op, arg; } GameReqItem;
+static GameReqItem g_gr[GR_MAX];
+static volatile int g_grN;
+static SRWLOCK g_grLock = SRWLOCK_INIT;
+static volatile DWORD g_gameThread;
+static void GameReqApply(int op, int arg)
+{
+    switch (op) {
+    case GR_KIT_LOAD: g_kitLeft = 0; g_kit = 3; break;                     // the client's gear for the save that loads next
+    case GR_RELOAD_SET: g_reload = arg; if (arg == 2) g_clientRestart = 1; break;   // M_RELOAD: 1 load, 2 restart
+    case GR_RELOAD_CLEAR: g_reload = 0; break;
+    case GR_RELOAD_CLEAR2: if (g_reload == 2) g_reload = 0; break;         // the host gave up its restart
+    case GR_RELOAD_DROP: g_reload = 0; if (g_kit == 3) g_kit = 0; break;   // the host's save couldn't be stored here
+    case GR_RELOAD_GO: g_reloadGo = 1; break;
+    case GR_RELOAD_GONE:                                                    // the partner went during a load for both
+        if (g_reload) { if (arg && !g_reloadNow) g_reloadGo = 0; g_reload = 0; }   // arg 1: we are the client
+        break;
+    case GR_RELOAD_CANCEL: g_reload = 0; g_reloadGo = 0; g_reloadGoAt = 0; g_reloadNow = 0; break;
+    }
+}
+// v41 (review): the requests are applied while g_grLock is held (they only set variables, nothing can fault or lock),
+// so ReloadSeen() on the session thread never sees them gone from the queue but not yet applied. A request made on
+// the game thread first applies the older ones still queued, then its own: the order stays as they were made.
+static void GameReqDrainLocked(void)   // game thread, g_grLock held
+{
+    for (int i = 0; i < g_grN; i++) GameReqApply(g_gr[i].op, g_gr[i].arg);
+    g_grN = 0;
+}
+static void GameReq(int op, int arg)
+{
+    if (g_gameThread && GetCurrentThreadId() == g_gameThread) {
+        AcquireSRWLockExclusive(&g_grLock);
+        GameReqDrainLocked();
+        GameReqApply(op, arg);
+        ReleaseSRWLockExclusive(&g_grLock);
+        return;
+    }
+    AcquireSRWLockExclusive(&g_grLock);
+    int ok = g_grN < GR_MAX;
+    if (ok) { g_gr[g_grN].op = op; g_gr[g_grN].arg = arg; g_grN++; }
+    ReleaseSRWLockExclusive(&g_grLock);
+    if (!ok) Log("ERROR game request %d dropped (queue full)", op);
+}
+// g_reload as it will be once the requests still queued have run: the session thread reads this where a message right
+// behind the one that posted (M_START_SAVE after M_RELOAD) must see the change
+static int ReloadSeen(void)
+{
+    AcquireSRWLockExclusive(&g_grLock);
+    int v = g_reload;
+    for (int i = 0; i < g_grN; i++)
+        switch (g_gr[i].op) {
+        case GR_RELOAD_SET: v = g_gr[i].arg; break;
+        case GR_RELOAD_CLEAR: case GR_RELOAD_DROP: case GR_RELOAD_GONE: case GR_RELOAD_CANCEL: v = 0; break;
+        case GR_RELOAD_CLEAR2: if (v == 2) v = 0; break;
+        }
+    ReleaseSRWLockExclusive(&g_grLock);
+    return v;
+}
+static void GameReqRun(void)   // game thread
+{
+    if (!g_gameThread) g_gameThread = GetCurrentThreadId();
+    if (!g_grN) return;
+    AcquireSRWLockExclusive(&g_grLock);
+    GameReqDrainLocked();   // v41: applied under the lock (see GameReq)
+    ReleaseSRWLockExclusive(&g_grLock);
+}
+
 void TfcHook(void *netFromRdi)
 {
     unsigned char *img = g_img;
     g_hookCalls++;
+    GameReqRun();   // v40
     int playerObj = *(volatile int *)(img + RVA_PLAYER_OBJ);
     void *net = *(void * volatile *)(img + RVA_NETMAN_PTR);
     int synching = *(volatile int *)(img + RVA_SYNCHING);
@@ -384,7 +436,7 @@ void TfcHook(void *netFromRdi)
     if (g_rearm) {   // v9: EndMission went through; the player object id can stay set (End Game, run c20)
         g_rearm = 0;
         if (!g_armed) Log("hook: mission ended -> re-armed for the next mission (synchDone %d)", done);
-        g_armed = 1; g_nudged = 0; g_aiGhosted = 0; g_playerSince = 0;
+        g_armed = 1; g_nudged = 0; g_playerSince = 0;
         if (g_kit == 5) { g_kit = 0; Log("kit: the failed shop run's mission ended"); }
         g_synchWithPeer = 0;   // v20
     }
@@ -398,7 +450,7 @@ void TfcHook(void *netFromRdi)
                 g_kitSince = now; Log("kit: shop run in game mode - waiting for the script's gear list");
                 // not synched, so Dark holds this copy paused for the other player and script timers never run
                 // (runs e2-e4): count the partner in, as after a synch
-                int players = net ? *(volatile int *)((unsigned char *)net + 0x1CC) : 0;
+                int players = net ? *(volatile int *)((unsigned char *)net + OFF_NET_PLAYERS) : 0;
                 if (players > 1) {
                     *(volatile int *)(img + RVA_REMOTE_INGAME) = players - 1;
                     ((void (*)(void))(img + RVA_FN_PAUSECHECK))();
@@ -407,7 +459,7 @@ void TfcHook(void *netFromRdi)
                 // v12: nobody should see this mission start: fully faded out from its first frame (the renderer
                 // fades by (simTime - [pm+40h]) * [pm+44h]); the host's mission fades in after the load
                 unsigned char *pm = *(unsigned char * volatile *)(img + RVA_PLAYER_MODE_PTR);
-                if (pm) { *(volatile int *)(pm + 0x40) = *(volatile int *)(img + RVA_SIM_TIME_MS) - 1000; *(volatile float *)(pm + 0x44) = 0.01f; }
+                if (pm) { *(volatile int *)(pm + OFF_PMODE_FADESTART) = *(volatile int *)(img + RVA_SIM_TIME_MS) - 1000; *(volatile float *)(pm + OFF_PMODE_FADERATE) = 0.01f; }
             }
             else if (now - g_kitSince > 4000) { Log("kit: no gear list from the script after 4 s - loading without it"); CmdKit(""); }
         } else if (g_kit == 1 && !g_kitSince && now - g_kitArmedAt > 60000) {
@@ -424,7 +476,7 @@ void TfcHook(void *netFromRdi)
     }
     if (!playerObj) {
         if (!g_armed) Log("hook: no player object -> re-armed for the next mission");
-        g_armed = 1; g_nudged = 0; g_aiGhosted = 0; g_playerSince = 0;
+        g_armed = 1; g_nudged = 0; g_playerSince = 0;
     } else if (!g_playerSince) {
         // v7: give mission scripts 1.5 s (net marking) before the synch; v9: counted from game mode, so a
         // stale player id at the menu after End Game starts nothing
@@ -434,7 +486,7 @@ void TfcHook(void *netFromRdi)
             // script finds at that first look then belongs to this mission. A partner who backed out or was lost
             // while it loaded (the game still lists them) is reported right away.
             if (SesRole()) {
-                int players = net ? *(volatile int *)((unsigned char *)net + 0x1CC) : 0;
+                int players = net ? *(volatile int *)((unsigned char *)net + OFF_NET_PLAYERS) : 0;
                 LinkWrite("start");
                 if (g_partnerOutPre) LinkWrite("out");
                 else if (!SesPeer() && players >= 2) LinkWrite("gone");
@@ -459,7 +511,7 @@ void TfcHook(void *netFromRdi)
     PreSynchWatch(img, net, playerObj);   // v20
     done = *(volatile int *)(img + RVA_SYNCH_DONE);
     if (done && !g_nudged && !g_armed && net && playerObj) {   // v9: only after our own StartSynch for this mission
-        int players = *(volatile int *)((unsigned char *)net + 0x1CC);
+        int players = *(volatile int *)((unsigned char *)net + OFF_NET_PLAYERS);
         int remote = *(volatile int *)(img + RVA_REMOTE_INGAME);
         g_nudged = 1; g_nudgedAt = GetTickCount64(); g_missionEnded = 0;
         g_hostEnd = 0;   // v11: the last mission's end no longer counts (was only reset at the handshake)
@@ -473,34 +525,6 @@ void TfcHook(void *netFromRdi)
         } else {
             Log("hook: synch done; players=%d remoteInGame=%d (no nudge)", players, remote);
         }
-    }
-    if (done && !g_aiGhosted && net && playerObj) {
-        g_aiGhosted = 1;
-        if (g_aiGhostFlag < 0) g_aiGhostFlag = FlagFile("tfcoop_aighost.txt");
-        if (g_aiGhostFlag) GhostAllAIs(img);
-        else Log("aighost: flag file absent - AIs left as the game set them up");
-    }
-    // Thief never sends loop message 0x400, whose branch (RVA 0x4ABE35) flushes netman's per-player
-    // message queues (+0x2E0 guaranteed, +0x2F0 other) via 0x4AAB10 and then calls netman vtable +0x198.
-    // Without it every message sent after synch (ghost heartbeats, script broadcasts) piles up forever.
-    // Do the same here, once per frame, after synch is done.
-    if (!g_loop400 && net && !*(volatile int *)(img + RVA_SYNCHING) && *(volatile int *)(img + RVA_SYNCH_DONE)) {
-        // v5: the ghost system's loop handler (0x18FDD0) sends heartbeats for local ghosts (players, AIs,
-        // physics objects) only on that same loop message 0x400; remote ghosts are processed on 0x80,
-        // which Thief does send. Run its 0x400 branch first (it only reads globals), then flush below.
-        if (!g_noGhostSend && !(g_reload && g_nudged)) {   // v37: none from a mission that a reload replaces
-            typedef int (*LoopFn)(void *self, int msg, void *data);
-            ((LoopFn)(img + RVA_FN_GHOSTLOOP))(NULL, 0x400, NULL);
-            if (++g_ghostSends == 1) Log("hook: first ghost send pass (loop message 0x400 branch of 0x18FDD0)");
-        }
-        typedef void (*FlushFn)(void *net, void *node, int guaranteed);
-        FlushFn flush = (FlushFn)(img + RVA_FN_FLUSHPLAYER);
-        unsigned char *n = (unsigned char *)net;
-        for (void **node = *(void ***)(n + 0x2E0); node; node = (void **)*node) flush(net, node, 1);
-        for (void **node = *(void ***)(n + 0x2F0); node; node = (void **)*node) flush(net, node, 0);
-        void (**vt)(void *) = *(void (***)(void *))net;
-        vt[0x198 / 8](net);
-        if (++g_flushes == 1) Log("hook: first manual queue flush (loop message 0x400 never comes in Thief)");
     }
     g_synch = *(volatile int *)(img + RVA_SYNCHING) != 0;
 }
@@ -522,10 +546,9 @@ static volatile unsigned long g_convBlocked, g_convAllowed;
 // { first 8 bytes of the frame info, ms since the last 0x400, cLoop+0x24 }. Thief's build has that
 // block removed, so nothing that listens for 0x400 ever runs (netman queue flush, ghost sends, maybe
 // more). We detour Thief's Go at RVA 0x99B1EB (right after the 0x80 dispatch; rsi = cLoop,
-// r12 = frame info) and send it the same way. When this is installed, TfcHook's hand-copied
-// ghost send and queue flush are skipped. Flag file tfcoop_noloop400.txt keeps the old behaviour.
+// r12 = frame info) and send it the same way. Without it every message sent after the synch (ghost heartbeats,
+// script broadcasts) would pile up in netman's queues for good.
 static const unsigned char LOOP_BYTES[10] = { 0x48, 0x8B, 0x4E, 0x10, 0x48, 0x8B, 0x01, 0xFF, 0x50, 0x38 };
-static volatile int g_loop400 = 0;
 static volatile unsigned long g_loop400Sent;
 static ULONGLONG g_loop400Last;
 
@@ -553,7 +576,7 @@ static void PartnerOutCheck(void)
     if (!net || !*(volatile int *)(img + RVA_NET_ACTIVE) || !*(volatile int *)(img + RVA_SYNCH_DONE)) return;
     // right after the synch remoteInGame is still 0 until TfcHook's nudge (run c8: a false "left" at start)
     if (!g_nudged || GetTickCount64() - g_nudgedAt < 2000) return;
-    int players = *(volatile int *)(net + 0x1CC);
+    int players = *(volatile int *)(net + OFF_NET_PLAYERS);
     int remote = *(volatile int *)(img + RVA_REMOTE_INGAME);
     if (players < 2 || remote >= players - 1) return;
     *(volatile int *)(img + RVA_REMOTE_INGAME) = players - 1;
@@ -572,7 +595,7 @@ static void PreSynchWatch(unsigned char *img, void *net, int playerObj)
     // from the moment this mission is playable here until its synch finishes, in a co-op session
     if (g_nudged || !net || !playerObj || !g_playerSince || !SesRole()) { g_preStuckSince = 0; g_preAloneLog = 0; return; }
     ULONGLONG now = GetTickCount64();
-    int players = *(volatile int *)((unsigned char *)net + 0x1CC);
+    int players = *(volatile int *)((unsigned char *)net + OFF_NET_PLAYERS);
     if (!g_partnerOutPre && g_outPreSince && now - g_outPreSince > 10000 && SesPartnerState() == 5) {
         g_partnerOutPre = 1; g_outPreSince = 0;
         Log("synch: the partner has been in the menus for 10 s - not waiting for them");
@@ -603,10 +626,23 @@ static void PreSynchWatch(unsigned char *img, void *net, int playerObj)
 
 static void CombatTick(void);   // v16
 static void ResendTune(void);   // v22
+static void QuestSendHookInstall(void);   // v40
 static int EarlyPatch(unsigned char *at, const unsigned char *expect, const unsigned char *repl, size_t n, const char *what);
+// v40: the precise clock in microseconds. Was count / (freq / 1000000) in whole numbers: 19% fast on a 3.58 MHz timer.
+static ULONGLONG NowUs(void)
+{
+    static LARGE_INTEGER qpf;
+    LARGE_INTEGER qn;
+    if (!qpf.QuadPart) QueryPerformanceFrequency(&qpf);
+    QueryPerformanceCounter(&qn);
+    ULONGLONG q = (ULONGLONG)qn.QuadPart, f = (ULONGLONG)qpf.QuadPart;
+    return q / f * 1000000ull + q % f * 1000000ull / f;
+}
 static void __cdecl LoopExtra(unsigned char *loop, unsigned char *frameInfo)
 {
+    GameReqRun();   // v40: what the session thread asked for
     if (!g_cmdsRegistered) RegisterCommands();   // game thread, after start-up registration
+    QuestSendHookInstall();   // v40: once the quest service is up
     KitAbortCheck();
     PartnerOutCheck();
     SnapshotBody();
@@ -668,11 +704,7 @@ static void __cdecl LoopExtra(unsigned char *loop, unsigned char *frameInfo)
     // 46.9 ms (about 20 Hz, every third frame at 60 fps). Now a precise clock and a pass every frame, at most every
     // 15 ms (frame rates above ~66 fps skip some frames: an object over its send threshold repeats its update every
     // pass, analysis/net-timing.md section 1).
-    static LARGE_INTEGER qpf;
-    LARGE_INTEGER qn;
-    if (!qpf.QuadPart) QueryPerformanceFrequency(&qpf);
-    QueryPerformanceCounter(&qn);
-    ULONGLONG nowUs = (ULONGLONG)(qn.QuadPart / (qpf.QuadPart / 1000000 ? qpf.QuadPart / 1000000 : 1));
+    ULONGLONG nowUs = NowUs();
     unsigned elapsed = g_loop400Last ? (unsigned)((nowUs - g_loop400Last) / 1000) : 15;
     if (g_loop400Last && nowUs - g_loop400Last < 15000) return;
     g_loop400Last = nowUs;
@@ -699,10 +731,11 @@ static void __cdecl LoopExtra(unsigned char *loop, unsigned char *frameInfo)
     if (net && !*(volatile int *)(g_img + RVA_SYNCHING) && *(volatile int *)(g_img + RVA_SYNCH_DONE)) {
         typedef void (*FlushFn)(void *net, void *node, int guaranteed);
         FlushFn flush = (FlushFn)(g_img + RVA_FN_FLUSHPLAYER);
+        // v41: +0x2E0 is a fixed byte of RVA_HOOK's pattern (the same branch's first queue); the rest is read from that code
         for (void **node = *(void ***)(net + 0x2E0); node; node = (void **)*node) flush(net, node, 1);
-        for (void **node = *(void ***)(net + 0x2F0); node; node = (void **)*node) flush(net, node, 0);
+        for (void **node = *(void ***)(net + OFF_NET_QUEUE2); node; node = (void **)*node) flush(net, node, 0);
         void (**vt)(void *) = *(void (***)(void *))net;
-        vt[0x198 / 8](net);
+        vt[OFF_NET_VT_SEND / 8](net);
     }
     if (++g_loop400Sent == 1) Log("loop: first loop message 0x400 sent to all loop clients");
 }
@@ -719,8 +752,10 @@ static void __cdecl LoopExtra(unsigned char *loop, unsigned char *frameInfo)
 //   tfcoop_revive          player mode back to 0 (standing) through the game's own SetPlayerMode, body
 //                          rebuilt, death fade lifted
 //   tfcoop_unfade          lift the death fade only (the dead player watches the other one)
-static void *AllocNear(unsigned char *target);
-static int SuspendOthers(HANDLE *hs, int max, unsigned char *lo, unsigned char *hi);
+static unsigned char *CaveOpen(unsigned char *at, size_t max);   // v40 (code patches section)
+static void CaveClose(unsigned char *t, unsigned char *end);
+static int WriteJump(unsigned char *at, unsigned char *t, size_t n, const char *what);
+static int WriteCode(unsigned char *at, const void *bytes, size_t n, const char *what);
 static int EntryDetourLen(unsigned char *at, const unsigned char *orig, int len, void *fn, int argReg, int useResult, const char *what);   // v30: used by the climbing hook
 static const unsigned char ENDM_BYTES[6] = { 0x40, 0x53, 0x48, 0x83, 0xEC, 0x20 };   // push rbx / sub rsp,20h
 // RVA_FN_SETPLAYERMODE: void SetPlayerMode(int mode): 0 stand ... 7 dead
@@ -759,27 +794,38 @@ static unsigned char *PlayerModel(void)
 static void SnapshotBody(void)   // game thread, every frame while alive
 {
     if (PlayerMode() == 7) return;
-    unsigned char *m = PlayerModel();
-    if (!m) return;
-    int n = *(int *)(m + 0x1C);
-    float *off = *(float **)(m + 0x124);
-    if (n <= 0 || n > MAX_SUBMODELS || !off) return;
-    float zero = 1;
-    for (int i = 0; i < n * 3; i++) if (off[i] != 0.0f) zero = 0;
-    if (zero) return;                       // already collapsed: keep the last good copy
-    memcpy(g_subOff, off, (size_t)n * 12);
-    g_subCount = n;
+    __try {   // v40: a fault leaves the last good copy (v41: the model's offsets come from the death routine's code)
+        unsigned char *m = PlayerModel();
+        if (!m) return;
+        int n = *(int *)(m + OFF_PHYS_SUBCOUNT);
+        float *off = *(float **)(m + OFF_PHYS_SUBOFF);
+        if (n <= 0 || n > MAX_SUBMODELS || !off) return;
+        float zero = 1;
+        for (int i = 0; i < n * 3; i++) if (off[i] != 0.0f) zero = 0;
+        if (zero) return;                       // already collapsed: keep the last good copy
+        memcpy(g_subOff, off, (size_t)n * 12);
+        g_subCount = n;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        static int once;
+        if (!once++) Log("ERROR death: reading the player's body faulted - a revive won't rebuild it");
+    }
 }
 
+static void RestoreBodyIn(void);
 static void RestoreBody(void)
 {
+    __try { RestoreBodyIn(); } __except (EXCEPTION_EXECUTE_HANDLER) { Log("ERROR death: rebuilding the body faulted"); }   // v40
+}
+static void RestoreBodyIn(void)
+{
     unsigned char *m = PlayerModel();
-    if (!m || g_subCount <= 0 || *(int *)(m + 0x1C) != g_subCount) { Log("death: body not restored (model %p, saved %d)", m, g_subCount); return; }
-    float *off = *(float **)(m + 0x124), *ctr = (float *)(m + 0x44);
-    unsigned char *pos = *(unsigned char **)(m + 0x11C);
+    if (!m || g_subCount <= 0 || *(int *)(m + OFF_PHYS_SUBCOUNT) != g_subCount) { Log("death: body not restored (model %p, saved %d)", m, g_subCount); return; }
+    float *off = *(float **)(m + OFF_PHYS_SUBOFF), *ctr = (float *)(m + OFF_PHYS_POS);
+    unsigned char *pos = *(unsigned char **)(m + OFF_PHYS_SUBPOS);
+    if (!off) { Log("ERROR death: body not restored (no sub-model offsets)"); return; }
     memcpy(off, g_subOff, (size_t)g_subCount * 12);
     // sPosition = { vector pos; short cell, hint; angvec { bank, pitch, heading } }: the body upright, keep heading
-    short *ang = (short *)(m + 0x54);
+    short *ang = (short *)(m + OFF_PHYS_ANG);
     ang[0] = 0; ang[1] = 0;
     for (int i = 0; i < g_subCount && pos; i++)
         for (int c = 0; c < 3; c++) {
@@ -789,8 +835,9 @@ static void RestoreBody(void)
             short *sa = (short *)(b + 0x10);
             sa[0] = 0; sa[1] = 0; sa[2] = ang[2];
         }
-    unsigned char *dyn = (**(int **)(m + 0xE8) == 3) ? m + 0x154 : *(unsigned char **)(m + 0x21C);
-    if (dyn) { float z[3] = { 0, 0, 0 }; memcpy(dyn + 0x48, z, 12); }
+    int *kind = *(int **)(m + OFF_PHYS_KIND);
+    unsigned char *dyn = (kind && *kind == 3) ? m + OFF_PHYS_DYN : *(unsigned char **)(m + OFF_PHYS_DYNPTR);
+    if (dyn) { float z[3] = { 0, 0, 0 }; memcpy(dyn + OFF_PDYN_ROTVEL, z, 12); }
     Log("death: body restored (%d sub-models, head offset %.2f %.2f %.2f)", g_subCount, g_subOff[0][0], g_subOff[0][1], g_subOff[0][2]);
 }
 
@@ -839,12 +886,25 @@ static void QuestPut(void **q, const char *n, int v, int type)   // set, or crea
 // type, qd) -> qd vt+0xA0. We swap the two pointers in DllMain, before the game registers its messages.
 static void *g_origQuesSet, *g_origQuesCreate;
 static volatile long g_questKept, g_questPassed;
-static int PerPlayerQuest(const char *n)
+// v40 (audit 1.3): the one rule for per-player quest values. scope QP_NET: a change that stays on its own machine
+// (the net filters, sending and receiving). DrAch*: the achievement flags and counters are each player's own (run
+// achB2: the client's DrAchDetected credit came back to the host and cost the host Ghost; the host's own detection
+// script doesn't count the partner's avatar). scope 1 / 0 (campaign / mission type): what goes with the client's own
+// gear (shop run, the host's saves): the proxy's own tp_coop_* aside (each copy sets them fresh), and of the mission
+// values only the shop's.
+#define QP_NET (-1)
+#define QP_NAME_MAX 48   // KitQ.name
+static int PerPlayerQuest(const char *n, int scope)
 {
-    // DrAch*: the achievement flags and counters are each player's own (run achB2: the client's DrAchDetected credit came
-    // back to the host and cost the host Ghost; the host's own detection script doesn't count the partner's avatar)
-    __try { return n && (strncmp(n, "tp_", 3) == 0 || strncmp(n, "DrS", 3) == 0 || strncmp(n, "DrAch", 5) == 0 || strcmp(n, "TOTAL_LOOT") == 0); }
-    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+    __try {
+        if (!n) return 0;
+        int own = strncmp(n, "tp_", 3) == 0 || strncmp(n, "DrS", 3) == 0 || strncmp(n, "DrAch", 5) == 0;
+        if (scope == QP_NET) return own || strcmp(n, "TOTAL_LOOT") == 0;
+        if (strncmp(n, "tp_coop_", 8) == 0 || strnlen(n, QP_NAME_MAX) >= QP_NAME_MAX) return 0;
+        if (scope == 1) return own;
+        if (scope == 0) return strcmp(n, "DrSMoneyStart") == 0 || strcmp(n, "DrSMoneySpent") == 0 || strcmp(n, "DrSShopItems") == 0;
+        return 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
 }
 static void QuestNetLog(const char *what, const char *n, int v, int kept)
 {
@@ -856,26 +916,76 @@ static void QuestNetLog(const char *what, const char *n, int v, int kept)
 }
 static void __cdecl QuesSetFilter(const char *name, int value, void *qd)
 {
-    if (PerPlayerQuest(name)) { QuestNetLog("set", name, value, 1); return; }
+    if (PerPlayerQuest(name, QP_NET)) { QuestNetLog("set", name, value, 1); return; }
     QuestNetLog("set", name, value, 0);
     ((void (*)(const char *, int, void *))g_origQuesSet)(name, value, qd);
 }
 static void __cdecl QuesCreateFilter(const char *name, int value, int type, void *qd)
 {
-    if (PerPlayerQuest(name)) { QuestNetLog("create", name, value, 1); return; }
+    if (PerPlayerQuest(name, QP_NET)) { QuestNetLog("create", name, value, 1); return; }
     QuestNetLog("create", name, value, 0);
     ((void (*)(const char *, int, int, void *))g_origQuesCreate)(name, value, type, qd);
 }
 static int SwapHandler(unsigned char *img, unsigned rvaDesc, unsigned rvaFn, void *mine, void **orig, const char *what)
 {
     void **slot = (void **)(img + rvaDesc + 0x10);
-    if (*slot != (void *)(img + rvaFn)) { Log("start-up: %s handler not where expected - quest values sync as before", what); return 0; }
-    DWORD old;
-    if (!VirtualProtect(slot, sizeof(void *), PAGE_READWRITE, &old)) return 0;
-    *orig = *slot; *slot = mine;
-    VirtualProtect(slot, sizeof(void *), old, &old);
+    if (*slot != (void *)(img + rvaFn)) { Log("ERROR start-up: %s handler not where expected - quest values sync as before", what); return 0; }
+    void *was = *slot;
+    *orig = was;   // set before the swap: a message may arrive at once
+    if (!WriteCode((unsigned char *)slot, &mine, sizeof mine, what)) return 0;
     Log("start-up: %s handler swapped (per-player values stay local)", what);
     return 1;
+}
+
+// v40 (audit 4.8): per-player values aren't sent at all. IQuestData Set (+0x20) and Create (+0x18) send the "Set /
+// Create Quest Data" net message and then jump to the local-only versions (+0xA8 / +0xA0, which the net handlers above
+// call too). For a per-player name ours calls the local version alone: the partner dropped those values anyway, and
+// the proxy's own tp_coop_* values went out up to 4x a second while picking a lock. The two vtable slots are swapped
+// once the quest service is up (game thread), after checking that each original ends in that jump.
+typedef int (*QSetFn)(void *, const char *, int);
+typedef int (*QCreateFn)(void *, const char *, int, int);
+static QSetFn g_qSetOrig;
+static QCreateFn g_qCreateOrig;
+static int g_qSendHook;   // 0 not yet, 1 in, -1 not possible (logged once)
+static int __cdecl QuestSetSend(void *q, const char *n, int v)
+{
+    if (PerPlayerQuest(n, QP_NET)) return ((QSetFn)(*(void ***)q)[0xA8 / 8])(q, n, v);
+    return g_qSetOrig(q, n, v);
+}
+static int __cdecl QuestCreateSend(void *q, const char *n, int v, int type)
+{
+    if (PerPlayerQuest(n, QP_NET)) return ((QCreateFn)(*(void ***)q)[0xA0 / 8])(q, n, v, type);
+    return g_qCreateOrig(q, n, v, type);
+}
+static int CodeHas(const unsigned char *f, size_t within, const char *bytes, size_t n)
+{
+    for (size_t i = 0; i + n <= within; i++) if (memcmp(f + i, bytes, n) == 0) return 1;
+    return 0;
+}
+static int WriteCode(unsigned char *at, const void *bytes, size_t n, const char *what);
+static void **QuestIface(void);
+static void QuestRelease(void **q);
+static void QuestSendHookInstall(void)   // game thread, each frame until the quest service answers
+{
+    if (g_qSendHook) return;
+    void **q = NULL;
+    __try { q = QuestIface(); } __except (EXCEPTION_EXECUTE_HANDLER) { q = NULL; }
+    if (!q) return;
+    void **vt = *(void ***)q;
+    unsigned char *fc = (unsigned char *)vt[0x18 / 8], *fs = (unsigned char *)vt[0x20 / 8];
+    IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(g_img + ((IMAGE_DOS_HEADER *)g_img)->e_lfanew);
+    unsigned char *end = g_img + nt->OptionalHeader.SizeOfImage;
+    int ok = 0;
+    __try {
+        ok = fc > g_img && fc < end && fs > g_img && fs < end && (void *)fc != (void *)QuestCreateSend
+             && CodeHas(fc, 0x80, "\xFF\xA0\xA0\x00\x00\x00", 6) && CodeHas(fs, 0x80, "\xFF\xA0\xA8\x00\x00\x00", 6);
+    } __except (EXCEPTION_EXECUTE_HANDLER) { ok = 0; }
+    if (!ok) { g_qSendHook = -1; QuestRelease(q); Log("ERROR quest net: Set / Create aren't the expected code - per-player values still go to the partner (who drops them)"); return; }
+    g_qCreateOrig = (QCreateFn)fc; g_qSetOrig = (QSetFn)fs;
+    void *mine[2] = { (void *)QuestCreateSend, (void *)QuestSetSend };   // slots +0x18, +0x20
+    g_qSendHook = WriteCode((unsigned char *)&vt[0x18 / 8], mine, sizeof mine, "quest net (send filter)") ? 1 : -1;
+    QuestRelease(q);
+    if (g_qSendHook == 1) Log("quest net: per-player values are no longer sent to the partner");
 }
 
 // --- each player's own shop (v11) ------------------------------------------------------------------------
@@ -934,10 +1044,7 @@ static int QuestSnapshot(void **q, KitQ *out, int max)
         while ((*(int (***)(void *))it)[0x18 / 8](it) == 0 && count < max) {
             const char *n = (*(const char *(***)(void *))it)[0x28 / 8](it);
             int v = (*(int (***)(void *))it)[0x30 / 8](it);
-            int want = n && strncmp(n, "tp_coop_", 8) != 0 &&
-                (type == 1 ? (strncmp(n, "tp_", 3) == 0 || strncmp(n, "DrS", 3) == 0 || strncmp(n, "DrAch", 5) == 0)
-                           : (strcmp(n, "DrSMoneyStart") == 0 || strcmp(n, "DrSMoneySpent") == 0 || strcmp(n, "DrSShopItems") == 0));
-            if (want) {
+            if (PerPlayerQuest(n, type)) {   // v40: the shared rule
                 strncpy_s(out[count].name, sizeof out[0].name, n, _TRUNCATE);
                 out[count].value = v; out[count].type = type; count++;
             }
@@ -949,13 +1056,19 @@ static int QuestSnapshot(void **q, KitQ *out, int max)
 }
 
 // tfcoop_kit <archetype:count,...> (mission script, shop run): the client's own gear
+static int WriteWholeFile(const char *path, const char *data, DWORD size);   // tfc_session.c
 static void __cdecl CmdKit(const char *arg)
 {
     if (g_kit != 1) { Log("kit: inventory arrived outside a shop run - ignored"); return; }
     char path[MAX_PATH]; KitFilePath(path, sizeof path);
     const char *inv = arg ? arg : "";
-    FILE *f = NULL;
-    if (fopen_s(&f, path, "wb") == 0 && f) { fprintf(f, "gear=%s\n", inv); fclose(f); }
+    {   // v40: temp file + replace, as the session thread writes it (the script never reads half a file)
+        size_t bn = strlen(inv) + 8;
+        char *body = (char *)malloc(bn);
+        if (!body || !WriteWholeFile(path, body, (DWORD)_snprintf_s(body, bn, _TRUNCATE, "gear=%s\n", inv)))
+            Log("ERROR kit: couldn't write %s (%lu)", path, GetLastError());
+        free(body);
+    }
     void **q = NULL;
     __try { q = QuestIface(); if (q) KitSnapshot(q); } __except (EXCEPTION_EXECUTE_HANDLER) { Log("kit: reading quest values faulted"); }
     QuestRelease(q);
@@ -971,17 +1084,25 @@ static void __cdecl CmdKit(const char *arg)
 static void KitRestore(void)   // game thread: the host's mission has loaded on the client
 {
     void **q = NULL;
-    int nk = KitQGet(g_kitUse);
+    int nk = KitQGet(g_kitUse), put = 0, refused = 0;
     __try {
         q = QuestIface();
         if (q) {
-            for (int i = 0; i < nk; i++) QuestPut(q, g_kitUse[i].name, g_kitUse[i].value, g_kitUse[i].type);
+            for (int i = 0; i < nk; i++) {
+                // v40 (audit 1.3): the values may come from the host (M_GEARLOAD): per-player names only, type 0 or 1
+                g_kitUse[i].name[QP_NAME_MAX - 1] = 0;
+                // v41 (review): the type first - QP_NET (-1) would take PerPlayerQuest's network rule and skip its checks
+                if (g_kitUse[i].type != 0 && g_kitUse[i].type != 1) { refused++; continue; }
+                if (!PerPlayerQuest(g_kitUse[i].name, g_kitUse[i].type)) { refused++; continue; }
+                QuestPut(q, g_kitUse[i].name, g_kitUse[i].value, g_kitUse[i].type); put++;
+            }
             QuestPut(q, "tp_coop_kit", 2, 1);
         }
-    } __except (EXCEPTION_EXECUTE_HANDLER) { Log("kit: restoring quest values faulted"); }
+    } __except (EXCEPTION_EXECUTE_HANDLER) { Log("ERROR kit: restoring quest values faulted"); }
     QuestRelease(q);
-    __try { FadeIn(); } __except (EXCEPTION_EXECUTE_HANDLER) { }   // v12: after the black shop run
-    Log("kit: %d own values restored; the script puts the own gear back", nk);
+    __try { FadeIn(); } __except (EXCEPTION_EXECUTE_HANDLER) { Log("ERROR kit: lifting the fade faulted"); }   // v12: after the black shop run
+    if (refused) Log("ERROR kit: %d value(s) refused (not a per-player name, or a wrong type)", refused);
+    Log("kit: %d own values restored; the script puts the own gear back", put);
 }
 
 // v19 (game thread, every frame): the session ended while a shop run or the load of the host's save was
@@ -1094,11 +1215,19 @@ static void __cdecl CmdLoot(const char *arg)
 // <gold>,<gems>,<goods>"); we add its own per-player quest values and send it all to the host, which writes
 // it next to every save it makes (tfcoop_gear_<slot>.txt) and sends it back when that save is loaded.
 static KitQ g_gearQ[KIT_MAXQ];
-static char g_gearText[20000], g_gearSent[20000];
+static char g_gearText[20000], g_gearSent[20000];   // game thread only
+// v41 (review): set by the session thread when a partner's handshake passes (a join or a rejoin): the next report goes
+// to the host even if it is unchanged (the script sends every 5 s and leaves the skip to us). A flag, not a write to
+// g_gearSent, which belongs to the game thread.
+static volatile LONG g_gearResend;
+// v41 (review): the knockout refused before the script named its stand-in source is logged once per session (reset
+// with the handshake, tfc_session.c)
+static volatile LONG g_koEarlyLogged;
 static void SesGearSend(const char *text);
 static void __cdecl CmdGear(const char *arg)
 {
     if (!arg || SesRole() != 2 || !SesPeer()) return;
+    if (InterlockedExchange(&g_gearResend, 0)) g_gearSent[0] = 0;
     char gear[4096] = "", loot[64] = "0,0,0";
     const char *semi = strchr(arg, ';');
     size_t gl = semi ? (size_t)(semi - arg) : strlen(arg);
@@ -1226,7 +1355,7 @@ static void __cdecl CmdScriptLog(const char *arg) { Log("script: %s", arg ? arg 
 static int PlayerMode(void)
 {
     unsigned char *pm = *(unsigned char * volatile *)(g_img + RVA_PLAYER_MODE_PTR);
-    return pm ? *(volatile int *)(pm + 0x24) : -1;
+    return pm ? *(volatile int *)(pm + OFF_PMODE_MODE) : -1;
 }
 
 // v38: the mission is over (a real end, a load or a restart): a death hold has nothing left to hold. The script sets it
@@ -1300,8 +1429,8 @@ static void FadeIn(void)
 {
     unsigned char *pm = *(unsigned char * volatile *)(g_img + RVA_PLAYER_MODE_PTR);
     if (!pm) return;
-    *(volatile int *)(pm + 0x40) = *(volatile int *)(g_img + RVA_SIM_TIME_MS);
-    *(volatile float *)(pm + 0x44) = -0.001f;
+    *(volatile int *)(pm + OFF_PMODE_FADESTART) = *(volatile int *)(g_img + RVA_SIM_TIME_MS);
+    *(volatile float *)(pm + OFF_PMODE_FADERATE) = -0.001f;
 }
 
 static void __cdecl CmdRevive(void)
@@ -1345,13 +1474,13 @@ static void InstallLockKnobs(unsigned char *img);   // v35
 static void __cdecl CmdKnob(const char *arg);   // v35
 static void __cdecl CmdAttachXf(const char *arg);
 static void __cdecl CmdPose(const char *arg);
-static DarkCmd g_cmds[33] = {
+static DarkCmd g_cmds[] = {   // v40: sized by its entries
     { "tfcoop_hold_death", 5, 0, (void *)CmdHoldDeath, "Co-op: 1 keeps the mission going while the local player is dead", 0xFFFFFFFFull },
     { "tfcoop_revive",     0, 0, (void *)CmdRevive,    "Co-op: bring the dead local player back to standing", 0xFFFFFFFFull },
     { "tfcoop_unfade",     0, 0, (void *)CmdUnfade,    "Co-op: lift the death fade-out (dead player watching the other)", 0xFFFFFFFFull },
     { "tfcoop_ui",         5, 0, (void *)CmdUi,        "Co-op menu: page key (state file local/tfcoop/state_<key>.lua)", 0xFFFFFFFFull },
     { "tfcoop_host",       0, 0, (void *)CmdHost,      "Co-op menu: wait for a partner (TCP 5069)", 0xFFFFFFFFull },
-    { "tfcoop_join",       5, 0, (void *)CmdJoin,      "Co-op menu: connect to a host: tfcoop_join <address[:port]>", 0xFFFFFFFFull },
+    { "tfcoop_join",       5, 0, (void *)CmdJoin,      "Co-op menu: connect to a host: tfcoop_join <code | steam:<lobby> | address[:port]> [code]", 0xFFFFFFFFull },
     { "tfcoop_start",      5, 0, (void *)CmdStart,     "Co-op menu (host): tfcoop_start save:<slot> | mission:<n>:<difficulty>:<loot>", 0xFFFFFFFFull },
     { "tfcoop_leave",      0, 0, (void *)CmdLeave,     "Co-op menu: end the session", 0xFFFFFFFFull },
     { "tfcoop_mission",    5, 0, (void *)CmdInfo,      "Co-op (mission script): the mission being played, shown on the Co-op pages", 0xFFFFFFFFull },
@@ -1488,8 +1617,7 @@ static void KexKitArm(void)
     QuestRelease(q);
     Log("kit: shop run armed (the client pressed Play)");
 }
-#define KEX_CMDS 23
-static KexCmd g_kexCmds[KEX_CMDS] = {
+static KexCmd g_kexCmds[] = {   // v40: sized by its entries
     { "tfcoop_ui", NULL, KexUi, NULL }, { "tfcoop_host", NULL, KexHost, NULL }, { "tfcoop_join", NULL, KexJoin, NULL },
     { "tfcoop_start", NULL, KexStart, NULL }, { "tfcoop_leave", NULL, KexLeave, NULL }, { "tfcoop_note", NULL, KexNote, NULL },
     { "tfcoop_log", NULL, KexLog, NULL }, { "tfcoop_page", NULL, KexPage, NULL }, { "tfcoop_info", NULL, KexInfo, NULL },
@@ -1502,11 +1630,12 @@ static KexCmd g_kexCmds[KEX_CMDS] = {
     { "tfcoop_quit", NULL, KexQuit, NULL },   // v19
     { "tfcoop_reload", NULL, KexReload, NULL },   // v37
 };
+#define KEX_CMDS ((int)(sizeof g_kexCmds / sizeof g_kexCmds[0]))
 static void RegisterKexCommands(void)   // game thread only, once
 {
     __try {
         unsigned char *con = ((unsigned char *(*)(void))(g_img + RVA_KEX_CONSOLE_FN))();
-        KexCmd **head = (KexCmd **)(con + 0x10040), **tail = (KexCmd **)(con + 0x10048);
+        KexCmd **head = (KexCmd **)(con + OFF_KEX_HEAD), **tail = (KexCmd **)(con + OFF_KEX_TAIL);
         for (int i = 0; i < KEX_CMDS; i++) {
             KexCmd *c = &g_kexCmds[i];
             c->next = NULL;
@@ -1611,10 +1740,11 @@ static void __cdecl AchLogCall(ULONG_PTR which, ULONG_PTR a2, ULONG_PTR a3, ULON
 }
 static int InstallAchLog(unsigned char *img, unsigned rva, int which, const unsigned char *first5, const char *what)
 {
+    if (!rva) { Log("ach: %s isn't in this game version - not logged", what); return 0; }   // v40: optional
     unsigned char *at = img + rva;
     if (memcmp(at, first5, 5) != 0) { Log("ach: %s bytes differ - not logged", what); return 0; }
-    unsigned char *t = (unsigned char *)AllocNear(at);
-    if (!t) { Log("ach: no memory near the exe - %s not logged", what); return 0; }
+    unsigned char *t = CaveOpen(at, 64);
+    if (!t) return 0;
     unsigned char *p = t;
     *p++ = 0x51; *p++ = 0x52; *p++ = 0x41; *p++ = 0x50; *p++ = 0x41; *p++ = 0x51;   // push rcx/rdx/r8/r9
     *p++ = 0x48; *p++ = 0x83; *p++ = 0xEC; *p++ = 0x28;                             // sub rsp,28h
@@ -1626,21 +1756,8 @@ static int InstallAchLog(unsigned char *img, unsigned rva, int which, const unsi
     memcpy(p, first5, 5); p += 5;                                                   // original first instruction
     *p++ = 0xFF; *p++ = 0x25; *(int *)p = 0; p += 4;                                // jmp [rip+0]
     *(unsigned long long *)p = (unsigned long long)(ULONG_PTR)(at + 5); p += 8;
-    FlushInstructionCache(GetCurrentProcess(), t, (SIZE_T)(p - t));
-    long long rel = (long long)(t - (at + 5));
-    if (rel > 0x7FFFFFFFLL || rel < -0x80000000LL) { Log("ach: trampoline out of range - %s not logged", what); return 0; }
-    unsigned char patch[5];
-    patch[0] = 0xE9; *(int *)(patch + 1) = (int)rel;
-    HANDLE hs[1024];
-    int n = SuspendOthers(hs, 1024, at, at + sizeof patch);
-    if (n < 0) { Log("ach: could not pause the game threads - %s not logged", what); return 0; }
-    DWORD old;
-    VirtualProtect(at, sizeof patch, PAGE_EXECUTE_READWRITE, &old);
-    memcpy(at, patch, sizeof patch);
-    VirtualProtect(at, sizeof patch, old, &old);
-    FlushInstructionCache(GetCurrentProcess(), at, sizeof patch);
-    for (int i = 0; i < n; i++) { ResumeThread(hs[i]); CloseHandle(hs[i]); }
-    return 1;
+    CaveClose(t, p);
+    return WriteJump(at, t, 5, "ach (log)");
 }
 static void InstallAchLogs(unsigned char *img)
 {
@@ -1739,9 +1856,9 @@ static void InstallAvatarsSkip(unsigned char *img)
 static int InstallEndMissionGate(unsigned char *img)
 {
     unsigned char *at = img + RVA_END_MISSION;
-    if (memcmp(at, ENDM_BYTES, sizeof ENDM_BYTES) != 0) { Log("death: EndMission bytes differ - gate not installed"); return 0; }
-    unsigned char *t = (unsigned char *)AllocNear(at);
-    if (!t) { Log("death: no memory near the exe - gate not installed"); return 0; }
+    if (memcmp(at, ENDM_BYTES, sizeof ENDM_BYTES) != 0) { Log("ERROR death: EndMission bytes differ - gate not installed"); return 0; }
+    unsigned char *t = CaveOpen(at, 80);
+    if (!t) return 0;
     unsigned char *p = t;
     *p++ = 0x51; *p++ = 0x52; *p++ = 0x41; *p++ = 0x50; *p++ = 0x41; *p++ = 0x51;   // push rcx/rdx/r8/r9
     *p++ = 0x48; *p++ = 0x83; *p++ = 0xEC; *p++ = 0x28;                             // sub rsp,28h
@@ -1756,21 +1873,8 @@ static int InstallEndMissionGate(unsigned char *img)
     *p++ = 0xFF; *p++ = 0x25; *(int *)p = 0; p += 4;                                // jmp [rip+0]
     *(unsigned long long *)p = (unsigned long long)(ULONG_PTR)(at + sizeof ENDM_BYTES); p += 8;
     *p++ = 0xC3;                                                                    // refuse: ret
-    FlushInstructionCache(GetCurrentProcess(), t, (SIZE_T)(p - t));
-
-    long long rel = (long long)(t - (at + 5));
-    if (rel > 0x7FFFFFFFLL || rel < -0x80000000LL) { Log("death: trampoline out of range"); return 0; }
-    unsigned char patch[6];
-    patch[0] = 0xE9; *(int *)(patch + 1) = (int)rel; patch[5] = 0x90;
-    HANDLE hs[1024];
-    int n = SuspendOthers(hs, 1024, at, at + sizeof patch);
-    if (n < 0) { Log("death: could not pause the game threads - gate not installed"); return 0; }
-    DWORD old;
-    VirtualProtect(at, sizeof patch, PAGE_EXECUTE_READWRITE, &old);
-    memcpy(at, patch, sizeof patch);
-    VirtualProtect(at, sizeof patch, old, &old);
-    FlushInstructionCache(GetCurrentProcess(), at, sizeof patch);
-    for (int i = 0; i < n; i++) { ResumeThread(hs[i]); CloseHandle(hs[i]); }
+    CaveClose(t, p);
+    if (!WriteJump(at, t, sizeof ENDM_BYTES, "death (EndMission gate)")) return 0;
     Log("death: EndMission gate installed at %p (trampoline %p)", at, t);
     return 1;
 }
@@ -1875,6 +1979,7 @@ static void __cdecl CmdAttachXf(const char *arg)
 {
     int link = 0; float v[6] = { 0 };
     if (!arg || sscanf_s(arg, "%d %f %f %f %f %f %f", &link, &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]) < 4) { Log("attach: bad arguments '%s'", arg ? arg : ""); return; }
+    if (!RVA_CREATURE_ATTACH_REL) { Log("attach: not found in this game version - link %d left as it is", link); return; }   // v40: optional
     __try {
         void **rel = *(void ***)(g_img + RVA_CREATURE_ATTACH_REL);
         if (!rel) { Log("attach: no CreatureAttachment relation"); return; }
@@ -1905,13 +2010,19 @@ static void __cdecl CmdPose(const char *arg)
     int obj = 0, n = 0;
     if (!arg || sscanf_s(arg, "%d %n", &obj, &n) < 1 || obj <= 0 || !arg[n]) { Log("pose: bad arguments '%s'", arg ? arg : ""); return; }
     const char *tags = arg + n;
+    if (!RVA_CREATURE_MGR || !RVA_NEW_COORD || !RVA_CREATURE_MODE || !RVA_GHOST_PLAY || !OFF_CRMGR_INDEX || !OFF_CRMGR_LIST || !OFF_CRMGR_COUNT
+        || !OFF_GHOST_COORD || !OFF_GHOST_MOTION || !OFF_GHOST_SIZE) { Log("pose: not found in this game version - %d keeps its pose", obj); return; }   // v40: optional
+    // v40 (audit 1.10): manager +0x168 maps object id -> creature index (per object; the game reads it unchecked, so
+    // only an id below 0x10000 here), +0x148 the creatures, +0x150 their count
+    if (obj >= 0x10000) { Log("ERROR pose: object id %d out of range", obj); return; }
     AvMotReady();   // v31: the carried body's pose (tfccbody) is ours
     __try {
         unsigned char *mgr = *(unsigned char **)(g_img + RVA_CREATURE_MGR);
-        if (!mgr) { Log("pose: no creature manager"); return; }
-        int idx = (*(int **)(mgr + 0x168))[obj];
+        if (!mgr || !*(int **)(mgr + OFF_CRMGR_INDEX) || !*(unsigned char ***)(mgr + OFF_CRMGR_LIST)) { Log("ERROR pose: no creature manager"); return; }
+        int idx = (*(int **)(mgr + OFF_CRMGR_INDEX))[obj];
         if (idx < 1) { Log("pose: %d is not a creature", obj); return; }
-        unsigned char *entry = (*(unsigned char ***)(mgr + 0x148))[idx];
+        if (idx >= *(int *)(mgr + OFF_CRMGR_COUNT)) { Log("ERROR pose: %d has creature index %d of %d", obj, idx, *(int *)(mgr + OFF_CRMGR_COUNT)); return; }
+        unsigned char *entry = (*(unsigned char ***)(mgr + OFF_CRMGR_LIST))[idx];
         void *cr = entry ? *(void **)(entry + 8) : NULL;
         if (!cr) { Log("pose: %d has no creature", obj); return; }
         PoseRec *r = NULL;
@@ -1928,17 +2039,17 @@ static void __cdecl CmdPose(const char *arg)
             ((BindFn)((*(void ***)coord)[0x18 / 8]))(coord, cr);
             typedef unsigned long long (*ModeFn)(int, int);
             ((ModeFn)(g_img + RVA_CREATURE_MODE))(obj, 3);
-            if (!r->rec) r->rec = (unsigned char *)calloc(1, 0xE8);
-            else memset(r->rec, 0, 0xE8);
+            if (!r->rec) r->rec = (unsigned char *)calloc(1, OFF_GHOST_SIZE);   // v41: a ghost record's size, from GhostAddRemote
+            else memset(r->rec, 0, OFF_GHOST_SIZE);
             if (!r->rec) return;
-            *(int *)r->rec = obj; *(short *)(r->rec + 0x78) = -1;
-            *(void ***)(r->rec + 0x70) = coord;
+            *(int *)r->rec = obj; *(short *)(r->rec + OFF_GHOST_MOTION) = -1;
+            *(void ***)(r->rec + OFF_GHOST_COORD) = coord;
             r->obj = obj; r->cr = cr;
         }
         typedef void (*PlayFn)(void *, const char *);
         ((PlayFn)(g_img + RVA_GHOST_PLAY))(r->rec, tags);
         Log("pose: %d plays '%s'", obj, tags);
-    } __except (EXCEPTION_EXECUTE_HANDLER) { Log("pose: %d - exception", obj); }
+    } __except (EXCEPTION_EXECUTE_HANDLER) { Log("ERROR pose: %d - exception", obj); }
 }
 
 // --- v30: the partner's avatar climbs (analysis/climbing.md); v31: carries bodies and holds the bow -----------------
@@ -2029,18 +2140,18 @@ static int MotAddOne(void *db, void **vt, const char *tag, const char *motion, i
     d.byName = 0; d.archId = 0;
     d.nTags = 1; d.tags = &t;
     d.nMotions = 1; d.motions = &m;
-    int before = *(int *)((unsigned char *)db + 0xA0);
+    int before = *(int *)((unsigned char *)db + OFF_MDB_COUNT);
     for (int a = 0; a < actors; a++) {   // which actor the avatar's creature uses isn't known; only the hook asks for these tags
         d.actor = a;
         ((void (*)(void *, MotSchemaDesc *))vt[7])(db, &d);
     }
-    int after = *(int *)((unsigned char *)db + 0xA0);
+    int after = *(int *)((unsigned char *)db + OFF_MDB_COUNT);
     unsigned motionsNow = 0;
     void *set = *(void **)(g_img + RVA_MOTION_SET);
-    if (set) motionsNow = *(unsigned *)((unsigned char *)set + 0x10);
+    if (set) motionsNow = *(unsigned *)((unsigned char *)set + OFF_MSET_INFOCOUNT);
     Log("climb: schema %s -> %s for %d actors: schemas %d -> %d, motions now %u", tag, motion, actors, before, after, motionsNow);
     if (after > before) {   // the record (0x30): flags, archetype, archetype object, index, warp, stretch, motions
-        unsigned *r = (unsigned *)(*(unsigned char **)((unsigned char *)db + 0x98) + (size_t)(after - 1) * 0x30);
+        unsigned *r = (unsigned *)(*(unsigned char **)((unsigned char *)db + OFF_MDB_RECS) + (size_t)(after - 1) * 0x30);
         Log("climb: last record flags %X arch %d obj %d index %d motions %d", r[0], (int)r[1], (int)r[2], (int)r[3], (int)r[8]);
     }
     return after == before + actors;
@@ -2064,7 +2175,7 @@ static void __cdecl MotSetBuildHook(unsigned char *set)
             *(unsigned short *)(info + 4) = 500;
             *(float *)(info + 0x14) = (float)g_avMots[i].frames / 30.0f;
             int ok = ((int (*)(void *, const char *, void *, int *))vt[19])(set, nm, info, &num);
-            unsigned char *e = num >= 0 ? *(unsigned char **)(set + 0xB4) + (size_t)num * 0x80 : NULL;
+            unsigned char *e = num >= 0 ? *(unsigned char **)(set + OFF_MSET_MOTIONS) + (size_t)num * 0x80 : NULL;
             int data = ok && e && *(void **)(e + 0x68);
             float fr = data ? *(float *)(e + 8) : 0.0f;
             if (!data || (int)fr != g_avMots[i].frames)
@@ -2074,12 +2185,11 @@ static void __cdecl MotSetBuildHook(unsigned char *set)
         g_climbMotionsIn = 1;
     } __except (EXCEPTION_EXECUTE_HANDLER) { Log("climb: adding the motions at load faulted"); }
 }
-static void InstallClimbMotions(unsigned char *img)
+static int AvMotSigs(void);
+static void InstallClimbMotions(unsigned char *img)   // DllMain (v40): the motion set loads later, so the hook always sees it
 {
-    if (!EntryDetourLen(img + RVA_MOTSET_BUILDMAP, MOTSET_BUILDMAP_BYTES, 6, (void *)MotSetBuildHook, 0, 0, "climb (motion set load)")) return;
-    void *set = *(void **)(img + RVA_MOTION_SET);
-    unsigned cnt = set ? *(unsigned *)((unsigned char *)set + 0x10) : 0;
-    Log("climb: motion set hook in%s", cnt ? " - but the motion set is loaded already (climbing poses off until the next load)" : "");
+    if (!AvMotSigs()) { Log("climb: the motion database isn't where expected in this game version - the partner's avatar keeps the game's motions"); return; }
+    if (EntryDetourLen(img + RVA_MOTSET_BUILDMAP, MOTSET_BUILDMAP_BYTES, 6, (void *)MotSetBuildHook, 0, 0, "climb (motion set load)")) Log("climb: motion set hook in");
 }
 
 // A motion the player can run: what the motion set's loader does for each motion with data (0x56930): register its
@@ -2091,22 +2201,22 @@ static int ClimbMotionHandle(unsigned char *set, int m, int *handle)
     typedef int (*SizeFn)(void *, int);
     typedef int (*RegFn)(void *);
     typedef void (*SetupFn)(void *, int, int);
-    int mapN = *(int *)(set + 0x1C);
-    if (m < mapN && (*(int **)(set + 0x14))[m] >= 0) { *handle = (*(int **)(set + 0x14))[m]; return 1; }   // known motion
-    unsigned char *info = *(unsigned char **)(set + 0xB4) + (size_t)m * 0x80;
-    int used = *(int *)(g_img + RVA_MP_USED), cap = *(int *)(g_img + RVA_MP_CAP), hn = *(int *)(set + 0x28);
+    int mapN = *(int *)(set + OFF_MSET_MAPCOUNT);
+    if (m < mapN && (*(int **)(set + OFF_MSET_MAP))[m] >= 0) { *handle = (*(int **)(set + OFF_MSET_MAP))[m]; return 1; }   // known motion
+    unsigned char *info = *(unsigned char **)(set + OFF_MSET_MOTIONS) + (size_t)m * 0x80;
+    int used = *(int *)(g_img + RVA_MP_USED), cap = *(int *)(g_img + RVA_MP_CAP), hn = *(int *)(set + OFF_MSET_HCOUNT);
     if (!*(void **)(info + 0x68)) { Log("climb: motion %d has no data loaded", m); return 0; }
     if (used >= cap || used != hn) { Log("climb: motion player has %d of %d places, the set lists %d - no room", used, cap, hn); return 0; }
     if (m >= mapN) {
-        if (!((SizeFn)(g_img + RVA_INTARRAY_SIZE))(set + 0x14, m + 1)) return 0;
-        for (int i = mapN; i <= m; i++) (*(int **)(set + 0x14))[i] = -1;
-        *(int *)(set + 0x1C) = m + 1;
+        if (!((SizeFn)(g_img + RVA_INTARRAY_SIZE))(set + OFF_MSET_MAP, m + 1)) return 0;
+        for (int i = mapN; i <= m; i++) (*(int **)(set + OFF_MSET_MAP))[i] = -1;
+        *(int *)(set + OFF_MSET_MAPCOUNT) = m + 1;
     }
-    if (!((SizeFn)(g_img + RVA_INTARRAY_SIZE))(set + 0x20, hn + 1)) return 0;
+    if (!((SizeFn)(g_img + RVA_INTARRAY_SIZE))(set + OFF_MSET_HANDLES, hn + 1)) return 0;
     int h = ((RegFn)(g_img + RVA_MP_REGISTER))(info);
     if (h != hn) { Log("climb: motion player gave handle %d, expected %d", h, hn); return 0; }
-    (*(int **)(set + 0x20))[hn] = m; *(int *)(set + 0x28) = hn + 1;
-    (*(int **)(set + 0x14))[m] = h;
+    (*(int **)(set + OFF_MSET_HANDLES))[hn] = m; *(int *)(set + OFF_MSET_HCOUNT) = hn + 1;
+    (*(int **)(set + OFF_MSET_MAP))[m] = h;
     ((SetupFn)(g_img + RVA_MOTSET_SETUP))(set, h, m);
     Log("climb: motion %d -> player handle %d (player now %d of %d)", m, h, *(int *)(g_img + RVA_MP_USED), cap);
     *handle = h;
@@ -2139,7 +2249,7 @@ static int ClimbUseController(void *db, int first, int last)
         if (ok && st && (st[0] & 1) && !use) { use = st; pick = k; }
     }
     if (!use) { Log("climb: no human schema with a controller - partner climbing poses stay off"); return 0; }
-    unsigned char *recs = *(unsigned char **)((unsigned char *)db + 0x98);
+    unsigned char *recs = *(unsigned char **)((unsigned char *)db + OFF_MDB_RECS);
     unsigned char *set = *(unsigned char **)(g_img + RVA_MOTION_SET);
     typedef int (*SizeFn)(void *, int);
     for (int i = first; i < last; i++) {
@@ -2165,7 +2275,7 @@ static void ClimbDiag(void *db)
         typedef unsigned char *(*TagTypeFn)(const char *, int);
         typedef int (*MatchFn)(void *, int, void *, void **, int);
         static const char *const names[3] = { "tfcclimb", "tfchang", "stand" };
-        int actors = *(int *)((unsigned char *)db + 0xA4);
+        int actors = *(int *)((unsigned char *)db + OFF_MDB_ACTORS);
         for (int n = 0; n < 3; n++) {
             unsigned char *rec = ((TagTypeFn)(g_img + RVA_TAG_TYPE))(names[n], 1);
             int id = rec ? *(int *)(rec + 0x18) : -1;
@@ -2177,18 +2287,18 @@ static void ClimbDiag(void *db)
                 void *out = NULL;
                 int ok = ((MatchFn)vt[1])(db, a, &in, &out, 0);
                 int idx = -1;
-                if (ok && out) idx = (int)(((unsigned char *)out - *(unsigned char **)((unsigned char *)db + 0x98)) / 0x30);
+                if (ok && out) idx = (int)(((unsigned char *)out - *(unsigned char **)((unsigned char *)db + OFF_MDB_RECS)) / 0x30);
                 at += _snprintf_s(line + at, sizeof line - at, _TRUNCATE, " a%d=%s", a, ok ? (idx >= 0 ? "" : "?") : "-");
                 if (ok) at += _snprintf_s(line + at, sizeof line - at, _TRUNCATE, "%d", idx);
             }
             Log("%s", line);
         }
         unsigned char *set = *(unsigned char **)(g_img + RVA_MOTION_SET);
-        unsigned cnt = *(unsigned *)(set + 0x10);
-        unsigned char *arr = *(unsigned char **)(set + 0xB4);
+        unsigned cnt = *(unsigned *)(set + OFF_MSET_INFOCOUNT);
+        unsigned char *arr = *(unsigned char **)(set + OFF_MSET_MOTIONS);
         for (unsigned m = cnt >= 3 ? cnt - 3 : 0; m < cnt; m++) {
             unsigned char *e = arr + (size_t)m * 0x80;
-            unsigned char *inf = *(unsigned char **)(set + 8) + (size_t)m * 0x18;
+            unsigned char *inf = *(unsigned char **)(set + OFF_MSET_INFO) + (size_t)m * 0x18;
             Log("climb: motion %u: loaded info type %d sig %X frames %.1f fps %d name '%.12s' | cached type %d blend %u len %.2f",
                 m, *(int *)e, *(unsigned *)(e + 4), *(float *)(e + 8), *(int *)(e + 12), (const char *)(e + 0x14),
                 *(int *)inf, *(unsigned short *)(inf + 4), *(float *)(inf + 0x14));
@@ -2197,13 +2307,22 @@ static void ClimbDiag(void *db)
 }
 
 // Called by GhostTagsHook for player ghosts (game thread): 1 when our schemas are in the database.
+static int AvMotSigs(void)   // v40: the motion database addresses are optional (cosmetic): all found, or no avatar motions
+{
+    return RVA_MOTION_SET && RVA_MOTION_DB && RVA_TAG_TYPE && RVA_MP_REGISTER && RVA_MP_USED && RVA_MP_CAP
+        && RVA_INTARRAY_SIZE && RVA_MOTSET_SETUP && RVA_MOTSET_BUILDMAP
+        && OFF_MDB_NAMES && OFF_MDB_ACTBITS && OFF_MDB_RECS && OFF_MDB_COUNT && OFF_MDB_ACTORS && OFF_MDB_TAGDB   // v41: and their offsets
+        && OFF_MSET_INFO && OFF_MSET_INFOCOUNT && OFF_MSET_MAP && OFF_MSET_MAPCOUNT && OFF_MSET_HANDLES && OFF_MSET_HCOUNT && OFF_MSET_MOTIONS;
+}
 static int AvMotReady(void)
 {
     if (g_climbState < 0) return 0;
+    if (!AvMotSigs()) { g_climbState = -1; return 0; }   // v40: optional addresses not found
+    if (!g_climbMotionsIn) return 0;                     // our motions haven't joined the motion set (yet)
     void *db = NULL;
     __try { db = *(void **)(g_img + RVA_MOTION_DB); } __except (EXCEPTION_EXECUTE_HANDLER) { db = NULL; }
     if (!db) return 0;
-    if (g_climbState == 1 && db == g_climbDb && *(int *)((unsigned char *)db + 0xA0) >= g_climbCount) return 1;
+    if (g_climbState == 1 && db == g_climbDb && *(int *)((unsigned char *)db + OFF_MDB_COUNT) >= g_climbCount) return 1;
     if (g_climbState == 1) Log("climb: the motion database was loaded again - adding the climbing motions again");
     g_climbState = 0;
     double now = (double)GetTickCount64();
@@ -2218,11 +2337,11 @@ static int AvMotReady(void)
             g_climbState = -1;
             return 0;
         }
-        unsigned char *tagdb = *(unsigned char **)((unsigned char *)db + 0xA8);
+        unsigned char *tagdb = *(unsigned char **)((unsigned char *)db + OFF_MDB_TAGDB);
         if (!tagdb || !MotFnOk(*(void ***)tagdb, 2, MOT_CHK_ADDINFO, sizeof MOT_CHK_ADDINFO, "AddTagInfo")
             || !MotFnOk(*(void ***)tagdb, 7, MOT_CHK_REBITS, sizeof MOT_CHK_REBITS, "RebuildActionTags")) { g_climbState = -1; return 0; }
         void **tvt = *(void ***)tagdb;
-        int actors = *(int *)((unsigned char *)db + 0xA4);
+        int actors = *(int *)((unsigned char *)db + OFF_MDB_ACTORS);
         typedef int (*GetTagIdFn)(void *, const char *, int *);
         typedef void (*RegTagFn)(void *, const char *, void *);
         typedef int (*AddInfoFn)(void *, void *);
@@ -2241,7 +2360,7 @@ static int AvMotReady(void)
         }
         int raw[AV_MOTS], rt[AV_MOTS], need = 0;
         unsigned char act[8]; int one = 1; float w0 = 0.0f; memcpy(act, &one, 4); memcpy(act + 4, &w0, 4);   // as Stand / Locomote
-        unsigned char *map = (unsigned char *)db + 0x40;   // the database's tag names: +4 first id, +8 entries, +0x10 count
+        unsigned char *map = (unsigned char *)db + OFF_MDB_NAMES;   // the database's tag names: +4 first id, +8 entries, +0x10 count
         for (int i = 0; i < AV_MOTS; i++) {
             const char *tag = g_avMots[i].tag;
             char nm[16]; MotName(nm, tag); raw[i] = rt[i] = -1;
@@ -2264,28 +2383,19 @@ static int AvMotReady(void)
             while (*(int *)(tagdb + 0x20) < need && grew < 4096) { ((AddInfoFn)tvt[2])(tagdb, none); grew++; }
             if (*(int *)(tagdb + 0x20) < need) { Log("climb: tag info array stuck at %d (need %d)", *(int *)(tagdb + 0x20), need); g_climbState = -1; return 0; }
             // the table of action tags is built once at load and sized to the largest id: rebuild it with ours in
-            ((RebitsFn)tvt[7])(tagdb, (unsigned char *)db + 0x78);
+            ((RebitsFn)tvt[7])(tagdb, (unsigned char *)db + OFF_MDB_ACTBITS);
             Log("avatar motions: %d actors, %d schemas; %d tags (TfcClimb raw %d -> id %d, last raw %d -> id %d); tag info grown by %d",
-                actors, *(int *)((unsigned char *)db + 0xA0), AV_MOTS, raw[0], rt[0], raw[AV_MOTS - 1], rt[AV_MOTS - 1], grew);
+                actors, *(int *)((unsigned char *)db + OFF_MDB_COUNT), AV_MOTS, raw[0], rt[0], raw[AV_MOTS - 1], rt[AV_MOTS - 1], grew);
         }
         if (actors < 1) { g_climbState = -1; return 0; }
-        int first = *(int *)((unsigned char *)db + 0xA0);
-        char mClimb[16] = "tfcclimb", mHang[16] = "tfcchold";
-        {   // test only: Saved Games\tfcoop_climbmot.txt "<motion> <motion>" plays other (existing) motions for the two tags
-            char path[MAX_PATH], *t = NULL; DWORD n = 0;
-            _snprintf_s(path, sizeof path, _TRUNCATE, "%s\\tfcoop_climbmot.txt", g_savedGames);
-            if (ReadWholeFile(path, &t, &n)) {
-                if (sscanf_s(t, "%15s %15s", mClimb, (unsigned)sizeof mClimb, mHang, (unsigned)sizeof mHang) == 2) Log("climb: TEST motions %s / %s", mClimb, mHang);
-                free(t);
-            }
-        }
+        int first = *(int *)((unsigned char *)db + OFF_MDB_COUNT);
         ok = 1;
         for (int i = 0; i < AV_MOTS && ok; i++)
-            ok = MotAddOne(db, vt, g_avMots[i].tag, i == 0 ? mClimb : i == 1 ? mHang : g_avMots[i].motion, g_avMots[i].frames, actors);
-        ok = ok && ClimbUseController(db, first, *(int *)((unsigned char *)db + 0xA0));
+            ok = MotAddOne(db, vt, g_avMots[i].tag, g_avMots[i].motion, g_avMots[i].frames, actors);
+        ok = ok && ClimbUseController(db, first, *(int *)((unsigned char *)db + OFF_MDB_COUNT));
     } __except (EXCEPTION_EXECUTE_HANDLER) { Log("climb: adding the climbing motions faulted - partner climbing poses stay off"); g_climbState = -1; return 0; }
     if (!ok) { g_climbState = -1; Log("climb: the database didn't take the climbing schemas - partner climbing poses stay off"); return 0; }
-    g_climbDb = db; g_climbCount = *(int *)((unsigned char *)db + 0xA0); g_climbState = 1;
+    g_climbDb = db; g_climbCount = *(int *)((unsigned char *)db + OFF_MDB_COUNT); g_climbState = 1;
     ClimbDiag(db);
     return 1;
 }
@@ -2306,13 +2416,14 @@ static void __cdecl CmdClimbTo(const char *arg)
 }
 static void ClimbFace(unsigned char *g)
 {
-    if (!g_climbToOn || g[0x2C] != 3) return;
-    float *pp = (float *)(g + 0x3C);
+    if (!g_climbToOn || g[OFF_GHOST_MODE] != 3 || !OFF_GSTATE_TURN || !OFF_GSTATE_HEAD) return;   // v41: optional offsets
+    float *pp = (float *)(g + OFF_GHOST_PRED);
     float dx = g_climbToX - pp[0], dy = g_climbToY - pp[1];
     if (dx * dx + dy * dy < 0.0025f) return;   // right on the line: keep what it has
     unsigned short h = (unsigned short)(int)(atan2((double)dy, (double)dx) * (65536.0 / 6.283185307179586));
-    *(unsigned short *)(g + 0x58) = h; *(short *)(g + 0x56) = 0;   // predicted
-    *(unsigned short *)(g + 0x28) = h; *(short *)(g + 0x26) = 0;   // received
+    unsigned char *ps = g + OFF_GHOST_PRED, *rs = g + OFF_GHOST_RECV;
+    *(unsigned short *)(ps + OFF_GSTATE_HEAD) = h; *(short *)(ps + OFF_GSTATE_TURN) = 0;   // predicted
+    *(unsigned short *)(rs + OFF_GSTATE_HEAD) = h; *(short *)(rs + OFF_GSTATE_TURN) = 0;   // received
 }
 
 typedef char *(*GhostTagsFn)(unsigned char *, int);
@@ -2322,26 +2433,26 @@ static const char *g_climbLast, *g_swimLast;   // the climb / swim pose playing 
 
 static ULONG_PTR __cdecl GhostTagsHook(unsigned char *g, int motionDone)
 {
-    if ((*(unsigned *)(g + 8) & 3) != 3) {   // an AI's ghost
+    if ((*(unsigned *)(g + OFF_GHOST_TYPE) & 3) != 3) {   // an AI's ghost
         int o = *(int *)g;
         if (!g_bodyN || !IsBody(o)) return 0;
-        for (int i = 0; i < 16; i++) if (g_bodyFall[i] == o) { g_bodyFall[i] = 0; g[0x7C] = 0; }
-        if (g[0x7C] == 0x77) return 1;
-        g[0x7C] = 0x77;
+        for (int i = 0; i < 16; i++) if (g_bodyFall[i] == o) { g_bodyFall[i] = 0; g[OFF_GHOST_PICKED] = 0; }
+        if (g[OFF_GHOST_PICKED] == 0x77) return 1;
+        g[OFF_GHOST_PICKED] = 0x77;
         if (++g_crumples <= 40) Log("body: %d (knocked out or dead) plays '%s'", o, g_deadTags);
         return (ULONG_PTR)g_deadTags;
     }
-    if (g[0x2C] != 7) {   // not a dead player ghost: the original, unless a motion test runs
+    if (g[OFF_GHOST_MODE] != 7) {   // not a dead player ghost: the original, unless a motion test runs
         // v36 (review): leaving the water or a ladder / rope asks the game for a fresh pick at once (it asks for the same
         // "stand" / "locomote" there as on land, so the stroke or the climb went on for up to 2 s), and each of the two
         // pickers forgets its last pose outside its own mode (water -> ladder -> water kept the old pose)
         static unsigned char prevMode;
-        if (g[0x2C] != prevMode) { if (prevMode == 2 || prevMode == 3) g_avKick = 1; prevMode = g[0x2C]; }
-        if (g[0x2C] != 3) g_climbLast = NULL;
-        if (g[0x2C] != 2) g_swimLast = NULL;
+        if (g[OFF_GHOST_MODE] != prevMode) { if (prevMode == 2 || prevMode == 3) g_avKick = 1; prevMode = g[OFF_GHOST_MODE]; }
+        if (g[OFF_GHOST_MODE] != 3) g_climbLast = NULL;
+        if (g[OFF_GHOST_MODE] != 2) g_swimLast = NULL;
         // v34: swimming or climbing, the water's / ladder's motions win over the script's (the sword's ready stance
         // would stand the swimmer upright); what the script holds comes back on land
-        if ((g[0x2C] == 2 || g[0x2C] == 3) && AvMotReady()) { g_avNew = 0; g_avOnce = 0; g_avNext[0] = 0; }
+        if ((g[OFF_GHOST_MODE] == 2 || g[OFF_GHOST_MODE] == 3) && AvMotReady()) { g_avNew = 0; g_avOnce = 0; g_avNext[0] = 0; }
         else if (g_avNew) {
             g_avNew = 0;
             if (++g_avPlayed <= 200) Log("avatar: %d plays '%s' (motion done %d)", *(int *)g, g_avTags, motionDone);
@@ -2358,10 +2469,10 @@ static ULONG_PTR __cdecl GhostTagsHook(unsigned char *g, int motionDone)
             }
             motionDone = 1;   // v31: the game (or the style) picks now
         }
-        if (g_avHold && g_avTags[0] && g[0x2C] != 2 && g[0x2C] != 3) return motionDone ? (ULONG_PTR)g_avTags : 1;
+        if (g_avHold && g_avTags[0] && g[OFF_GHOST_MODE] != 2 && g[OFF_GHOST_MODE] != 3) return motionDone ? (ULONG_PTR)g_avTags : 1;
         // v30: climbing (player mode 3): the original says "stand" or "locomote, climbing"; ours instead
-        if (g[0x2C] == 3) ClimbFace(g);   // v30
-        if (AvMotReady() && g[0x2C] == 3 && g_ghostTagsOrig) {
+        if (g[OFF_GHOST_MODE] == 3) ClimbFace(g);   // v30
+        if (AvMotReady() && g[OFF_GHOST_MODE] == 3 && g_ghostTagsOrig) {
             const char *o = g_ghostTagsOrig(g, motionDone);
             if (!o) return 1;
             // the game's moving / still flickers while climbing (run crh3: 0.2-0.6 s apart) and every change restarts the
@@ -2379,7 +2490,7 @@ static ULONG_PTR __cdecl GhostTagsHook(unsigned char *g, int motionDone)
         }
         // v34: swimming (player mode 2): the original says "stand" or "locomote" as on land; ours instead: treading water
         // still, the breaststroke moving. The moving / still flicker is held over as for climbing.
-        if (AvMotReady() && g[0x2C] == 2 && g_ghostTagsOrig) {
+        if (AvMotReady() && g[OFF_GHOST_MODE] == 2 && g_ghostTagsOrig) {
             const char *o = g_ghostTagsOrig(g, motionDone);
             if (!o) return 1;
             static ULONGLONG lastMove;
@@ -2413,8 +2524,8 @@ static ULONG_PTR __cdecl GhostTagsHook(unsigned char *g, int motionDone)
         if (kick && g_ghostTagsOrig) { const char *o = g_ghostTagsOrig(g, 1); return o ? (ULONG_PTR)o : 1; }
         return 0;
     }
-    if (g[0x7C] == 0x77) return 1;                                    // already fallen: nothing new
-    g[0x7C] = 0x77;
+    if (g[OFF_GHOST_PICKED] == 0x77) return 1;                                    // already fallen: nothing new
+    g[OFF_GHOST_PICKED] = 0x77;
     if (++g_crumples <= 20) Log("death: avatar %d (dead player) plays '%s'", *(int *)g, g_deadTags);
     return (ULONG_PTR)g_deadTags;
 }
@@ -2422,8 +2533,8 @@ static ULONG_PTR __cdecl GhostTagsHook(unsigned char *g, int motionDone)
 static int InstallGhostTagsHook(unsigned char *img)
 {
     unsigned char *at = img + RVA_GHOST_TAGS;
-    if (memcmp(at, GTAGS_BYTES, sizeof GTAGS_BYTES) != 0) { Log("death: ghost tag bytes differ - dead avatars stay standing"); return 0; }
-    unsigned char *t = (unsigned char *)AllocNear(at);
+    if (memcmp(at, GTAGS_BYTES, sizeof GTAGS_BYTES) != 0) { Log("ERROR death: ghost tag bytes differ - dead avatars stay standing"); return 0; }
+    unsigned char *t = CaveOpen(at, 80);
     if (!t) return 0;
     unsigned char *p = t;
     *p++ = 0x51; *p++ = 0x52;                                                       // push rcx / push rdx
@@ -2443,20 +2554,8 @@ static int InstallGhostTagsHook(unsigned char *img)
     memcpy(p, GTAGS_BYTES, sizeof GTAGS_BYTES); p += sizeof GTAGS_BYTES;            // original: the 5 pushes
     *p++ = 0xFF; *p++ = 0x25; *(int *)p = 0; p += 4;
     *(unsigned long long *)p = (unsigned long long)(ULONG_PTR)(at + sizeof GTAGS_BYTES); p += 8;
-    FlushInstructionCache(GetCurrentProcess(), t, (SIZE_T)(p - t));
-    long long rel = (long long)(t - (at + 5));
-    if (rel > 0x7FFFFFFFLL || rel < -0x80000000LL) return 0;
-    unsigned char patch[7];
-    patch[0] = 0xE9; *(int *)(patch + 1) = (int)rel; patch[5] = 0x90; patch[6] = 0x90;
-    HANDLE hs[1024];
-    int n = SuspendOthers(hs, 1024, at, at + sizeof patch);
-    if (n < 0) return 0;
-    DWORD old;
-    VirtualProtect(at, sizeof patch, PAGE_EXECUTE_READWRITE, &old);
-    memcpy(at, patch, sizeof patch);
-    VirtualProtect(at, sizeof patch, old, &old);
-    FlushInstructionCache(GetCurrentProcess(), at, sizeof patch);
-    for (int i = 0; i < n; i++) { ResumeThread(hs[i]); CloseHandle(hs[i]); }
+    CaveClose(t, p);
+    if (!WriteJump(at, t, sizeof GTAGS_BYTES, "death (avatar motion)")) { g_ghostTagsOrig = NULL; return 0; }
     Log("death: dead-avatar motion hook installed at %p (trampoline %p)", at, t);
     return 1;
 }
@@ -2466,7 +2565,7 @@ static int __cdecl ConvAllowed(int convObj)
     unsigned char *img = g_img;
     unsigned char *net = *(unsigned char * volatile *)(img + RVA_NETMAN_PTR);
     int active = *(volatile int *)(img + RVA_NET_ACTIVE);
-    int me = (net && active) ? *(volatile int *)(net + 0x200) : 1;   // same as netman MyPlayerNum()
+    int me = (net && active) ? *(volatile int *)(net + OFF_NET_MYNUM) : 1;   // same as netman MyPlayerNum()
     if (me > 1) {
         g_convBlocked++;
         Log("conv: blocked conversation obj %d on a client (player %d), %lu blocked so far", convObj, me, g_convBlocked);
@@ -2477,42 +2576,163 @@ static int __cdecl ConvAllowed(int convObj)
     return 1;
 }
 
-static void *AllocNear(unsigned char *target)
+// --- code patches (v40) ----------------------------------------------------------------------------------------
+// Every trampoline lives in a shared code cave: 64 KB within reach (rel32) of the code it serves, searched below and
+// above it, execute-read-write only while one trampoline is written (CaveOpen .. CaveClose, under a lock), execute-read
+// otherwise. Before, each trampoline had a 64 KB read-write-execute block of its own for the whole session, searched
+// upward only, and the reach was checked after it was written (and the block leaked when it failed). A cave serves
+// every site within reach; a site out of reach of all of them (a mission DLL far away) gets another.
+#define CAVE_SIZE 0x10000
+#define CAVE_MAX 4
+static struct { unsigned char *base; size_t used; } g_cave[CAVE_MAX];
+static int g_caves, g_caveCur = -1;
+static SRWLOCK g_caveLock = SRWLOCK_INIT;
+static int Rel32Ok(const unsigned char *from, const unsigned char *to)
+{
+    long long d = (long long)(to - from);
+    return d > -0x7FF00000LL && d < 0x7FF00000LL;   // a margin for the few bytes around a site
+}
+// free memory within rel32 reach of target, the nearest first, below or above it
+static unsigned char *NearFree(unsigned char *target, size_t size, DWORD prot)
 {
     SYSTEM_INFO si; GetSystemInfo(&si);
-    ULONG_PTR gran = si.dwAllocationGranularity;
-    for (ULONG_PTR off = 0x10000000; off < 0x70000000; off += gran) {
-        ULONG_PTR a = ((ULONG_PTR)target + off) & ~(gran - 1);
-        void *p = VirtualAlloc((void *)a, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE);
-        if (p) return p;
-    }
+    ULONG_PTR gran = si.dwAllocationGranularity, t = (ULONG_PTR)target;
+    for (ULONG_PTR off = gran; off < 0x7FE00000; off += gran)
+        for (int up = 0; up < 2; up++) {
+            if (!up && t < off + gran) continue;
+            ULONG_PTR a = (up ? t + off : t - off) & ~(gran - 1);
+            unsigned char *p = (unsigned char *)VirtualAlloc((void *)a, size, MEM_RESERVE | MEM_COMMIT, prot);
+            if (!p) continue;
+            if (Rel32Ok(target, p) && Rel32Ok(target, p + size)) return p;
+            VirtualFree(p, 0, MEM_RELEASE);
+        }
     return NULL;
 }
-
-// Suspend every other thread of the game, making sure none is executing inside the bytes we patch.
-static int SuspendOthers(HANDLE *hs, int max, unsigned char *lo, unsigned char *hi)
+// room for a trampoline of up to max bytes within reach of at: the cave is writable and locked until CaveClose
+static unsigned char *CaveOpen(unsigned char *at, size_t max)
 {
+    AcquireSRWLockExclusive(&g_caveLock);
+    int k = -1;
+    for (int i = 0; i < g_caves && k < 0; i++) {
+        unsigned char *p = g_cave[i].base + g_cave[i].used;
+        if (g_cave[i].used + max <= CAVE_SIZE && Rel32Ok(at, p) && Rel32Ok(at, p + max)) k = i;
+    }
+    if (k < 0 && g_caves < CAVE_MAX) {
+        unsigned char *b = NearFree(at, CAVE_SIZE, PAGE_EXECUTE_READ);
+        if (b) { k = g_caves++; g_cave[k].base = b; g_cave[k].used = 0; }
+    }
+    DWORD old;
+    if (k < 0 || !VirtualProtect(g_cave[k].base, CAVE_SIZE, PAGE_EXECUTE_READWRITE, &old)) {
+        DWORD e = GetLastError();
+        ReleaseSRWLockExclusive(&g_caveLock);
+        Log("ERROR patch: no code cave within reach of %p (%d caves, error %lu)", at, g_caves, k < 0 ? 0 : e);
+        return NULL;
+    }
+    g_caveCur = k;
+    return g_cave[k].base + g_cave[k].used;
+}
+// the trampoline from t up to end is written: the cave goes back to execute-read and the lock is released
+static void CaveClose(unsigned char *t, unsigned char *end)
+{
+    int k = g_caveCur;
+    g_cave[k].used = ((size_t)(end - g_cave[k].base) + 15) & ~(size_t)15;
+    DWORD old;
+    int ok = VirtualProtect(g_cave[k].base, CAVE_SIZE, PAGE_EXECUTE_READ, &old);
+    FlushInstructionCache(GetCurrentProcess(), t, (SIZE_T)(end - t));
+    g_caveCur = -1;
+    ReleaseSRWLockExclusive(&g_caveLock);
+    if (!ok) Log("ERROR patch: the code cave stays writable (error %lu)", GetLastError());
+}
+static unsigned char *DataNear(unsigned char *at, size_t n)   // read-write data within rel32 reach (the resend timer)
+{
+    unsigned char *d = NearFree(at, n, PAGE_READWRITE);
+    if (!d) Log("ERROR patch: no memory within reach of %p for data", at);
+    return d;
+}
+
+// Suspend every other thread of the game, making sure none is executing inside the bytes we patch. v40: a thread of
+// this process that can't be opened or paused fails it (it was counted as safe); one that ended since the snapshot is
+// fine. Nothing here may log or allocate while threads are paused (one of them may hold the lock).
+// v41 (review): on failure *why / *tid / *err say what failed (the caller logs it once the threads run again).
+static int SuspendOthers(HANDLE *hs, int max, unsigned char *lo, unsigned char *hi, const char **why, DWORD *tid, DWORD *err)
+{
+    *why = "?"; *tid = 0; *err = 0;
     for (int attempt = 0; attempt < 50; attempt++) {
-        int n = 0, bad = 0;
+        int n = 0, bad = 0, fail = 0;
         HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
-        if (snap == INVALID_HANDLE_VALUE) return -1;
+        if (snap == INVALID_HANDLE_VALUE) { *why = "CreateToolhelp32Snapshot"; *err = GetLastError(); return -1; }
         THREADENTRY32 te; te.dwSize = sizeof te;
         DWORD me = GetCurrentThreadId(), pid = GetCurrentProcessId();
         if (Thread32First(snap, &te)) do {
-            if (te.th32OwnerProcessID != pid || te.th32ThreadID == me || n >= max) continue;
-            HANDLE h = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, FALSE, te.th32ThreadID);
-            if (!h) continue;
-            if (SuspendThread(h) == (DWORD)-1) { CloseHandle(h); continue; }
+            if (te.th32OwnerProcessID != pid || te.th32ThreadID == me) continue;
+            if (n >= max) { fail = 1; *why = "too many threads"; *tid = te.th32ThreadID; *err = (DWORD)max; break; }
+            HANDLE h = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | SYNCHRONIZE, FALSE, te.th32ThreadID);
+            if (!h) {
+                DWORD e = GetLastError();
+                if (e != ERROR_INVALID_PARAMETER) { fail = 1; *why = "OpenThread"; *tid = te.th32ThreadID; *err = e; break; }
+                continue;   // invalid: it ended
+            }
+            if (SuspendThread(h) == (DWORD)-1) {
+                DWORD e = GetLastError();
+                int ended = WaitForSingleObject(h, 0) == WAIT_OBJECT_0;
+                CloseHandle(h);
+                if (!ended) { fail = 1; *why = "SuspendThread"; *tid = te.th32ThreadID; *err = e; break; }
+                continue;
+            }
             CONTEXT c; c.ContextFlags = CONTEXT_CONTROL;
             if (GetThreadContext(h, &c) && (unsigned char *)c.Rip >= lo && (unsigned char *)c.Rip < hi) bad = 1;
             hs[n++] = h;
         } while (Thread32Next(snap, &te));
         CloseHandle(snap);
-        if (!bad) return n;
+        if (!bad && !fail) return n;
         for (int i = 0; i < n; i++) { ResumeThread(hs[i]); CloseHandle(hs[i]); }
+        if (fail) return -1;
         Sleep(1);
     }
+    *why = "a thread stayed inside the patched bytes (50 tries)";
     return -1;
+}
+
+// v40: the one way code (or a vtable) is changed: every other thread paused (none inside the bytes), the protection
+// checked and put back, the threads resumed whatever happened. 1 = written. Was copied about nine times, and none
+// checked VirtualProtect (a failure faulted with every other thread suspended).
+// v41: set while DllMain's attach runs: the exe hasn't reached its entry point, so no other thread can be inside
+// game code and the pause is skipped (each thread snapshot cost ~45 ms: ~1.3 s of start-up for ~30 patches)
+static volatile LONG g_loaderPhase;
+// v41 (review): one writer at a time. The game thread (QuestSendHookInstall, M05Watch) and the Worker both patch;
+// two pausing each other at once would leave both suspended. Initialised first thing in DllMain.
+static CRITICAL_SECTION g_codeCs;
+static int WriteCode(unsigned char *at, const void *bytes, size_t n, const char *what)
+{
+    static HANDLE hs[1024];   // under g_codeCs
+    const char *why = ""; DWORD ftid = 0, ferr = 0;
+    EnterCriticalSection(&g_codeCs);
+    int cnt = g_loaderPhase ? 0 : SuspendOthers(hs, 1024, at, at + n, &why, &ftid, &ferr);
+    if (cnt < 0) {
+        LeaveCriticalSection(&g_codeCs);
+        Log("ERROR %s: could not pause the other threads (%s, thread %lu, error %lu) - not patched", what, why, ftid, ferr);
+        return 0;
+    }
+    DWORD old, err = 0;
+    int ok = VirtualProtect(at, n, PAGE_EXECUTE_READWRITE, &old);
+    if (ok) {
+        memcpy(at, bytes, n);
+        DWORD tmp; VirtualProtect(at, n, old, &tmp);
+        FlushInstructionCache(GetCurrentProcess(), at, n);
+    } else err = GetLastError();
+    for (int i = 0; i < cnt; i++) { ResumeThread(hs[i]); CloseHandle(hs[i]); }
+    LeaveCriticalSection(&g_codeCs);
+    if (!ok) Log("ERROR %s: VirtualProtect failed (%lu) - not patched", what, err);
+    return ok;
+}
+// a 5-byte jmp at at to t, then nops up to n bytes (the rest of the instructions it replaces)
+static int WriteJump(unsigned char *at, unsigned char *t, size_t n, const char *what)
+{
+    unsigned char patch[16];
+    if (n < 5 || n > sizeof patch) return 0;
+    memset(patch, 0x90, sizeof patch);
+    patch[0] = 0xE9; *(int *)(patch + 1) = (int)(t - (at + 5));
+    return WriteCode(at, patch, n, what);
 }
 
 static int InstallHook(unsigned char *img)
@@ -2522,30 +2742,17 @@ static int InstallHook(unsigned char *img)
     memcpy(hb, HOOK_BYTES, sizeof hb);
     SigRip(hb, at, 2, 7, img, RVA_SYNCHING);
     SigRip(hb + 7, at + 7, 2, 6, img, RVA_HOOK_ZERO);
-    if (memcmp(at, hb, sizeof hb) != 0) { Log("hook: original bytes differ - not installing"); return 0; }
-    unsigned char *tramp = (unsigned char *)AllocNear(at);
-    if (!tramp) { Log("hook: no memory near the exe - not installing"); return 0; }
+    if (memcmp(at, hb, sizeof hb) != 0) { Log("ERROR hook: original bytes differ - not installing"); return 0; }
+    unsigned char *tramp = CaveOpen(at, 16);
+    if (!tramp) return 0;
     // trampoline: jmp qword ptr [rip+0] ; dq TfcStub
     tramp[0] = 0xFF; tramp[1] = 0x25; tramp[2] = tramp[3] = tramp[4] = tramp[5] = 0;
     *(unsigned long long *)(tramp + 6) = (unsigned long long)(ULONG_PTR)TfcStub;
+    CaveClose(tramp, tramp + 14);
     g_jmpZero = (unsigned long long)(ULONG_PTR)(img + RVA_HOOK_ZERO);
     g_jmpNonZero = (unsigned long long)(ULONG_PTR)(img + RVA_HOOK_NONZERO);
-    long long rel = (long long)(tramp - (at + 5));
-    if (rel > 0x7FFFFFFFLL || rel < -0x80000000LL) { Log("hook: trampoline out of range"); return 0; }
-    unsigned char patch[13];
-    patch[0] = 0xE9; *(int *)(patch + 1) = (int)rel;
-    for (int i = 5; i < 13; i++) patch[i] = 0x90;
-
-    HANDLE hs[1024];
-    int n = SuspendOthers(hs, 1024, at, at + sizeof patch);
-    if (n < 0) { Log("hook: could not pause the game threads - not installing"); return 0; }
-    DWORD old;
-    VirtualProtect(at, sizeof patch, PAGE_EXECUTE_READWRITE, &old);
-    memcpy(at, patch, sizeof patch);
-    VirtualProtect(at, sizeof patch, old, &old);
-    FlushInstructionCache(GetCurrentProcess(), at, sizeof patch);
-    for (int i = 0; i < n; i++) { ResumeThread(hs[i]); CloseHandle(hs[i]); }
-    Log("hook: installed at %p (trampoline %p, stub %p, %d threads paused while patching)", at, tramp, (void *)TfcStub, n);
+    if (!WriteJump(at, tramp, sizeof hb, "hook (mission sync)")) return 0;
+    Log("hook: installed at %p (trampoline %p, stub %p)", at, tramp, (void *)TfcStub);
     return 1;
 }
 
@@ -2559,16 +2766,8 @@ static const unsigned char PICKUP_NEW[15] = { 0x48, 0x8B, 0x03, 0x8B, 0xD5, 0x48
 
 static int PatchVerified(unsigned char *at, const unsigned char *expect, const unsigned char *repl, size_t n, const char *what)
 {
-    if (memcmp(at, expect, n) != 0) { Log("%s: original bytes differ - not patching", what); return 0; }
-    HANDLE hs[1024];
-    int cnt = SuspendOthers(hs, 1024, at, at + n);
-    if (cnt < 0) { Log("%s: could not pause the game threads - not patching", what); return 0; }
-    DWORD old;
-    VirtualProtect(at, n, PAGE_EXECUTE_READWRITE, &old);
-    memcpy(at, repl, n);
-    VirtualProtect(at, n, old, &old);
-    FlushInstructionCache(GetCurrentProcess(), at, n);
-    for (int i = 0; i < cnt; i++) { ResumeThread(hs[i]); CloseHandle(hs[i]); }
+    if (memcmp(at, expect, n) != 0) { Log("ERROR %s: original bytes differ - not patching", what); return 0; }
+    if (!WriteCode(at, repl, n, what)) return 0;
     Log("%s: patched at %p", what, at);
     return 1;
 }
@@ -2576,9 +2775,9 @@ static int PatchVerified(unsigned char *at, const unsigned char *expect, const u
 static int InstallLoopHook(unsigned char *img)
 {
     unsigned char *at = img + RVA_LOOP_SITE;
-    if (memcmp(at, LOOP_BYTES, sizeof LOOP_BYTES) != 0) { Log("loop: original bytes differ - not installing"); return 0; }
-    unsigned char *t = (unsigned char *)AllocNear(at);
-    if (!t) { Log("loop: no memory near the exe - not installing"); return 0; }
+    if (memcmp(at, LOOP_BYTES, sizeof LOOP_BYTES) != 0) { Log("ERROR loop: original bytes differ - not installing"); return 0; }
+    unsigned char *t = CaveOpen(at, 64);
+    if (!t) return 0;
     unsigned char *p = t;
     // inside Go's body rsp is 16-byte aligned, so 0x20 of shadow space keeps it aligned for the call
     *p++ = 0x48; *p++ = 0x83; *p++ = 0xEC; *p++ = 0x20;                             // sub rsp,20h
@@ -2590,23 +2789,8 @@ static int InstallLoopHook(unsigned char *img)
     memcpy(p, LOOP_BYTES, sizeof LOOP_BYTES); p += sizeof LOOP_BYTES;               // original 10 bytes
     *p++ = 0xFF; *p++ = 0x25; *(int *)p = 0; p += 4;                                // jmp [rip+0]
     *(unsigned long long *)p = (unsigned long long)(ULONG_PTR)(img + RVA_LOOP_RESUME); p += 8;
-    FlushInstructionCache(GetCurrentProcess(), t, (SIZE_T)(p - t));
-
-    long long rel = (long long)(t - (at + 5));
-    if (rel > 0x7FFFFFFFLL || rel < -0x80000000LL) { Log("loop: trampoline out of range"); return 0; }
-    unsigned char patch[10];
-    patch[0] = 0xE9; *(int *)(patch + 1) = (int)rel;
-    for (int i = 5; i < 10; i++) patch[i] = 0x90;
-
-    HANDLE hs[1024];
-    int n = SuspendOthers(hs, 1024, at, at + sizeof patch);
-    if (n < 0) { Log("loop: could not pause the game threads - not installing"); return 0; }
-    DWORD old;
-    VirtualProtect(at, sizeof patch, PAGE_EXECUTE_READWRITE, &old);
-    memcpy(at, patch, sizeof patch);
-    VirtualProtect(at, sizeof patch, old, &old);
-    FlushInstructionCache(GetCurrentProcess(), at, sizeof patch);
-    for (int i = 0; i < n; i++) { ResumeThread(hs[i]); CloseHandle(hs[i]); }
+    CaveClose(t, p);
+    if (!WriteJump(at, t, sizeof LOOP_BYTES, "loop (0x400 sender)")) return 0;
     Log("loop: 0x400 sender installed at %p (trampoline %p)", at, t);
     return 1;
 }
@@ -2624,9 +2808,9 @@ static const unsigned char PHYS_BYTES[16] = { 0xF7, 0x43, 0x30, 0x00, 0x00, 0x00
 static int InstallPhysGuard(unsigned char *img)
 {
     unsigned char *at = img + RVA_PHYS_SITE;
-    if (memcmp(at, PHYS_BYTES, sizeof PHYS_BYTES) != 0) { Log("phys: original bytes differ - guard not installed"); return 0; }
-    unsigned char *t = (unsigned char *)AllocNear(at);
-    if (!t) { Log("phys: no memory near the exe - guard not installed"); return 0; }
+    if (memcmp(at, PHYS_BYTES, sizeof PHYS_BYTES) != 0) { Log("ERROR phys: original bytes differ - guard not installed"); return 0; }
+    unsigned char *t = CaveOpen(at, 48);
+    if (!t) return 0;
     unsigned char *p = t;
     memcpy(p, PHYS_BYTES, 7); p += 7;                                   // test dword [rbx+30h],10000000h
     *p++ = 0x0F; *p++ = 0x84; *(int *)p = (int)((img + RVA_PHYS_ALT) - (p + 4)); p += 4;      // je alt
@@ -2634,21 +2818,8 @@ static int InstallPhysGuard(unsigned char *img)
     *p++ = 0x48; *p++ = 0x85; *p++ = 0xC0;                              // test rax,rax
     *p++ = 0x0F; *p++ = 0x84; *(int *)p = (int)((img + RVA_PHYS_ALT) - (p + 4)); p += 4;      // je alt (null)
     *p++ = 0xE9; *(int *)p = (int)((img + RVA_PHYS_RESUME) - (p + 4)); p += 4;                // jmp resume
-    FlushInstructionCache(GetCurrentProcess(), t, (SIZE_T)(p - t));
-    long long rel = (long long)(t - (at + 5));
-    if (rel > 0x7FFFFFFFLL || rel < -0x80000000LL) { Log("phys: trampoline out of range"); return 0; }
-    unsigned char patch[16];
-    patch[0] = 0xE9; *(int *)(patch + 1) = (int)rel;
-    for (int i = 5; i < 16; i++) patch[i] = 0x90;
-    HANDLE hs[1024];
-    int n = SuspendOthers(hs, 1024, at, at + sizeof patch);
-    if (n < 0) { Log("phys: could not pause the game threads - not installing"); return 0; }
-    DWORD old;
-    VirtualProtect(at, sizeof patch, PAGE_EXECUTE_READWRITE, &old);
-    memcpy(at, patch, sizeof patch);
-    VirtualProtect(at, sizeof patch, old, &old);
-    FlushInstructionCache(GetCurrentProcess(), at, sizeof patch);
-    for (int i = 0; i < n; i++) { ResumeThread(hs[i]); CloseHandle(hs[i]); }
+    CaveClose(t, p);
+    if (!WriteJump(at, t, sizeof PHYS_BYTES, "phys (null guard)")) return 0;
     Log("phys: null guard installed at %p (trampoline %p)", at, t);
     return 1;
 }
@@ -2676,9 +2847,9 @@ static int __cdecl AssertFilter(const char *cond, const char *file)
 static int InstallAssertFilter(unsigned char *img)
 {
     unsigned char *at = img + RVA_KEX_ASSERT;
-    if (memcmp(at, KASSERT_BYTES, sizeof KASSERT_BYTES) != 0) { Log("assert: original bytes differ - filter not installed"); return 0; }
-    unsigned char *t = (unsigned char *)AllocNear(at);
-    if (!t) { Log("assert: no memory near the exe - filter not installed"); return 0; }
+    if (memcmp(at, KASSERT_BYTES, sizeof KASSERT_BYTES) != 0) { Log("ERROR assert: original bytes differ - filter not installed"); return 0; }
+    unsigned char *t = CaveOpen(at, 64);
+    if (!t) return 0;
     unsigned char *p = t;
     *p++ = 0x51; *p++ = 0x52; *p++ = 0x41; *p++ = 0x50; *p++ = 0x41; *p++ = 0x51;   // push rcx, rdx, r8, r9
     *p++ = 0x48; *p++ = 0x83; *p++ = 0xEC; *p++ = 0x28;                             // sub rsp,28h (aligned)
@@ -2694,20 +2865,8 @@ static int InstallAssertFilter(unsigned char *img)
     *p++ = 0xC3;                                                                    // ret
     memcpy(p, KASSERT_BYTES, sizeof KASSERT_BYTES); p += sizeof KASSERT_BYTES;      // original: the 4 pushes
     *p++ = 0xE9; *(int *)p = (int)((at + sizeof KASSERT_BYTES) - (p + 4)); p += 4;  // jmp back
-    FlushInstructionCache(GetCurrentProcess(), t, (SIZE_T)(p - t));
-    long long rel = (long long)(t - (at + 5));
-    if (rel > 0x7FFFFFFFLL || rel < -0x80000000LL) { Log("assert: trampoline out of range"); return 0; }
-    unsigned char patch[5];
-    patch[0] = 0xE9; *(int *)(patch + 1) = (int)rel;
-    HANDLE hs[1024];
-    int n = SuspendOthers(hs, 1024, at, at + sizeof patch);
-    if (n < 0) { Log("assert: could not pause the game threads - not installing"); return 0; }
-    DWORD old;
-    VirtualProtect(at, sizeof patch, PAGE_EXECUTE_READWRITE, &old);
-    memcpy(at, patch, sizeof patch);
-    VirtualProtect(at, sizeof patch, old, &old);
-    FlushInstructionCache(GetCurrentProcess(), at, sizeof patch);
-    for (int i = 0; i < n; i++) { ResumeThread(hs[i]); CloseHandle(hs[i]); }
+    CaveClose(t, p);
+    if (!WriteJump(at, t, sizeof KASSERT_BYTES, "assert (filter)")) return 0;
     Log("assert: network id assertions after leaving are skipped (filter at %p, trampoline %p)", at, t);
     return 1;
 }
@@ -2715,9 +2874,9 @@ static int InstallAssertFilter(unsigned char *img)
 static int InstallConvHook(unsigned char *img)
 {
     unsigned char *at = img + RVA_CONV_START;
-    if (memcmp(at, CONV_BYTES, sizeof CONV_BYTES) != 0) { Log("conv: original bytes differ - not installing"); return 0; }
-    unsigned char *t = (unsigned char *)AllocNear(at);
-    if (!t) { Log("conv: no memory near the exe - not installing"); return 0; }
+    if (memcmp(at, CONV_BYTES, sizeof CONV_BYTES) != 0) { Log("ERROR conv: original bytes differ - not installing"); return 0; }
+    unsigned char *t = CaveOpen(at, 80);
+    if (!t) return 0;
     unsigned char *p = t;
     // save the argument registers, align the stack, ask ConvAllowed(convObj)
     *p++ = 0x51; *p++ = 0x52; *p++ = 0x41; *p++ = 0x50; *p++ = 0x41; *p++ = 0x51;   // push rcx/rdx/r8/r9
@@ -2733,23 +2892,8 @@ static int InstallConvHook(unsigned char *img)
     *p++ = 0xFF; *p++ = 0x25; *(int *)p = 0; p += 4;                                // jmp [rip+0]
     *(unsigned long long *)p = (unsigned long long)(ULONG_PTR)(at + sizeof CONV_BYTES); p += 8;
     *p++ = 0x31; *p++ = 0xC0; *p++ = 0xC3;                                          // block: xor eax,eax / ret
-    FlushInstructionCache(GetCurrentProcess(), t, (SIZE_T)(p - t));
-
-    long long rel = (long long)(t - (at + 5));
-    if (rel > 0x7FFFFFFFLL || rel < -0x80000000LL) { Log("conv: trampoline out of range"); return 0; }
-    unsigned char patch[10];
-    patch[0] = 0xE9; *(int *)(patch + 1) = (int)rel;
-    for (int i = 5; i < 10; i++) patch[i] = 0x90;
-
-    HANDLE hs[1024];
-    int n = SuspendOthers(hs, 1024, at, at + sizeof patch);
-    if (n < 0) { Log("conv: could not pause the game threads - not installing"); return 0; }
-    DWORD old;
-    VirtualProtect(at, sizeof patch, PAGE_EXECUTE_READWRITE, &old);
-    memcpy(at, patch, sizeof patch);
-    VirtualProtect(at, sizeof patch, old, &old);
-    FlushInstructionCache(GetCurrentProcess(), at, sizeof patch);
-    for (int i = 0; i < n; i++) { ResumeThread(hs[i]); CloseHandle(hs[i]); }
+    CaveClose(t, p);
+    if (!WriteJump(at, t, sizeof CONV_BYTES, "conv (guard)")) return 0;
     Log("conv: guard installed at %p (trampoline %p)", at, t);
     return 1;
 }
@@ -2831,25 +2975,19 @@ static DWORD WINAPI Worker(LPVOID unused)
     if (!g_log) OpenLog();
     Log("worker started, image base %p", img);
 
-    // wait for the code to be readable and matching (SteamStub unpacks the exe at start-up)
+    // the limit check's bytes (v40: checked once; the exe is readable from DllMain on, the SteamStub wait is gone)
     unsigned char chk[7];
     memcpy(chk, CHECK_BYTES, sizeof chk);
     SigRip(chk, img + RVA_LIMIT_CHECK, 3, 7, img, RVA_LIMIT_BYTE);   // movzx ecx, byte [limit byte]
-    int ok = 0;
-    for (int i = 0; i < 300 && !ok; i++) {
-        __try { ok = memcmp(img + RVA_LIMIT_CHECK, chk, sizeof chk) == 0; }
-        __except (EXCEPTION_EXECUTE_HANDLER) { ok = 0; }
-        if (!ok) Sleep(100);
-    }
-    if (!ok) {
-        Log("limit check bytes not found - unknown exe build, doing nothing");
+    if (memcmp(img + RVA_LIMIT_CHECK, chk, sizeof chk) != 0) {
+        Log("ERROR limit check bytes not found - unknown exe build, doing nothing");
         ProxyProblem("Co-op couldn't start: the game's code isn't what this version of Taffer's Co-op expects. Co-op stays off; the rest of the game is unaffected.");
         return 0;
     }
-    Log("exe build matches; keeping the network player limit at %d", MAX_PLAYERS);
-    // v21: the join check itself reads a constant (mov ecx,4; nop2 for movzx ecx,[limit byte]): the game sets
-    // the byte back to 0 at start-up and on Close, and a join arriving before the poll below put it back was
-    // refused with "Maximum players reached". The byte is still kept at 4 for anything else that reads it.
+    Log("exe build matches; network player limit %d", MAX_PLAYERS);
+    // v21: the join check itself reads a constant (mov ecx,MAX_PLAYERS; nop2 for movzx ecx,[limit byte]): the game
+    // sets the byte back to 0 at start-up and on Close, and a join arriving before the poll below put it back was
+    // refused with "Maximum players reached". The byte is still kept at MAX_PLAYERS for anything else that reads it.
     {
         static const unsigned char LIMIT_NEW[7] = { 0xB9, MAX_PLAYERS, 0x00, 0x00, 0x00, 0x66, 0x90 };
         PatchVerified(img + RVA_LIMIT_CHECK, chk, LIMIT_NEW, sizeof LIMIT_NEW, "join: player limit check (v21)");
@@ -2860,8 +2998,6 @@ static DWORD WINAPI Worker(LPVOID unused)
     // or with Saved Games\...	fcoop_debug.txt; players get the session events only
     { const char *cl = GetCommandLineA(); g_verbose = (cl && strstr(cl, "-multiplayer")) || FlagFile("tfcoop_debug.txt"); }
     SesStartThread();   // v9: the menu's control channel
-    g_noGhostSend = FlagFile("tfcoop_noghostsend.txt");
-    if (g_noGhostSend) Log("ghost send pass disabled by flag file");
     // v19: the parts co-op can't work without: a failure is shown on the Co-op page instead of a mission that
     // never unpauses (results were ignored before)
     char missing[160] = "";
@@ -2870,18 +3006,16 @@ static DWORD WINAPI Worker(LPVOID unused)
     InstallPhysGuard(img);
     InstallAssertFilter(img);
     InstallAchLogs(img);
-    if (FlagFile("tfcoop_noloop400.txt")) Log("loop: 0x400 sender disabled by flag file (old hand-copied path)");
-    else if (!(g_loop400 = InstallLoopHook(img))) strcat_s(missing, sizeof missing, " network loop,");
-    if (FlagFile("tfcoop_nodeathgate.txt")) Log("death: EndMission gate disabled by flag file");
-    else { if (!InstallEndMissionGate(img)) strcat_s(missing, sizeof missing, " mission end,"); InstallGhostTagsHook(img); InstallClimbMotions(img); InstallLockKnobs(img); InstallAvatarsSkip(img); }
+    if (!InstallLoopHook(img)) strcat_s(missing, sizeof missing, " network loop,");
+    if (!InstallEndMissionGate(img)) strcat_s(missing, sizeof missing, " mission end,");
+    InstallGhostTagsHook(img);   // (v40: the climbing, lock knob and AVATARS hooks go in in DllMain)
     if (missing[0]) {
         missing[strlen(missing) - 1] = 0;
-        Log("start-up: required hooks missing:%s", missing);
+        Log("ERROR start-up: required hooks missing:%s", missing);
         ProxyProblem("Co-op couldn't hook into the game (%s). Co-op won't work in this session. The log tfcoop_%lu.log in Saved Games\\Nightdive Studios\\Thief Remastered has the details.",
                      missing + 1, GetCurrentProcessId());
     }
-    if (FlagFile("tfcoop_nopickupgate.txt")) Log("pickup gate patch disabled by flag file");
-    else PatchVerified(img + RVA_PICKUP_GATE, PICKUP_OLD, PICKUP_NEW, sizeof PICKUP_OLD, "pickup gate");
+    PatchVerified(img + RVA_PICKUP_GATE, PICKUP_OLD, PICKUP_NEW, sizeof PICKUP_OLD, "pickup gate");
 
     volatile unsigned char *limit = img + RVA_LIMIT_BYTE;
     unsigned long writes = 0, tick = 0;
@@ -2897,8 +3031,8 @@ static DWORD WINAPI Worker(LPVOID unused)
         if (++tick % 5 == 0) {   // every 0.5 s: log the net state when it changes
             unsigned char *net = *(unsigned char * volatile *)(img + RVA_NETMAN_PTR);
             int players = -1, starts = -1, finishes = -1;
-            if (net) {
-                players = *(volatile int *)(net + 0x1CC);
+            if (net) {   // v41: +0x1F8 / +0x1FC log only, left as in 1.1.7314 (StartSynch 0x4AEB90 / 0x4AF680 count them up)
+                players = *(volatile int *)(net + OFF_NET_PLAYERS);
                 starts = *(volatile int *)(net + 0x1F8);
                 finishes = *(volatile int *)(net + 0x1FC);
             }
@@ -2909,7 +3043,7 @@ static DWORD WINAPI Worker(LPVOID unused)
                 *(volatile int *)(img + RVA_GAMEMODE_OK), *(volatile int *)(img + RVA_REMOTE_INGAME),
                 *(volatile int *)(img + RVA_LOCAL_INGAME), *(volatile int *)(img + RVA_PAUSE_FEATURE),
                 *(volatile int *)(img + RVA_PLAYER_OBJ), g_hookCalls ? "running" : "idle");
-            if (strcmp(now, last) != 0) { Log("%s", now); strcpy_s(last, sizeof last, now); }
+            if (strcmp(now, last) != 0) { LogNet("%s", now); strcpy_s(last, sizeof last, now); }   // v40: never limited
         }
         if (g_verbose && tick % 20 == 10 && g_hookCalls) {   // every 2 s: per-player send queues vs. session slots
             char q[1024]; size_t o = 0;
@@ -2917,7 +3051,7 @@ static DWORD WINAPI Worker(LPVOID unused)
                 unsigned char *net = *(unsigned char * volatile *)(img + RVA_NETMAN_PTR);
                 o += _snprintf_s(q + o, sizeof q - o, _TRUNCATE, "queues:");
                 for (int which = 0; which < 2 && net; which++) {
-                    unsigned char *node = *(unsigned char **)(net + (which ? 0x2F0 : 0x2E0));
+                    unsigned char *node = *(unsigned char **)(net + (which ? OFF_NET_QUEUE2 : 0x2E0));
                     o += _snprintf_s(q + o, sizeof q - o, _TRUNCATE, " %s[", which ? "other" : "guar");
                     for (int n = 0; node && n < 6; n++, node = *(unsigned char **)node)
                         o += _snprintf_s(q + o, sizeof q - o, _TRUNCATE, " dpid=%d cnt=%d bytes=%d;",
@@ -2938,12 +3072,12 @@ static DWORD WINAPI Worker(LPVOID unused)
             }
             Log("%s", q);
         }
-        if (g_verbose && tick % 20 == 5 && g_hookCalls) {   // every 2 s: ghost tables (local = sent from here, remote = received)
+        if (g_verbose && tick % 20 == 5 && g_hookCalls && RVA_GHOST_LOCAL_HASH) {   // every 2 s: ghost tables (local = sent from here, remote = received)
             // cHashSet: +8 bucket array, +0x10 bucket count; bucket node {item, next}; item +0 = obj id.
             // local ghost +0x10 = last sent position, +0x70 flags; remote ghost +0xC = position (from the
             // heartbeat handlers 0x1903F0..0x190810, which copy the stored state and overwrite one part).
             const struct { unsigned rva, posOff, flagOff; const char *name; } tabs[2] = {
-                { RVA_GHOST_LOCAL_HASH, 0x10, 0x70, "local" }, { RVA_GHOST_REMOTE_HASH, 0x0C, 0x6C, "remote" } };
+                { RVA_GHOST_LOCAL_HASH, 0x10, 0x70, "local" }, { RVA_GHOST_REMOTE_HASH, OFF_GHOST_RECV, 0x6C, "remote" } };
             for (int ti = 0; ti < 2; ti++) {
                 char q[2048]; size_t o = 0; int total = 0;
                 __try {
@@ -2972,7 +3106,7 @@ static DWORD WINAPI Worker(LPVOID unused)
             }
         }
         if (g_verbose && tick % 20 == 0 && g_hookCalls) {   // every 2 s: message-flow flags (meanings from static analysis)
-            unsigned char *net = *(unsigned char * volatile *)(img + RVA_NETMAN_PTR);
+            unsigned char *net = *(unsigned char * volatile *)(img + RVA_NETMAN_PTR);   // v41: +0x380 (0x4AC3E0) / +0x294 (0x4AC700) log only, as in 1.1.7314
             Log("flow: netActive=%d ghostFrame=%d simTime=%d net+380(buffer)=%d net+294(suspend)=%d hookCalls=%lu",
                 *(volatile int *)(img + RVA_NET_ACTIVE), *(volatile int *)(img + RVA_GHOST_FRAME_MS), *(volatile int *)(img + RVA_SIM_TIME_MS),
                 net ? *(volatile int *)(net + 0x380) : -1, net ? *(volatile int *)(net + 0x294) : -1, g_hookCalls);
@@ -3018,8 +3152,7 @@ static const unsigned char JOINFLAG_NEW[5] = { 0x0F, 0x1F, 0x44, 0x00, 0x00 };  
 // client's copy (461/570/587 moved from the host's local ghost table to the client's). Everything co-op builds on
 // assumes the host runs every AI (detection credit, knockouts, bodies). The handoff request is IAINetServices +0x30
 // = 0x3F05C0, called from the combat goal hook 0x3D5BC0; it returns 0 when it hands nothing over. Patch: return 0.
-// Bodies taken over on pickup use a different path (objNet +0x68, 0x18F3A0, 0x41F960). Test flag
-// tfcoop_handoff.txt leaves the game's handoff in (A/B runs).
+// Bodies taken over on pickup use a different path (objNet +0x68, 0x18F3A0, 0x41F960).
 static const unsigned char HANDOFF_OLD[5] = { 0x48, 0x89, 0x5C, 0x24, 0x10 };   // mov [rsp+10h], rbx
 static const unsigned char HANDOFF_NEW[5] = { 0x31, 0xC0, 0xC3, 0x90, 0x90 };   // xor eax,eax / ret
 
@@ -3059,12 +3192,10 @@ static void InstallResend(unsigned char *img)
     unsigned char ro[sizeof RESEND_OLD];   // v26: the constant's displacement is whatever this build has
     memcpy(ro, RESEND_OLD, 4); memcpy(ro + 4, at + 4, 4);
     if (memcmp(at, ro, sizeof ro) != 0 || *(double *)(at + 8 + *(int *)(at + 4)) != 0.5) { Log("start-up: resend timer: original bytes differ - not patching"); return; }
-    double *d = (double *)AllocNear(at);
-    if (!d) { Log("start-up: resend timer: no memory near the exe - not patching"); return; }
+    double *d = (double *)DataNear(at, sizeof(double));   // v40: read-write data of its own (the cave is execute-read)
+    if (!d) return;
     *d = 0.5;
-    long long disp = (long long)((unsigned char *)d - (at + 8));
-    if (disp > 0x7FFFFFFFLL || disp < -0x80000000LL) { Log("start-up: resend timer: too far - not patching"); return; }
-    unsigned char nb[8]; memcpy(nb, RESEND_OLD, 4); int d32 = (int)disp; memcpy(nb + 4, &d32, 4);
+    unsigned char nb[8]; memcpy(nb, RESEND_OLD, 4); int d32 = (int)((unsigned char *)d - (at + 8)); memcpy(nb + 4, &d32, 4);
     if (!EarlyPatch(img + RVA_RESEND_LIMIT, RESENDLIM_OLD, RESENDLIM_NEW, sizeof RESENDLIM_OLD, "net: resend give-up 40 -> 100 (v22)")) return;
     if (EarlyPatch(at, ro, nb, sizeof nb, "net: resend timer follows the round trip (v22)")) g_resendSec = d;
 }
@@ -3078,7 +3209,7 @@ static void InstallResend(unsigned char *img)
 // guards 300 -> 430 ms behind). So the velocity is measured: the state's position (state +0, written before this
 // point) against the position at least 0.1 s earlier, per object, lightly smoothed. Hook at 0x194E5E (where the
 // enactor call was): the trampoline calls AiGhostVel(state = rbx, ghost = rdi), which writes state +0xC..+0x14, then
-// goes on at 0x194E8E. Nothing volatile is live there (the original made a call). Flag tfcoop_aivel_off.txt: left out.
+// goes on at 0x194E8E. Nothing volatile is live there (the original made a call).
 static const unsigned char AIVEL_OLD[7] = { 0x48, 0x8B, 0x0D, 0x63, 0x9C, 0x58, 0x0F };   // mov rcx,[ai net services]
 #define AIVEL_SLOTS 4096
 static struct { int obj; float pos[3], vel[3]; ULONGLONG atUs; } g_aiVel[AIVEL_SLOTS];
@@ -3089,10 +3220,7 @@ static void __cdecl AiGhostVel(float *state, int *ghost)   // game thread (ghost
     float *out = state + 3;
     out[0] = out[1] = out[2] = 0.0f;
     if (obj <= 0) return;
-    static LARGE_INTEGER qpf; LARGE_INTEGER qn;
-    if (!qpf.QuadPart) QueryPerformanceFrequency(&qpf);
-    QueryPerformanceCounter(&qn);
-    ULONGLONG nowUs = (ULONGLONG)(qn.QuadPart / (qpf.QuadPart / 1000000 ? qpf.QuadPart / 1000000 : 1));
+    ULONGLONG nowUs = NowUs();
     unsigned h = (unsigned)obj % AIVEL_SLOTS;
     if (g_aiVel[h].obj != obj) {   // first look (or the slot belonged to another id): no velocity yet
         g_aiVel[h].obj = obj; memcpy(g_aiVel[h].pos, state, 12); memset(g_aiVel[h].vel, 0, 12); g_aiVel[h].atUs = nowUs;
@@ -3115,9 +3243,9 @@ static void InstallAiGhostVel(unsigned char *img)
     unsigned char *at = img + RVA_AI_GHOSTVEL;
     unsigned char vo[sizeof AIVEL_OLD];   // v26: mov rcx,[rip+d] - d is whatever this build has
     memcpy(vo, AIVEL_OLD, 3); memcpy(vo + 3, at + 3, 4);
-    if (memcmp(at, vo, sizeof vo) != 0) { Log("start-up: AI ghost velocity: original bytes differ - not patching"); return; }
-    unsigned char *t = (unsigned char *)AllocNear(at);
-    if (!t) { Log("start-up: AI ghost velocity: no memory near the exe - not patching"); return; }
+    if (memcmp(at, vo, sizeof vo) != 0) { Log("ERROR start-up: AI ghost velocity: original bytes differ - not patching"); return; }
+    unsigned char *t = CaveOpen(at, 48);
+    if (!t) return;
     unsigned char *p = t;
     // rsp is 16-byte aligned here (the original code calls from this spot)
     *p++ = 0x48; *p++ = 0x83; *p++ = 0xEC; *p++ = 0x20;                             // sub rsp,20h
@@ -3128,17 +3256,15 @@ static void InstallAiGhostVel(unsigned char *img)
     *p++ = 0x48; *p++ = 0x83; *p++ = 0xC4; *p++ = 0x20;                             // add rsp,20h
     *p++ = 0xFF; *p++ = 0x25; *(int *)p = 0; p += 4;                                // jmp [rip+0] -> tail
     *(unsigned long long *)p = (unsigned long long)(ULONG_PTR)(img + RVA_AI_GHOSTVEL_TAIL); p += 8;
-    FlushInstructionCache(GetCurrentProcess(), t, (SIZE_T)(p - t));
-    long long rel = (long long)(t - (at + 5));
-    if (rel > 0x7FFFFFFFLL || rel < -0x80000000LL) { Log("start-up: AI ghost velocity: trampoline out of range"); return; }
-    unsigned char nb[7] = { 0xE9, 0, 0, 0, 0, 0x90, 0x90 }; *(int *)(nb + 1) = (int)rel;
+    CaveClose(t, p);
+    unsigned char nb[7] = { 0xE9, 0, 0, 0, 0, 0x90, 0x90 }; *(int *)(nb + 1) = (int)(t - (at + 5));
     EarlyPatch(at, vo, nb, sizeof nb, "ai: ghosts send their measured velocity (v22)");
 }
 
 // v22 (run lp10): with real velocities the guards' remaining errors (1-1.7 ft) came at turns: an AI ghost may send a
 // heartbeat only every 500 ms (table of per-type gaps at 0xC65618: none, AI 500, object 250, player 100) and only
 // past 0.8 ft of predicted-position error (2 x its rate 0.4; players 0.2). AIs now: 150 ms and rate 0.2 (the float
-// at 0xDAC0A4 the player ghosts use; read when an AI is created, so from the next load). Flag tfcoop_aihb_off.txt.
+// at 0xDAC0A4 the player ghosts use; read when an AI is created, so from the next load).
 static const unsigned char AIGAP_OLD[4] = { 0xF4, 0x01, 0x00, 0x00 };   // 500
 static const unsigned char AIGAP_NEW[4] = { 0x96, 0x00, 0x00, 0x00 };   // 150
 static const unsigned char AIRATE_OLD[8] = { 0xF3, 0x0F, 0x10, 0x0D, 0xC7, 0x49, 0x9C, 0x00 };   // movss xmm1,[0xDAC134] (0.4)
@@ -3150,17 +3276,19 @@ static const unsigned char AIRATE_NEW[8] = { 0xF3, 0x0F, 0x10, 0x0D, 0x37, 0x49,
 // no steady trail, the error still dies away in 1/8 s. xmm12 (0.5) also scales the lean-forward offset (0x192A0E),
 // which stays. AIs only (run lp14: avatars, whose remote copies were already closer than the formula says, ran 65 ms
 // AHEAD with it): a jump to a trampoline that skips the multiplies when the ghost (rdi) is an AI (flags & 3 == 1).
-// The flags are recomputed right after (comiss at 0x192C81). Flag tfcoop_steer_off.txt.
+// The flags are recomputed right after (comiss at 0x192C81).
 static const unsigned char STEER_OLD[15] = { 0xF3, 0x45, 0x0F, 0x59, 0xCC, 0xF3, 0x45, 0x0F, 0x59, 0xD4, 0xF3, 0x45, 0x0F, 0x59, 0xDC };
 static void InstallSteer(unsigned char *img)
 {
     unsigned char *at = img + RVA_STEER_HALF;
-    if (memcmp(at, STEER_OLD, sizeof STEER_OLD) != 0) { Log("start-up: remote steering: original bytes differ - not patching"); return; }
-    unsigned char *t = (unsigned char *)AllocNear(at);
-    if (!t) { Log("start-up: remote steering: no memory near the exe - not patching"); return; }
+    if (memcmp(at, STEER_OLD, sizeof STEER_OLD) != 0) { Log("ERROR start-up: remote steering: original bytes differ - not patching"); return; }
+    // v41 (review): the flags' offset as found (OFF_GHOST_TYPE), not a fixed 8; the encoding below holds a signed byte
+    if (OFF_GHOST_TYPE > 0x7F) { Log("ERROR start-up: remote steering: ghost flags offset 0x%X doesn't fit the patch - not patching", (unsigned)OFF_GHOST_TYPE); return; }
+    unsigned char *t = CaveOpen(at, 80);
+    if (!t) return;
     unsigned char *p = t;
     *p++ = 0x50;                                                  // push rax
-    *p++ = 0x8B; *p++ = 0x47; *p++ = 0x08;                        // mov eax,[rdi+8] (ghost flags)
+    *p++ = 0x8B; *p++ = 0x47; *p++ = (unsigned char)OFF_GHOST_TYPE;   // mov eax,[rdi+OFF_GHOST_TYPE] (ghost flags)
     *p++ = 0x83; *p++ = 0xE0; *p++ = 0x03;                        // and eax,3
     *p++ = 0x83; *p++ = 0xF8; *p++ = 0x01;                        // cmp eax,1 (AI)
     *p++ = 0x58;                                                  // pop rax
@@ -3174,10 +3302,8 @@ static void InstallSteer(unsigned char *img)
         *(int *)p = (int)((unsigned char *)k - (p + 4)); p += 4;
     }
     *p++ = 0xE9; *(int *)p = (int)((img + RVA_STEER_RESUME) - (p + 4)); p += 4;
-    FlushInstructionCache(GetCurrentProcess(), t, (SIZE_T)(p - t));
-    long long rel = (long long)(t - (at + 5));
-    if (rel > 0x7FFFFFFFLL || rel < -0x80000000LL) { Log("start-up: remote steering: trampoline out of range"); return; }
-    unsigned char nb[15]; memset(nb, 0x90, sizeof nb); nb[0] = 0xE9; *(int *)(nb + 1) = (int)rel;
+    CaveClose(t, (unsigned char *)(k + 1));   // the constant after the code
+    unsigned char nb[15]; memset(nb, 0x90, sizeof nb); nb[0] = 0xE9; *(int *)(nb + 1) = (int)(t - (at + 5));
     EarlyPatch(at, STEER_OLD, nb, sizeof nb, "ghost: remote guards' steering feeds the whole velocity forward (v22)");
 }
 
@@ -3187,7 +3313,6 @@ static void InstallSteer(unsigned char *img)
 // predicted position equals the received one) move the prediction on by velocity * (half the round trip + 10 ms,
 // at most 0.25 s). Entry 0x191FD0 = test ecx,ecx / je (the wrapper checks obj 0 itself) -> jmp to the wrapper; the
 // original runs from 0x191FD8 (mov rax,rsp; push rbx; push rsi; push r14; push r15 = 9 bytes moved) on.
-// Flag tfcoop_recvcomp_off.txt.
 static const unsigned char RECV_OLD[17] = { 0x85, 0xC9, 0x0F, 0x84, 0xF1, 0x02, 0x00, 0x00,
                                             0x48, 0x8B, 0xC4, 0x53, 0x56, 0x41, 0x56, 0x41, 0x57 };
 typedef void (*GhostRecvFn)(int obj, int seq, int standOn, void *msg, short *extra);
@@ -3204,9 +3329,9 @@ static void __cdecl GhostRecvWrap(int obj, int seq, int standOn, void *msg, shor
     ((LookupFn)(g_img + RVA_FN_HASHLOOKUP))(g_img + RVA_GHOST_REMOTE_HASH, &r, (long long)obj);
     unsigned char *g = (r.node && *r.node) ? *r.node : NULL;
     if (!g) return;
-    unsigned type = *(unsigned *)(g + 8) & 3;
+    unsigned type = *(unsigned *)(g + OFF_GHOST_TYPE) & 3;
     if (type != 1 && type != 3) return;   // AIs and players (objects bounce and roll: left alone)
-    float *recv = (float *)(g + 0x0C), *pp = (float *)(g + 0x3C), *pv = (float *)(g + 0x48);
+    float *recv = (float *)(g + OFF_GHOST_RECV), *pp = (float *)(g + OFF_GHOST_PRED), *pv = (float *)(g + OFF_GHOST_PREDVEL);
     if (type == 3) ClimbFace(g);   // v30: a climbing partner keeps facing the ladder or rope
     if (memcmp(recv, pp, 12) != 0) return;   // an older heartbeat it turned away: the prediction wasn't replaced
     for (int i = 0; i < 3; i++) pp[i] += pv[i] * lead;
@@ -3215,74 +3340,28 @@ static void __cdecl GhostRecvWrap(int obj, int seq, int standOn, void *msg, shor
 static void InstallGhostRecv(unsigned char *img)
 {
     unsigned char *at = img + RVA_GHOST_RECV;
-    if (memcmp(at, RECV_OLD, sizeof RECV_OLD) != 0) { Log("start-up: heartbeat age: original bytes differ - not patching"); return; }
-    unsigned char *t = (unsigned char *)AllocNear(at);
-    if (!t) { Log("start-up: heartbeat age: no memory near the exe - not patching"); return; }
+    if (memcmp(at, RECV_OLD, sizeof RECV_OLD) != 0) { Log("ERROR start-up: heartbeat age: original bytes differ - not patching"); return; }
+    unsigned char *t = CaveOpen(at, 48);
+    if (!t) return;
     unsigned char *p = t;
     memcpy(p, RECV_OLD + 8, 9); p += 9;                                             // mov rax,rsp .. push r15
     *p++ = 0xE9; *(int *)p = (int)((img + RVA_GHOST_RECV_BODY + 9) - (p + 4)); p += 4;   // jmp 0x191FE1
     unsigned char *w = p;                                                           // entry jump target
     *p++ = 0x48; *p++ = 0xB8; *(unsigned long long *)p = (unsigned long long)(ULONG_PTR)GhostRecvWrap; p += 8;   // mov rax,imm64
     *p++ = 0xFF; *p++ = 0xE0;                                                       // jmp rax (args untouched)
-    FlushInstructionCache(GetCurrentProcess(), t, (SIZE_T)(p - t));
+    CaveClose(t, p);
     g_ghostRecvOrig = (GhostRecvFn)t;
-    long long rel = (long long)(w - (at + 5));
-    if (rel > 0x7FFFFFFFLL || rel < -0x80000000LL) { Log("start-up: heartbeat age: trampoline out of range"); return; }
-    unsigned char nb[5] = { 0xE9, 0, 0, 0, 0 }; *(int *)(nb + 1) = (int)rel;
+    unsigned char nb[5] = { 0xE9, 0, 0, 0, 0 }; *(int *)(nb + 1) = (int)(w - (at + 5));
     EarlyPatch(at, RECV_OLD, nb, sizeof nb, "ghost: received heartbeats moved on by their age (v22)");
 }
 
 static const unsigned char ACKCMP_OLD[15] = { 0x66, 0x41, 0x3B, 0xCE, 0x0F, 0x87, 0xC0, 0x00, 0x00, 0x00, 0x83, 0xFA, 0x01, 0x73, 0x53 };
 static const unsigned char ACKCMP_NEW[15] = { 0x66, 0x41, 0x2B, 0xCE, 0x66, 0xFF, 0xC9, 0x0F, 0x89, 0xBD, 0x00, 0x00, 0x00, 0xEB, 0x53 };
 
-// Test only (Saved Games\...\tfcoop_seqwrap.txt): bring the wrap within seconds. Hook on VerifyMessage 0x1101B0
-// (driver, peer node, const uchar *&packet, ushort &len, len): node +0x104 send sequenced seq, +0x106 send reliable
-// seq, +0x108 / +0x10A last received sequenced / reliable seq, +0x8C unacked reliable count. Every 15 s, with
-// nothing unacked, our send numbers jump to 20 before the wrap; the receiving copy takes a big forward jump as the
-// new starting point (outside the test it would refuse those packets).
-static const unsigned char VERIFYMSG_BYTES[5] = { 0x48, 0x89, 0x5C, 0x24, 0x10 };
-static void __cdecl SeqWrapHook(void *drv, unsigned char *node, const unsigned char **pkt)
-{
-    (void)drv;
-    static ULONGLONG lastBump;
-    __try {
-        if (!node || !pkt || !*pkt) return;
-        const unsigned char *b = *pkt;
-        int fl = b[1] & 15;
-        if (fl & 3) {   // reliable or sequenced: carries sseq, rseq
-            unsigned short s = (unsigned short)((b[2] << 8) | b[3]), r = (unsigned short)((b[4] << 8) | b[5]);
-            unsigned short *lastS = (unsigned short *)(node + 0x108), *lastR = (unsigned short *)(node + 0x10A);
-            unsigned short dr = (unsigned short)(r - *lastR);
-            if (dr >= 1000 && dr < 0x8000) {   // the partner jumped forward: start from there
-                Log("seqwrap: partner jumped (reliable %u -> %u, sequenced %u -> %u): following", *lastR, r, *lastS, s);
-                *lastR = (fl & 1) ? (unsigned short)(r - 1) : r;
-                *lastS = (unsigned short)(s - 1);
-                *(unsigned short *)(node + 0x10C) = (unsigned short)(s - 1);
-            }
-        }
-        ULONGLONG now = GetTickCount64();
-        unsigned short *sendS = (unsigned short *)(node + 0x104), *sendR = (unsigned short *)(node + 0x106);
-        if (now - lastBump > 15000 && *(int *)(node + 0x8C) == 0 && *sendR < 65000) {
-            // forward only, less than half the circle per step (a bigger step reads as old packets): two or three
-            // steps reach 20 before the wrap
-            unsigned short to = (unsigned short)(65536 - 20), step = (unsigned short)(to - *sendR);
-            if (step > 30000) step = 30000;
-            Log("seqwrap: our send numbers %u / %u -> %u / %u (nothing unacked)", *sendS, *sendR,
-                (unsigned short)(*sendS + step), (unsigned short)(*sendR + step));
-            *sendS = (unsigned short)(*sendS + step); *sendR = (unsigned short)(*sendR + step);
-            lastBump = now;
-        }
-    } __except (EXCEPTION_EXECUTE_HANDLER) {}
-}
-
 static int EarlyPatch(unsigned char *at, const unsigned char *expect, const unsigned char *repl, size_t n, const char *what)
 {
-    if (memcmp(at, expect, n) != 0) { Log("start-up: %s: original bytes differ - not patching", what); return 0; }
-    DWORD old;
-    if (!VirtualProtect(at, n, PAGE_EXECUTE_READWRITE, &old)) { Log("start-up: %s: VirtualProtect failed", what); return 0; }
-    memcpy(at, repl, n);
-    VirtualProtect(at, n, old, &old);
-    FlushInstructionCache(GetCurrentProcess(), at, n);
+    if (memcmp(at, expect, n) != 0) { Log("ERROR start-up: %s: original bytes differ - not patching", what); return 0; }
+    if (!WriteCode(at, repl, n, what)) return 0;
     Log("start-up: %s patched", what);
     return 1;
 }
@@ -3370,12 +3449,21 @@ static int EntryDetour(unsigned char *at, const unsigned char *orig, void *fn, i
     return EntryDetourLen(at, orig, 5, fn, argReg, useResult, what);
 }
 // the same with len (5..15) bytes of whole instructions moved to the trampoline (no rip-relative ones)
+static unsigned char *EntryTramp(unsigned char *at, const unsigned char *orig, int len, void *fn, int argReg, int useResult, const char *what);
 static int EntryDetourLen(unsigned char *at, const unsigned char *orig, int len, void *fn, int argReg, int useResult, const char *what)
 {
-    __try { if (memcmp(at, orig, len) != 0) { Log("%s: original bytes differ - not installed", what); return 0; } }
-    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
-    unsigned char *t = (unsigned char *)AllocNear(at);
-    if (!t) return 0;
+    unsigned char *t = EntryTramp(at, orig, len, fn, argReg, useResult, what);
+    // v40: the first 5 bytes only (a jump); the rest of the moved instructions is never reached. Every other thread is
+    // paused while it is written (it was a bare write: hooks installed while the game ran could tear an instruction).
+    return t && WriteJump(at, t, 5, what);
+}
+// v40: builds the trampoline only (M05Watch writes the jump to it again after a reload)
+static unsigned char *EntryTramp(unsigned char *at, const unsigned char *orig, int len, void *fn, int argReg, int useResult, const char *what)
+{
+    __try { if (memcmp(at, orig, len) != 0) { Log("ERROR %s: original bytes differ - not installed", what); return NULL; } }
+    __except (EXCEPTION_EXECUTE_HANDLER) { Log("ERROR %s: the code isn't readable - not installed", what); return NULL; }
+    unsigned char *t = CaveOpen(at, 160);
+    if (!t) return NULL;
     unsigned char *p = t;
     int keepXmm = (useResult & 0x10) != 0;   // float arguments (xmm0-3) survive fn
     useResult &= 0xF;
@@ -3401,17 +3489,8 @@ static int EntryDetourLen(unsigned char *at, const unsigned char *orig, int len,
     }
     memcpy(p, orig, len); p += len;                                                 // the original first instruction(s)
     *p++ = 0xE9; *(int *)p = (int)((at + len) - (p + 4)); p += 4;                   // jmp back
-    FlushInstructionCache(GetCurrentProcess(), t, (SIZE_T)(p - t));
-    long long rel = (long long)(t - (at + 5));
-    if (rel > 0x7FFFFFFFLL || rel < -0x80000000LL) return 0;
-    unsigned char patch[5];
-    patch[0] = 0xE9; *(int *)(patch + 1) = (int)rel;
-    DWORD old;
-    if (!VirtualProtect(at, sizeof patch, PAGE_EXECUTE_READWRITE, &old)) return 0;
-    memcpy(at, patch, sizeof patch);
-    VirtualProtect(at, sizeof patch, old, &old);
-    FlushInstructionCache(GetCurrentProcess(), at, sizeof patch);
-    return 1;
+    CaveClose(t, p);
+    return t;
 }
 
 // --- v16: the other player's blackjack, sword and shots --------------------------------------------------
@@ -3469,7 +3548,7 @@ static int NetActive(void) { return *(volatile int *)(g_img + RVA_NET_ACTIVE) !=
 static int MyNum(void)
 {
     unsigned char *net = *(unsigned char * volatile *)(g_img + RVA_NETMAN_PTR);
-    return (net && NetActive()) ? *(volatile int *)(net + 0x200) : 1;
+    return (net && NetActive()) ? *(volatile int *)(net + OFF_NET_MYNUM) : 1;
 }
 static int IsProxyObj(int obj)
 {
@@ -3542,8 +3621,10 @@ static void __cdecl FxDispatchHook(unsigned char *table, unsigned idx, unsigned 
         ULONGLONG now = GetTickCount64();
         if (target == g_lastKoObj && now - g_lastKoAt < 500) return;
         g_lastKoObj = target; g_lastKoAt = now;
-        __try { g_koAir = ((int (*)(int))(g_img + RVA_ON_GROUND))(*(volatile int *)(g_img + RVA_PLAYER_OBJ)) == 0; g_koAirAt = now; }
-        __except (EXCEPTION_EXECUTE_HANDLER) { g_koAirAt = 0; }
+        if (RVA_ON_GROUND) {   // v40: optional
+            __try { g_koAir = ((int (*)(int))(g_img + RVA_ON_GROUND))(*(volatile int *)(g_img + RVA_PLAYER_OBJ)) == 0; g_koAirAt = now; }
+            __except (EXCEPTION_EXECUTE_HANDLER) { g_koAirAt = 0; }
+        }
         SesStimSend(target, stim, inten);
         Log("combat: our knockout on %d (stimulus %d, %.2f, by %d) goes to its owner", target, stim, inten, src);
     } __except (EXCEPTION_EXECUTE_HANDLER) {}
@@ -3668,6 +3749,7 @@ static void __cdecl CmdFrob(const char *arg)
 {
     int o = arg ? atoi(arg) : 0;
     if (!o) return;
+    if (!RVA_FROB_SEND) { Log("tests: frob isn't in this game version"); return; }   // v40: optional
     // ms held (0 = only pressed: 0x460C50 just notes it; the release with the time held acts), source object,
     // destination object, source location (0 world), destination location (3 none), frobber, flags
     int msg[7] = { 50, o, 0, 0, 3, *(volatile int *)(g_img + RVA_PLAYER_OBJ), 0 };
@@ -3678,6 +3760,7 @@ static void __cdecl CmdFrob(const char *arg)
 // RVA_DROP_ITEM: the Drop key's command (no arguments)
 static void __cdecl CmdDrop(void)
 {
+    if (!RVA_DROP_ITEM) { Log("tests: drop isn't in this game version"); return; }   // v40: optional
     __try { ((void (*)(void))(g_img + RVA_DROP_ITEM))(); Log("tests: drop"); }
     __except (EXCEPTION_EXECUTE_HANDLER) { Log("tests: drop failed"); }
 }
@@ -3746,8 +3829,11 @@ static void __cdecl SneakHook(int victim, int culprit, int *dmg)
     } __except (EXCEPTION_EXECUTE_HANDLER) {}
 }
 
+// v40: the achievement addresses are optional: without them the partner's knockouts still count, the checks don't run
+static int AchSigs(void) { return RVA_STAT_GET && RVA_ACH_REQUEST && RVA_ACH_SRV_OBJ && RVA_ACH_MAIN && RVA_ON_GROUND; }
 static void AchKnockoutCredited(void)   // game thread: a knockout of ours, run on the partner's copy, was credited
 {
+    if (!AchSigs()) return;
     __try {
         typedef int (*GetFn)(const char *);
         typedef int (*UnlFn)(void *, const char *);
@@ -3775,6 +3861,7 @@ static void AchKnockoutCredited(void)   // game thread: a knockout of ours, run 
 // the purse itself; the client's own path is skipped.
 static const unsigned char M05_ESCAPE_BYTES[5] = { 0x48, 0x89, 0x5C, 0x24, 0x08 };   // mov [rsp+8],rbx
 static HMODULE g_m05; static ULONGLONG g_m05Check;
+static unsigned char *g_m05Tramp; static int g_m05Bad;   // v40: the trampoline for this load address; the code isn't ours
 static int __cdecl M05EscapeWin(void *self)
 {
     (void)self;
@@ -3789,14 +3876,27 @@ static void M05Watch(void)   // game thread: hook the Assassins mission DLL whil
     if (now - g_m05Check < 1000) return;
     g_m05Check = now;
     HMODULE m = GetModuleHandleA("miss05-windows-x86_64.dll");
-    if (m == g_m05) return;
-    g_m05 = m;
     if (!m) return;
-    if (SigResolve((unsigned char *)m, 1)) { Log("ach: Assassins mission code not recognised - its escape-win hook is left out"); return; }
-    EntryDetour((unsigned char *)m + M05_RVA_ESCAPE_WIN, M05_ESCAPE_BYTES, (void *)M05EscapeWin, 0, 3, "ach (Assassins escape win)");
+    if (m != g_m05) {   // another load address: resolve again, a new trampoline
+        g_m05 = m; g_m05Tramp = NULL; g_m05Bad = 0;
+        if (SigResolve((unsigned char *)m, 1)) { g_m05Bad = 1; Log("ach: Assassins mission code not recognised - its escape-win hook is left out"); return; }
+    }
+    if (g_m05Bad) return;
+    // v40 (audit 2.20): checked by the jump itself, not by the handle: a reload at the same address (a quick load) is a
+    // fresh copy of the DLL without our jump; its trampoline is still right for it (same code, same place), so no new one
+    unsigned char *at = (unsigned char *)m + M05_RVA_ESCAPE_WIN;
+    int ours = 0, orig = 0;
+    __try { ours = at[0] == 0xE9 && g_m05Tramp && at + 5 + *(int *)(at + 1) == g_m05Tramp; orig = memcmp(at, M05_ESCAPE_BYTES, 5) == 0; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return; }
+    if (ours) return;
+    if (!orig) { g_m05Bad = 1; Log("ERROR ach: the Assassins escape win's first bytes aren't as expected - hook left out"); return; }
+    if (!g_m05Tramp) g_m05Tramp = EntryTramp(at, M05_ESCAPE_BYTES, 5, (void *)M05EscapeWin, 0, 3, "ach (Assassins escape win)");
+    if (!g_m05Tramp || !WriteJump(at, g_m05Tramp, 5, "ach (Assassins escape win)")) { g_m05Bad = 1; return; }
+    Log("ach: Assassins escape-win hook in");
 }
 static void AchEscapeUnseen(void)   // client: the host's "no one saw you leave" win
 {
+    if (!AchSigs()) return;
     __try {
         typedef int (*GetFn)(const char *);
         if ((unsigned char)((int (*)(void))(g_img + RVA_ACH_MAIN))() != 1) return;
@@ -3807,33 +3907,81 @@ static void AchEscapeUnseen(void)   // client: the host's "no one saw you leave"
 }
 
 // game thread, every frame: run what the partner sent (knockouts to replay, stats to add)
-static const char *const CREDIT_NAMES[] = { "DrSKnockout", "DrSDmgDealt", "DrSObjDmg", "DrSKills", "DrSInnocent", "DrSRobotsKilled", "DrSObjKilled", "DrSBackStabs", "DrAchDetected", "DrAchStealHammerDetected" };
+// v40 (audit 1.3): the partner's messages are checked first. A knockout: the Knockout stimulus only, a finite
+// intensity in range, on an AI of ours (not a proxy), at most a few a second. A credit: only the names this proxy
+// sends, each with its own cap per message and per 10 s (a modified partner could add 100000 knockouts and unlock
+// achievements here).
+typedef struct { const char *name; int maxEach, maxPer10s; int n; ULONGLONG since; } CreditRule;
+static CreditRule g_creditRules[] = {
+    { "DrSKnockout", 2, 8 }, { "DrSDmgDealt", 500, 60 }, { "DrSKills", 1, 8 }, { "DrSInnocent", 1, 8 },
+    { "DrSRobotsKilled", 1, 8 }, { "DrSBackStabs", 1, 8 }, { "DrAchDetected", 1, 4 }, { "DrAchStealHammerDetected", 1, 4 },
+    { "AchEscapeUnseen", 1, 1 },
+};
+static int g_stimN; static ULONGLONG g_stimSince;
+static volatile long g_refusedLogs;
+static void Refused(const char *what, const char *name, int a, double b)
+{
+    if (InterlockedIncrement(&g_refusedLogs) <= 30) Log("ERROR partner message refused: %s (%s %d %.2f)", what, name, a, b);
+}
+static int StimOk(int obj, int stim, float inten)
+{
+    // v41 (review): until the script has sent tfcoop_kosrc there is no stand-in source. That's the mission's start-up,
+    // not hostile input: such a knockout is dropped without counting toward the limit, and logged once a session.
+    if (g_koSource <= 0) {
+        if (InterlockedExchange(&g_koEarlyLogged, 1) == 0)
+            Log("combat: a knockout from the partner on %d came before the stand-in source was set (mission start-up) - dropped", obj);
+        return 0;
+    }
+    ULONGLONG now = GetTickCount64();
+    if (now - g_stimSince > 1000) { g_stimSince = now; g_stimN = 0; }
+    if (++g_stimN > 4) { Refused("knockouts too fast", "obj", obj, inten); return 0; }
+    if (!g_koStim || stim != g_koStim) { Refused("not the Knockout stimulus", "stim", stim, inten); return 0; }
+    if (!(inten > 0.0f && inten <= 100.0f)) { Refused("knockout intensity out of range", "obj", obj, inten); return 0; }
+    if (obj <= 0) { Refused("no object", "obj", obj, inten); return 0; }
+    int ai = 0, proxy = 1;
+    __try { ai = ((int (*)(int))(g_img + RVA_IS_AI))(obj); proxy = IsProxyObj(obj); } __except (EXCEPTION_EXECUTE_HANDLER) { ai = 0; }
+    if (!ai || proxy) { Refused("knockout target isn't an AI run here", "obj", obj, inten); return 0; }
+    return 1;
+}
+static int CreditOk(const char *name, int amount)
+{
+    for (int i = 0; i < (int)(sizeof g_creditRules / sizeof g_creditRules[0]); i++) {
+        CreditRule *r = &g_creditRules[i];
+        if (strcmp(name, r->name)) continue;
+        if (amount <= 0 || amount > r->maxEach) { Refused("credit amount out of range", name, amount, 0); return 0; }
+        ULONGLONG now = GetTickCount64();
+        if (now - r->since > 10000) { r->since = now; r->n = 0; }
+        if (++r->n > r->maxPer10s) { Refused("credits too fast", name, amount, 0); return 0; }
+        return 1;
+    }
+    Refused("unknown credit", name, amount, 0);
+    return 0;
+}
 static void CombatTick(void)
 {
     int obj, stim; float inten;
     while (SesStimTake(&obj, &stim, &inten)) {
+        if (!StimOk(obj, stim, inten)) continue;
         // The source is a stand-in kept at the partner's avatar (blamed on it through CulpableFor), never the avatar
         // itself: the knockout's effects strip the source's physics - with a player as the source that player could
         // no longer walk (runs k1/k2), with the avatar its body would go.
         int src = g_koSource;
         void **srv = *(void ***)(g_img + RVA_ACTREACT_SRV);
-        if (!srv) { Log("combat: partner's knockout on %d dropped (no ActReact service)", obj); continue; }
+        if (!srv) { Log("ERROR combat: partner's knockout on %d dropped (no ActReact service)", obj); continue; }
         __try {
             typedef int (*SF)(void *, int, int, float, int);
             int r = ((SF)(*(void ***)srv)[0x30 / 8])(srv, obj, stim, inten, src);
             Log("combat: the partner's knockout on %d run here (stimulus %d, %.2f, stand-in source %d) -> %d", obj, stim, inten, src, r);
-        } __except (EXCEPTION_EXECUTE_HANDLER) { Log("combat: stimulating %d failed", obj); }
+        } __except (EXCEPTION_EXECUTE_HANDLER) { Log("ERROR combat: stimulating %d failed", obj); }
     }
     M05Watch();
     char name[40]; int amount;
     while (SesCreditTake(name, sizeof name, &amount)) {
+        if (!CreditOk(name, amount)) continue;
         if (!strcmp(name, "AchEscapeUnseen")) { AchEscapeUnseen(); continue; }
-        const char *known = NULL;
-        for (int i = 0; i < (int)(sizeof CREDIT_NAMES / sizeof CREDIT_NAMES[0]); i++) if (!strcmp(name, CREDIT_NAMES[i])) known = CREDIT_NAMES[i];
-        if (!known || amount <= 0 || amount > 100000) continue;
-        __try { ((void (*)(const char *, int, int))(g_img + RVA_STAT_ADD))(known, amount, 0); } __except (EXCEPTION_EXECUTE_HANDLER) {}
-        Log("combat: credited by the partner's copy: %s +%d", known, amount);
-        if (!strcmp(known, "DrSKnockout")) for (int k = 0; k < amount && k < 4; k++) AchKnockoutCredited();
+        __try { ((void (*)(const char *, int, int))(g_img + RVA_STAT_ADD))(name, amount, 0); } __except (EXCEPTION_EXECUTE_HANDLER) { Log("ERROR combat: adding %s faulted", name); }
+        Log("combat: credited by the partner's copy: %s +%d", name, amount);
+        if (!strcmp(name, "DrSKnockout")) for (int k = 0; k < amount; k++) AchKnockoutCredited();   // one check per knockout (at most 2)
     }
 }
 
@@ -3955,6 +4103,7 @@ static void InstallCombat(unsigned char *img)   // DllMain, co-op on
 
 static void InstallModPictures(unsigned char *img)   // DllMain: no game threads yet
 {
+    if (!RVA_ZIP_LOAD || !RVA_RML_LOADTEX) { Log("mods page: the picture code isn't where expected - the default pictures stay"); return; }   // v40: optional
     // the zip reader first: if only the note got in, nothing would read it
     if (!EntryDetour(img + RVA_ZIP_LOAD, ZIPLOAD_BYTES, (void *)ZipPathFix, 0, 1, "mods page (zip reader)")) return;
     if (EntryDetour(img + RVA_RML_LOADTEX, LOADTEX_BYTES, (void *)NoteModPicture, 2, 0, "mods page (texture loader)"))
@@ -3977,12 +4126,15 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
 {
     (void)reserved;
     if (reason == DLL_PROCESS_ATTACH) {
+        g_loaderPhase = 1;
+        InitializeCriticalSection(&g_codeCs);   // v41: before any WriteCode
         DisableThreadLibraryCalls(inst);
         InitializeCriticalSection(&g_zipCs);
         {
             DWORD gn = GetModuleFileNameA(NULL, g_gameDir, MAX_PATH);
             char *gs = (gn && gn < MAX_PATH) ? strrchr(g_gameDir, '\\') : NULL;
             if (gs) *gs = 0; else g_gameDir[0] = 0;
+            PathCheck(g_gameDir);   // v40
         }
         const char *cmd = GetCommandLineA();
         int viaArg = cmd && strstr(cmd, "-multiplayer") != NULL;
@@ -3992,8 +4144,13 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
             OpenLog();
             g_verbose = viaArg || FlagFile("tfcoop_debug.txt");   // v19: before the first lines (the log limit reads it)
             unsigned char *img = (unsigned char *)GetModuleHandleW(NULL);
-            Log("tfcoop proxy v39 loaded (%s), image base %p", viaMod ? "tfcoop mod enabled" : "-multiplayer", img);
+            Log("tfcoop proxy v41 loaded (%s), image base %p", viaMod ? "tfcoop mod enabled" : "-multiplayer", img);
             Log("start-up: Saved Games folder %s", SaveDir());
+            if (g_pathLossy) {   // v40
+                Log("ERROR start-up: a folder path has characters outside this PC's code page ('?' above) - co-op can't use it");
+                ProxyProblem("Co-op can't use your Saved Games or game folder: its path has characters that the older Windows file functions co-op uses can't read. "
+                             "A path with only English letters (for example a game folder on another drive) works.");
+            }
             int ok = 1;
             // the engine stops at start-up with an error dialog when it mounts a <game>\local that isn't there
             // (seen 2026-12-09 in a one-copy test without the menu files): only mount it when it exists
@@ -4010,6 +4167,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
                 __except (EXCEPTION_EXECUTE_HANDLER) { }
                 ProxyProblem("This Thief update changed the game more than this version of Taffer's Co-op can follow, so co-op is off until the mod is updated. "
                              "Everything else in the game works as normal.");
+                g_loaderPhase = 0;
                 return TRUE;
             }
             g_img = img;   // v19: set before any hook can run (the combat hooks read it)
@@ -4027,32 +4185,28 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
                     else ok &= EarlyPatch(at, mo, mn, sizeof mo, "net_media default lan");
                 }
                 ok &= EarlyPatch(img + RVA_JOIN_WAITFLAG, JOINFLAG_OLD, JOINFLAG_NEW, sizeof JOINFLAG_OLD, "join: player-table wait (v18)");
-                if (FlagFile("tfcoop_noackfix.txt")) Log("start-up: ack sequence wrap fix left out (test flag tfcoop_noackfix.txt)");
-                else ok &= EarlyPatch(img + RVA_ACK_COMPARE, ACKCMP_OLD, ACKCMP_NEW, sizeof ACKCMP_OLD, "acks: sequence wrap (v18)");
-                if (FlagFile("tfcoop_handoff.txt")) Log("start-up: AI handoff left in (test flag tfcoop_handoff.txt)");
-                else ok &= EarlyPatch(img + RVA_AI_HANDOFF, HANDOFF_OLD, HANDOFF_NEW, sizeof HANDOFF_OLD, "ai: no handoff to the partner (v22)");
-                if (FlagFile("tfcoop_fixedresend.txt")) Log("start-up: resend timer left at 0.5 s (test flag tfcoop_fixedresend.txt)");
-                else InstallResend(img);
-                if (FlagFile("tfcoop_aivel_off.txt")) Log("start-up: AI ghost velocity left as the game sends it (test flag tfcoop_aivel_off.txt)");
-                else InstallAiGhostVel(img);
-                if (FlagFile("tfcoop_steer_off.txt")) Log("start-up: remote steering left at 0.5 (test flag tfcoop_steer_off.txt)");
-                else InstallSteer(img);
-                if (FlagFile("tfcoop_recvcomp_off.txt")) Log("start-up: heartbeat age left (test flag tfcoop_recvcomp_off.txt)");
-                else InstallGhostRecv(img);
-                if (FlagFile("tfcoop_aihb_off.txt")) Log("start-up: AI heartbeat gap and rate left (test flag tfcoop_aihb_off.txt)");
-                else {
+                ok &= EarlyPatch(img + RVA_ACK_COMPARE, ACKCMP_OLD, ACKCMP_NEW, sizeof ACKCMP_OLD, "acks: sequence wrap (v18)");
+                ok &= EarlyPatch(img + RVA_AI_HANDOFF, HANDOFF_OLD, HANDOFF_NEW, sizeof HANDOFF_OLD, "ai: no handoff to the partner (v22)");
+                InstallResend(img);
+                InstallAiGhostVel(img);
+                InstallSteer(img);
+                InstallGhostRecv(img);
+                {
                     EarlyPatch(img + RVA_AI_HB_GAP, AIGAP_OLD, AIGAP_NEW, sizeof AIGAP_OLD, "ai: heartbeat gap 500 -> 150 ms (v22)");
                     unsigned char *at = img + RVA_AI_RATE_LOAD, ro[8], rn[8];   // v26: displacements as above
                     memcpy(ro, AIRATE_OLD, 4); memcpy(ro + 4, at + 4, 4);
                     memcpy(rn, AIRATE_NEW, 4); SigRip(rn, at, 4, 8, img, RVA_FLOAT_0P2);
                     if (*(float *)(at + 8 + *(int *)(at + 4)) == 0.4f && *(float *)(img + RVA_FLOAT_0P2) == 0.2f) EarlyPatch(at, ro, rn, sizeof ro, "ai: ghost rate 0.4 -> 0.2 (v22)");
-                    else Log("start-up: ai: ghost rate constants (0.4 / 0.2) not as expected - not patching");
+                    else Log("ERROR start-up: ai: ghost rate constants (0.4 / 0.2) not as expected - not patching");
                 }
-                if (FlagFile("tfcoop_seqwrap.txt"))   // test only: sequence numbers near the wrap
-                    EntryDetour(img + RVA_VERIFYMSG, VERIFYMSG_BYTES, (void *)SeqWrapHook, 0, 0, "seqwrap test (VerifyMessage)");
                 SwapHandler(img, RVA_NETMSG_QUESSET, RVA_FN_QUESSET, (void *)QuesSetFilter, &g_origQuesSet, "quest net \"Set Quest Data\"");
                 SwapHandler(img, RVA_NETMSG_QUESCREATE, RVA_FN_QUESCREATE, (void *)QuesCreateFilter, &g_origQuesCreate, "quest net \"Create Quest Data\"");
                 InstallCombat(img);   // v16
+                // v40 (audit 1.4): these went in from the Worker while the game ran, with a bare 5-byte write; here no
+                // game code runs yet (and the write pauses any other thread anyway)
+                InstallClimbMotions(img);
+                InstallLockKnobs(img);
+                InstallAvatarsSkip(img);
             } __except (EXCEPTION_EXECUTE_HANDLER) { ok = 0; Log("start-up: code not readable yet - patches skipped"); }
             if (!ok) {
                 Log("start-up: not every patch applied (different exe build?) - launch options may still be needed");
@@ -4066,6 +4220,8 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
             unsigned char *im = (unsigned char *)GetModuleHandleW(NULL);
             if (g_gameDir[0] && SigsExe()) InstallModPictures(im);
         }
+        // the worker can't start before the loader lock is free (end of this call); its later patches pause threads
+        g_loaderPhase = 0;
     }
     return TRUE;
 }

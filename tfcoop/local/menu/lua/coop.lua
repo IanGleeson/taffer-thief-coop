@@ -134,7 +134,7 @@ local function status_tone(st)
     local m = st.msg or ""
     local function has(t) return string.find(m, t, 1, true) ~= nil end
     if has("Steam didn't set up the game") or has("Steam couldn't set up the game") or has("Steam overlay is off")
-        or has("is already in use on this PC") or has("started to connect but didn't finish") then
+        or has("is already in use on this PC") or has("started to connect but didn't finish") or has("without the right code") then
         return "warn"
     elseif has("couldn't") or has("Couldn't") or has("hasn't confirmed") or has("didn't load") then
         return "err"
@@ -193,45 +193,111 @@ function coop.host()
     coop.refresh()
 end
 
+local function field(id)
+    local el = coop.doc:GetElementById(id)
+    local v = el ~= nil and (el:GetAttribute("value") or "") or ""
+    return (string.gsub(v, "^%s*(.-)%s*$", "%1"))
+end
+
+local function set_field(id, v)
+    local el = coop.doc:GetElementById(id)
+    if el ~= nil then
+        el:SetAttribute("value", v)
+    end
+end
+
+-- v40: base32 characters in a code as typed (a full code has 12: the game's 7, then the host's key)
+local function code_len(code)
+    local n = 0
+    for c in string.gmatch(code or "", "[%w]") do n = n + 1 end
+    return n
+end
+
 function coop.join_form()
     if not proxy_ready() then return end
     coop.mode = "join"
     tfcoop.notice = nil
-    local input = coop.doc:GetElementById("coop_addr")
-    local st = tfcoop.read_state()
-    if input ~= nil and st ~= nil and st.last ~= nil and st.last ~= "" then
-        input:SetAttribute("value", st.last)
-    end
+    -- v40: the address field starts empty (a code typed over a remembered address would have gone to that address);
+    -- the last host is under Recent
     coop.refresh()
+    local input = coop.doc:GetElementById("coop_code")
     if input ~= nil then
         input:Focus()
     end
 end
 
+-- A Steam game from a list ("steam:<lobby>"), or a game on this network that anyone may join: no code needed
 function coop.join_to(addr)
-    local input = coop.doc:GetElementById("coop_addr")
-    if input ~= nil then
-        input:SetAttribute("value", addr)
-    end
-    coop.connect()
-end
-
-function coop.connect()
-    local input = coop.doc:GetElementById("coop_addr")
-    local addr = ""
-    if input ~= nil then
-        addr = input:GetAttribute("value") or ""
-    end
-    local host = split_addr(addr)
-    if host == nil then
-        tfcoop.notice = "Enter the host's code or address first."
-        coop.refresh()
-        return
-    end
     tfcoop.notice = nil
     coop.joined_net = false
     coop.join_addr = addr
+    if string.sub(addr, 1, 6) ~= "steam:" then
+        set_field("coop_addr", addr)
+    end
     kex.execute("tfcoop_join " .. addr)
+    coop.refresh()
+end
+
+-- v40: a host on this network or a recent one: the address goes in its field, and the host's code is needed too
+function coop.fill_addr(addr)
+    set_field("coop_addr", addr)
+    if field("coop_code") ~= "" then
+        coop.connect()
+        return
+    end
+    tfcoop.notice = "Enter the host's code too, then Connect."
+    coop.warn_notice = tfcoop.notice
+    coop.refresh()
+    local input = coop.doc:GetElementById("coop_code")
+    if input ~= nil then
+        input:Focus()
+    end
+end
+
+function coop.connect()
+    local code, addr = field("coop_code"), field("coop_addr")
+    -- an address typed into the code field, or pasted with its code into the address field ("1.2.3.4:5069 R4TD5")
+    if addr == "" and string.find(code, "[%.:]") ~= nil then
+        addr, code = code, ""
+    end
+    -- v41: an address field with a space always holds "address code" (the clipboard text pasted whole). A code in
+    -- its own field wins over the pasted one; a wrong code is reported by the host as usual.
+    local a, c = string.match(addr, "^(%S+)%s+(.+)$")
+    if a ~= nil then
+        addr = a
+        if code == "" then
+            code = c
+        end
+    end
+    if code == "" and addr == "" then
+        tfcoop.notice = "Enter the host's code first."
+        coop.refresh()
+        return
+    end
+    local target
+    if addr == "" then
+        if code_len(code) < 12 then
+            tfcoop.notice = "That code is too short. A short code only works together with the host's address."
+            coop.refresh()
+            return
+        end
+        target = code
+        coop.join_addr = code
+    else
+        if split_addr(addr) == nil then
+            tfcoop.notice = "Enter the host's address, or leave it empty to join with the code alone."
+            coop.refresh()
+            return
+        end
+        target = addr
+        if code ~= "" then
+            target = addr .. " " .. string.gsub(code, "%s", "")
+        end
+        coop.join_addr = addr
+    end
+    tfcoop.notice = nil
+    coop.joined_net = false
+    kex.execute("tfcoop_join " .. target)
     coop.refresh()
 end
 
@@ -272,7 +338,8 @@ function coop.invite()
     kex.execute("tfcoop_invite")
 end
 
--- v18: a Steam invite or "Join Game" (st.invite = "steam:<lobby>"): join it, unless we already play with someone
+-- v18: a Steam invite or "Join Game" (st.invite = "steam:<lobby>", v40: then the key if the invite had it): join it,
+-- unless we already play with someone
 function coop.take_invite(st, target)
     if st.peer then
         tfcoop.notice = "You were invited to another co-op game. Leave this one to join it."
@@ -289,10 +356,8 @@ function coop.take_invite(st, target)
     tfcoop.notice = nil
     coop.joined_net = false
     coop.join_addr = target
-    local input = coop.doc:GetElementById("coop_addr")
-    if input ~= nil then
-        input:SetAttribute("value", "")
-    end
+    set_field("coop_addr", "")
+    set_field("coop_code", "")
     kex.execute("tfcoop_log page joins the Steam invite " .. target)
     kex.execute("tfcoop_join " .. target)
 end
@@ -315,7 +380,7 @@ function coop.open_why(a)
     end
 end
 
--- a join code ("K7M2-QX9") or a Steam lobby, not an address
+-- a join code ("K7M2-QX9R-4TD5") or a Steam lobby, not an address
 local function is_code(addr)
     addr = addr or ""
     return string.sub(addr, 1, 6) == "steam:" or (string.find(addr, "-", 1, true) ~= nil and string.find(addr, "[%.:]") == nil)
@@ -1031,9 +1096,11 @@ function coop.refresh()
                 local copy = have_code and ('<coop_link onclick="coop.copy_code()">Copy</coop_link>' .. copied_html()) or ''
                 -- v39: the network address has its own line from the first frame ("..." until the proxy has
                 -- hosted): added to the end of the first line it made that line wrap a moment after Host, a jump
+                -- v40: an address join needs the code too, unless the game is listed
+                local with = st.listing == "listed" and "." or ", with the code."
                 local lan = "<br/>On your network they can also use ..."
                 if st.addrs ~= nil and st.addrs ~= "" then
-                    lan = "<br/>On your network they can also use " .. esc(st.addrs) .. "."
+                    lan = "<br/>On your network they can also use " .. esc(st.addrs) .. with
                 elseif st.role == 1 then   -- hosting and this PC has no address to give
                     lan = ""
                 end
@@ -1054,9 +1121,13 @@ function coop.refresh()
                     fwd = "Over the internet, port " .. port .. " must be forwarded in your router (see the README)."
                 end
                 -- Steam can be running and still have made no game (lobby 3): the status line says why
-                local why = st.steam and "Without a Steam code, the other player needs this address. "
-                    or "Steam isn't running, so the other player needs this address. "
-                info = '<coop_code>' .. esc(addrs) .. ' <coop_addr_text>port ' .. port .. '</coop_addr_text>'
+                -- v40: the code is then only the host's key, typed with the address (Copy takes both)
+                local key = (st.key ~= nil and st.key ~= "" and st.listing ~= "listed") and st.key or ""
+                local needs = key ~= "" and "this address and the code beside it. " or "this address. "
+                local why = st.steam and "Steam didn't make the game, so the other player needs " .. needs
+                    or "Steam isn't running, so the other player needs " .. needs
+                local keytext = key ~= "" and (' <coop_addr_text>code</coop_addr_text> ' .. esc(key)) or ''
+                info = '<coop_code>' .. esc(addrs) .. ' <coop_addr_text>port ' .. port .. '</coop_addr_text>' .. keytext
                     .. '<coop_link onclick="coop.copy()">Copy</coop_link>' .. copied_html() .. '</coop_code>'
                     .. "<coop_help>" .. why .. fwd .. "</coop_help>"
             end
@@ -1155,7 +1226,8 @@ function coop.refresh()
                 info = "<coop_warn>" .. NETWAIT_HELP .. "</coop_warn>"
             end
             info = info .. match_html(st)
-        elseif st.role == 2 and st.phase == "failed" and not string.find(st.msg or "", "already playing", 1, true) then
+        elseif st.role == 2 and st.phase == "failed" and not string.find(st.msg or "", "already playing", 1, true)
+            and not string.find(st.msg or "", "code", 1, true) then   -- v40: a refused code says what to do itself
             -- v32: what to check, right under the red status (it was at the foot of the page, under the lists)
             if is_code(coop.join_addr) then
                 info = "<coop_help>Check that the host is still hosting. The code changes each time they click Host.</coop_help>"
@@ -1186,7 +1258,9 @@ function coop.refresh()
                     if h.busy then
                         note = note .. " (playing with someone)"
                     end
-                    lists = lists .. '<coop_row onclick="coop.join_to(\'' .. esc(a) .. '\')">' .. esc(h.n)
+                    -- v40: a listed game joins at once; any other needs the host's code as well
+                    local go = h.open and "coop.join_to" or "coop.fill_addr"
+                    lists = lists .. '<coop_row onclick="' .. go .. '(\'' .. esc(a) .. '\')">' .. esc(h.n)
                         .. '<coop_rowval>' .. esc(note) .. '</coop_rowval></coop_row>'
                 end
             else   -- v39: from the first frame, not once the proxy reports the search (it pushed Recent down)
@@ -1196,7 +1270,7 @@ function coop.refresh()
                 lists = lists .. '<coop_heading>Recent</coop_heading>'
                 for _, r in ipairs(st.recent) do
                     local name = r.n ~= "" and r.n or r.a
-                    lists = lists .. '<coop_row onclick="coop.join_to(\'' .. esc(r.a) .. '\')">' .. esc(name)
+                    lists = lists .. '<coop_row onclick="coop.fill_addr(\'' .. esc(r.a) .. '\')">' .. esc(name)
                         .. '<coop_rowval>' .. esc(r.a) .. '</coop_rowval></coop_row>'
                 end
             end
@@ -1250,7 +1324,7 @@ function coop.refresh_settings(doc, st)
         end
         row("gold", "Each player's shop money", st.gold)
         row("shop", "The shop's stock", st.shop)
-        row("upnp", "Ask the router to forward port " .. tostring(st.port), st.upnp or "on")
+        row("upnp", "Ask the router to forward port " .. tostring(st.port), st.upnp or "off")
         rows = rows .. '<coop_heading>Just for you</coop_heading>'
     else
         rows = rows .. '<coop_heading>For both players (the host decides)</coop_heading>'
