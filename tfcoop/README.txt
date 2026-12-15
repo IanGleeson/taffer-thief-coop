@@ -1,4 +1,4 @@
-TAFFER'S CO-OP  0.8.2  (experimental)
+TAFFER'S CO-OP  0.11.0  (experimental)
 =====================================
 
 WHAT IT DOES
@@ -120,6 +120,16 @@ PLAYING
   - If the other player leaves or their game is lost, the host can carry on
     alone. If the host leaves, the other player's mission ends. While
     someone is connected, Leave or Esc on the Co-op page asks first.
+  - A player can join a mission that is already running (the host's
+    partner coming back after a crash, or someone new). The host reads
+    "<name> wants to join" at the top left; Esc opens the question, and
+    "Let them in" saves the mission and loads it again for both players.
+    The new player starts next to the host. A player who comes back gets
+    the equipment they had at the host's last save; someone new gets a
+    copy of the host's. No answer within a minute counts as "not now".
+    "Players can join a running mission" in Settings: "yes, if you let
+    them in" (the default), "yes, straight in", or "no, only between
+    missions".
   - When one player dies, the mission fails for both, as in the original
     game, and the host restarts it or loads a save. The host can change this
     on the Co-op page (Settings): the dead player comes back after a while,
@@ -180,7 +190,10 @@ CONNECTING OVER THE INTERNET
     player joins with the address that program shows for the host's PC.
 
 KNOWN LIMITATIONS
-  - Two players. Nobody can join a mission that is already running.
+  - Two players.
+  - A player who joins a running mission soon after their old game was
+    lost (up to about a minute) waits until the host's game lets go of
+    the old one.
   - The game pauses until both players are in the mission; the panel at
     the top left says who you are waiting for.
   - Not tested yet: gongs, and a few mission-specific achievements for the

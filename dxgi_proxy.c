@@ -253,6 +253,13 @@ static volatile int g_rearm;   // v9: set by EndMission, TfcHook re-arms the per
 // whose wait dialog loads by itself when the partner is ready (reloadready in the state file); if it hasn't started
 // the load by g_reloadGoAt (the dialog was closed), the proxy does.
 static volatile int g_reload, g_reloadGo, g_reloadSlot, g_reloadMenu;
+// v42 late join (a player joins while the host plays a mission), game thread: 0 none; 1 new players are let in and
+// we wait for their game to join ours; 2 our mission is paused and saved, the load for both is under way (v37 path).
+// g_ljReq: the session thread's request (1 let new players in, 2 the same for a late join, 3 stop). g_leavePatched:
+// a guest leaving no longer ends our game's session (start-up patch RVA_LEAVE_ENDS); without it no late join.
+static volatile int g_lj, g_ljReq, g_ljStop, g_leavePatched;
+static ULONGLONG g_ljAt, g_ljSeenAt;
+static int g_ljBase;
 static volatile ULONGLONG g_reloadGoAt;
 // review: g_reloadNow = this copy's load or restart has actually started (the old mission is being replaced now).
 // Only then does EndMission go through unheld and untold; during the transfer before it a death hold still applies.
@@ -275,7 +282,7 @@ static volatile int g_expectSaveLoad;
 // RVA_FN_OPENSAVE: (path, 1) -> write stream, vtable slot 2 = close
 // RVA_FN_SAVEGAME: (description, stream) -> HRESULT
 #define TFC_RELAY_SLOT_N  21
-static int RelaySave(void)   // game thread
+static int RelaySaveRaw(const char *what)   // game thread: this mission into the relay slot (v42: also for a late join)
 {
     __try {
         void *path = ((void *(*)(int))(g_img + RVA_FN_SLOTPATH))(TFC_RELAY_SLOT_N);
@@ -283,11 +290,15 @@ static int RelaySave(void)   // game thread
         if (!st) { Log("relay: couldn't open slot %d for writing", TFC_RELAY_SLOT_N); return 0; }
         int hr = ((int (*)(const char *, void *))(g_img + RVA_FN_SAVEGAME))("Co-op", st);
         (*(void (***)(void *))st)[2](st);
-        Log("relay: new mission saved to slot %d (hr %08X)", TFC_RELAY_SLOT_N, hr);
-        if (hr < 0) return 0;
-        SesRequestRelay();
-        return 1;
+        Log("relay: %s saved to slot %d (hr %08X)", what, TFC_RELAY_SLOT_N, hr);
+        return hr >= 0;
     } __except (EXCEPTION_EXECUTE_HANDLER) { Log("relay: the save faulted"); return 0; }
+}
+static int RelaySave(void)   // game thread
+{
+    if (!RelaySaveRaw("new mission")) return 0;
+    SesRequestRelay();
+    return 1;
 }
 // Load a hidden co-op slot from anywhere, a running mission included (v11). quick_load's handler 0x43FB80 is
 // just 0x43FC00(0x4A2A10("quick.sav")): 0x43FC00 opens the save, reads its description and hands it to the
@@ -354,7 +365,8 @@ static void FadeIn(void);
 // check-then-set raced the game thread's). The session thread posts what it wants; LoopExtra and TfcHook run the
 // requests at their start, in the order they came (a gear list, then the save's failure: the kit state is set, then
 // dropped). A request made on the game thread runs at once.
-enum { GR_KIT_LOAD = 1, GR_RELOAD_SET, GR_RELOAD_CLEAR, GR_RELOAD_CLEAR2, GR_RELOAD_DROP, GR_RELOAD_GO, GR_RELOAD_GONE, GR_RELOAD_CANCEL };
+enum { GR_KIT_LOAD = 1, GR_RELOAD_SET, GR_RELOAD_CLEAR, GR_RELOAD_CLEAR2, GR_RELOAD_DROP, GR_RELOAD_GO, GR_RELOAD_GONE, GR_RELOAD_CANCEL,
+       GR_LJ_OPEN, GR_LJ_STOP };   // v42: arg 0 let new players in, 1 the same for a late join; stop a late join
 #define GR_MAX 32
 typedef struct { int op, arg; } GameReqItem;
 static GameReqItem g_gr[GR_MAX];
@@ -374,6 +386,8 @@ static void GameReqApply(int op, int arg)
         if (g_reload) { if (arg && !g_reloadNow) g_reloadGo = 0; g_reload = 0; }   // arg 1: we are the client
         break;
     case GR_RELOAD_CANCEL: g_reload = 0; g_reloadGo = 0; g_reloadGoAt = 0; g_reloadNow = 0; break;
+    case GR_LJ_OPEN: g_ljReq = arg ? 2 : 1; break;   // v42: TfcHook does it (LateJoinTick)
+    case GR_LJ_STOP: g_ljStop = 1; g_ljReq = 0; break;   // an open asked for before it is dropped
     }
 }
 // v41 (review): the requests are applied while g_grLock is held (they only set variables, nothing can fault or lock),
@@ -423,6 +437,68 @@ static void GameReqRun(void)   // game thread
     ReleaseSRWLockExclusive(&g_grLock);
 }
 
+static int SesReload(int slot);
+static void GearSaveFor(int slot);
+static void SesLateJoinFailed(const char *why);
+// v42 late join, game thread. Over: the pause (if ours) lifted, new players refused again while a mission runs.
+static void LateJoinEnd(unsigned char *net, const char *why)
+{
+    if (!g_lj) return;
+    unsigned char *img = g_img;
+    if (g_lj == 2 && !g_reload && !g_reloadNow) {
+        int players = net ? *(volatile int *)(net + OFF_NET_PLAYERS) : 1;
+        *(volatile int *)(img + RVA_REMOTE_INGAME) = players > 1 ? players - 1 : 0;
+        ((void (*)(void))(img + RVA_FN_PAUSECHECK))();
+    }
+    if (net && g_nudged && !g_missionEnded) *(volatile int *)(net + OFF_NET_JOINSCLOSED) = 1;
+    g_lj = 0;
+    Log("latejoin: over (%s)", why);
+}
+static void LateJoinFail(unsigned char *net, const char *why) { LateJoinEnd(net, why); SesLateJoinFailed(why); }
+// The netman's synch (DoSynch 0x4AE9B0 in 1.1.7314) sets net+0x1C8, and from then on its new-player handler
+// (0x4AA1D0) refuses everyone ("Cannot join game", run rj1). Cleared here when the host lets a player in; the next
+// mission's synch sets it again. A late join then waits for the player count to go up, puts the HUD line up (1.5 s:
+// script timers stop in the pause), pauses this copy (remoteInGame 0), saves the mission to the relay slot and
+// loads it for both players like a host's load during a co-op mission (SesReload, v37).
+static void LateJoinTick(unsigned char *img, unsigned char *net)
+{
+    if (g_ljStop) { g_ljStop = 0; LateJoinEnd(net, "stopped"); }
+    int req = g_ljReq;
+    if (req) {
+        g_ljReq = 0;
+        if (net) {
+            volatile int *closed = (volatile int *)(net + OFF_NET_JOINSCLOSED);
+            if (*closed) { *closed = 0; Log("latejoin: new players are let in again (net+%X was set)", (unsigned)OFF_NET_JOINSCLOSED); }
+            if (req == 2) {
+                g_lj = 1; g_ljAt = GetTickCount64(); g_ljSeenAt = 0;
+                g_ljBase = *(volatile int *)(net + OFF_NET_PLAYERS);
+                Log("latejoin: waiting for their game to join ours (players now %d)", g_ljBase);
+            }
+        }
+    }
+    if (!g_lj || !net) return;
+    ULONGLONG now = GetTickCount64();
+    if (g_lj == 2) {   // the load for both didn't happen (refused, failed): we stay in our mission
+        if (!g_reload && !g_reloadNow && !g_reloadGo) LateJoinFail(net, "the load for both players didn't happen");
+        return;
+    }
+    if (!*(volatile int *)(img + RVA_PLAYER_OBJ) || g_missionEnded || !g_nudged) { LateJoinFail(net, "the mission ended meanwhile"); return; }
+    int players = *(volatile int *)(net + OFF_NET_PLAYERS);
+    if (players < g_ljBase && !g_ljSeenAt) g_ljBase = players;   // the old copy's entry timed out meanwhile
+    if (players > g_ljBase) {
+        if (!g_ljSeenAt) { g_ljSeenAt = now; Log("latejoin: their game joined ours (players %d -> %d)", g_ljBase, players); return; }
+        if (now - g_ljSeenAt < 1500) return;
+        *(volatile int *)(img + RVA_REMOTE_INGAME) = 0;   // paused until both are in the reloaded mission
+        ((void (*)(void))(img + RVA_FN_PAUSECHECK))();
+        g_lj = 2;
+        if (!RelaySaveRaw("the running mission (late join)")) { LateJoinFail(net, "the mission couldn't be saved"); return; }
+        GearSaveFor(TFC_RELAY_SLOT_N);   // a player coming back gets their own gear (kept under their name, v41)
+        g_reloadMenu = 0;
+        if (!SesReload(TFC_RELAY_SLOT_N)) { LateJoinFail(net, "the save couldn't be found"); return; }
+        Log("latejoin: mission paused and saved - loading it for both players");
+    } else if (now - g_ljAt > 20000) LateJoinFail(net, "their game couldn't connect to yours");
+}
+
 void TfcHook(void *netFromRdi)
 {
     unsigned char *img = g_img;
@@ -433,6 +509,7 @@ void TfcHook(void *netFromRdi)
     int synching = *(volatile int *)(img + RVA_SYNCHING);
     int done = *(volatile int *)(img + RVA_SYNCH_DONE);
     if (g_hookCalls == 1) Log("hook: first call on the game thread (rdi %p, netman %p)", netFromRdi, net);
+    LateJoinTick(img, (unsigned char *)net);   // v42
     if (g_rearm) {   // v9: EndMission went through; the player object id can stay set (End Game, run c20)
         g_rearm = 0;
         if (!g_armed) Log("hook: mission ended -> re-armed for the next mission (synchDone %d)", done);
@@ -516,6 +593,7 @@ void TfcHook(void *netFromRdi)
         g_nudged = 1; g_nudgedAt = GetTickCount64(); g_missionEnded = 0;
         g_hostEnd = 0;   // v11: the last mission's end no longer counts (was only reset at the handshake)
         if (g_reload) { Log("reload: both players are in the new mission"); g_reload = 0; }   // v37
+        if (g_lj) { g_lj = 0; Log("latejoin: done - both players are in the mission"); }   // v42
         g_reloadNow = 0;
         if (g_kit == 4) g_kit = 0;   // the script reads tfcoop_kit.txt once the game runs (after this synch)
         if (players > 1 && remote < players - 1) {
@@ -564,6 +642,7 @@ static volatile int g_cmdsRegistered;
 static void LinkWrite(const char *state);   // tfc_session.c
 static int SesRole(void);
 static int SesPeer(void);
+static int SesJoining(void);   // v42
 static void SesRequestEnd(int how);
 static volatile int g_hostEnd;
 static int g_outDone;
@@ -579,6 +658,7 @@ static void PartnerOutCheck(void)
     int players = *(volatile int *)(net + OFF_NET_PLAYERS);
     int remote = *(volatile int *)(img + RVA_REMOTE_INGAME);
     if (players < 2 || remote >= players - 1) return;
+    if (g_lj) return;   // v42: a late join: paused on purpose (or the new player isn't in a mission yet)
     *(volatile int *)(img + RVA_REMOTE_INGAME) = players - 1;
     ((void (*)(void))(img + RVA_FN_PAUSECHECK))();
     if (++g_outDone <= 10 || g_outDone % 50 == 0)
@@ -723,7 +803,7 @@ static void __cdecl LoopExtra(unsigned char *loop, unsigned char *frameInfo)
     // v37: a reload under way and this copy still in the mission it replaces: no ghost updates (the partner's copy may
     // already be in the new mission, and a heartbeat for an unknown object makes a remote ghost there). The netman
     // queues are still flushed below, so the old mission's own messages go out before it ends.
-    if (!(g_reload && g_nudged)) (*(SendFn **)disp)[0x18 / 8](disp, 0x400, &d, 1);
+    if (!(g_reload && g_nudged) && g_lj != 2) (*(SendFn **)disp)[0x18 / 8](disp, 0x400, &d, 1);   // v42: not while paused for a late join
     *ghostFrame = frameMs;
     // v22: the ghost and netman loop clients get 0x400 in no fixed order; if netman flushed first, this pass's ghost
     // updates would wait for the next pass. Flush what is queued now (the same flush TfcHook did before v6).
@@ -1403,14 +1483,14 @@ static int __cdecl EndMissionAllowed(void *ret)
             return 0;
         }
         Log("death: EndMission allowed under hold: MISSION_COMPLETE is set");
-        if (synched && peer && role == 1) SesRequestEnd(2);   // the client's mission ends too
-        if (synched && peer) SesLootFinal(g_myLoot);   // v11: our loot this mission, for the partner's next shop
+        if (synched && peer && !SesJoining() && role == 1) SesRequestEnd(2);   // the client's mission ends too (v42: not a joiner's)
+        if (synched && peer && !SesJoining()) SesLootFinal(g_myLoot);   // v11: our loot this mission, for the partner's next shop
         g_missionEnded = 1; g_rearm = 1; HoldOff();
         return 1;
     }
     Log("death: EndMission allowed (player mode %d, hold %d), caller %p; trace%s", mode, g_holdDeath, ret, trace);
-    if (synched && peer && role == 1) SesRequestEnd(MissionComplete() ? 2 : 1);   // the client's mission ends too
-    if (synched && peer) SesLootFinal(g_myLoot);   // v11: our loot this mission, for the partner's next shop
+    if (synched && peer && !SesJoining() && role == 1) SesRequestEnd(MissionComplete() ? 2 : 1);   // the client's mission ends too (v42: not a joiner's)
+    if (synched && peer && !SesJoining()) SesLootFinal(g_myLoot);   // v11: our loot this mission, for the partner's next shop
     g_missionEnded = 1; g_rearm = 1; HoldOff();
     return 1;
 }
@@ -1550,6 +1630,7 @@ static void KexScan(void)  { char a[8]; KexArgs(a, sizeof a); CmdScan(a); }
 static void KexLoadSlot(void) { char a[8]; KexArgs(a, sizeof a); CmdLoadSlot(a); }
 // v37: tfcoop_reload <slot>|restart (menu, host in a co-op mission): Load Game / Restart for both players
 static void KexReload(void) { char a[16]; KexArgs(a, sizeof a); CmdReload(a); }
+static void KexJoinAnswer(void) { char a[8]; KexArgs(a, sizeof a); CmdJoinAnswer(a); }   // v42
 // tfcoop_kitarm (menu, client's Play on its own shop screen): this mission start is a shop run
 static void SesWhere(int w);
 // tfcoop_where 3|4|0 (menu): in our own briefing/shop, watching the campaign ending, or neither (the partner's page says so)
@@ -1629,6 +1710,7 @@ static KexCmd g_kexCmds[] = {   // v40: sized by its entries
     { "tfcoop_invite", NULL, KexInvite, NULL },
     { "tfcoop_quit", NULL, KexQuit, NULL },   // v19
     { "tfcoop_reload", NULL, KexReload, NULL },   // v37
+    { "tfcoop_joinanswer", NULL, KexJoinAnswer, NULL },   // v42
 };
 #define KEX_CMDS ((int)(sizeof g_kexCmds / sizeof g_kexCmds[0]))
 static void RegisterKexCommands(void)   // game thread only, once
@@ -1670,6 +1752,7 @@ static void __cdecl WrapQuickLoad(void *arg)
         if (SesRole() == 2) { Log("quick load refused (co-op client)"); LinkWrite("noload"); return; }
         if (!g_nudged) { Log("quick load refused (the partner is still loading this mission)"); LinkWrite("loadwait"); return; }
         if (g_reload) { Log("quick load: a co-op load is already under way"); return; }
+        if (SesJoining()) { Log("quick load refused (a player is joining the mission)"); LinkWrite("loadwait"); return; }   // v42
         if (SesConfirmLoad()) {
             ULONGLONG now = GetTickCount64();
             if (!g_quickAskAt || now - g_quickAskAt > 3000) { g_quickAskAt = now; LinkWrite("loadagain"); return; }
@@ -3139,6 +3222,11 @@ static const unsigned char MEDIA_OLD[8] = { 0xF2, 0x0F, 0x10, 0x05, 0x5B, 0x64, 
 // RVA_JOIN_WAITFLAG: mov byte [r15+55h], 1
 static const unsigned char JOINFLAG_OLD[5] = { 0x41, 0xC6, 0x47, 0x55, 0x01 };
 static const unsigned char JOINFLAG_NEW[5] = { 0x0F, 0x1F, 0x44, 0x00, 0x00 };   // nop dword [rax+rax+0]
+// v42 RVA_LEAVE_ENDS: in the player update handler (0x169020 in 1.1.7314) a player other than the session's host
+// leaving after the synch ("game started" byte) set m_bPendingDisconnect, and the next pump left the lobby: after a
+// partner dropped, the host's game was no longer hosting (runs rj1, rj2). je -> jmp: only the host leaving ends it.
+static const unsigned char LEAVEENDS_OLD[2] = { 0x74, 0x0C };
+static const unsigned char LEAVEENDS_NEW[2] = { 0xEB, 0x0C };
 
 // v18: the game's reliable sequence numbers are 16 bits, but the ack handler (message 0x82 in 0x10EB40) drops
 // pending packets with an unsigned compare: "if (pending > acked) stop". Across the wrap (65535 -> 0) that
@@ -3562,7 +3650,12 @@ static int PartnerAvatar(void)
     void **srv = *(void ***)(g_img + RVA_NETWORKING_SRV);
     if (!srv || !NetActive()) return 0;
     typedef int (*F)(void *, int);
-    return ((F)(*(void ***)srv)[0xD8 / 8])(srv, MyNum() == 1 ? 2 : 1);
+    if (MyNum() != 1) return ((F)(*(void ***)srv)[0xD8 / 8])(srv, 1);
+    // v42: the host takes the highest-numbered player with an avatar - a client who joined again while its old game
+    // was still listed here is player 3 (run rj3)
+    int av = 0, player = *(volatile int *)(g_img + RVA_PLAYER_OBJ);
+    for (int num = 2; num <= 3; num++) { int a = ((F)(*(void ***)srv)[0xD8 / 8])(srv, num); if (a && a != player) av = a; }
+    return av;
 }
 static int IsOwnShot(int obj)
 {
@@ -4144,7 +4237,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
             OpenLog();
             g_verbose = viaArg || FlagFile("tfcoop_debug.txt");   // v19: before the first lines (the log limit reads it)
             unsigned char *img = (unsigned char *)GetModuleHandleW(NULL);
-            Log("tfcoop proxy v41 loaded (%s), image base %p", viaMod ? "tfcoop mod enabled" : "-multiplayer", img);
+            Log("tfcoop proxy v42 loaded (%s), image base %p", viaMod ? "tfcoop mod enabled" : "-multiplayer", img);
             Log("start-up: Saved Games folder %s", SaveDir());
             if (g_pathLossy) {   // v40
                 Log("ERROR start-up: a folder path has characters outside this PC's code page ('?' above) - co-op can't use it");
@@ -4185,6 +4278,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
                     else ok &= EarlyPatch(at, mo, mn, sizeof mo, "net_media default lan");
                 }
                 ok &= EarlyPatch(img + RVA_JOIN_WAITFLAG, JOINFLAG_OLD, JOINFLAG_NEW, sizeof JOINFLAG_OLD, "join: player-table wait (v18)");
+                g_leavePatched = EarlyPatch(img + RVA_LEAVE_ENDS, LEAVEENDS_OLD, LEAVEENDS_NEW, sizeof LEAVEENDS_OLD, "net: a guest leaving doesn't end the host's session (v42)");
                 ok &= EarlyPatch(img + RVA_ACK_COMPARE, ACKCMP_OLD, ACKCMP_NEW, sizeof ACKCMP_OLD, "acks: sequence wrap (v18)");
                 ok &= EarlyPatch(img + RVA_AI_HANDOFF, HANDOFF_OLD, HANDOFF_NEW, sizeof HANDOFF_OLD, "ai: no handoff to the partner (v22)");
                 InstallResend(img);

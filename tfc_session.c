@@ -43,7 +43,7 @@
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "user32.lib")
 
-#define TFC_PROTO        6   // v27: M_CFG; v28: its 0xFFFF "not shared" count; v37: M_RELOAD; v40: the join key (hello, tunnel HELLO, codes, LAN answer)
+#define TFC_PROTO        7   // v27: M_CFG; v28: its 0xFFFF "not shared" count; v37: M_RELOAD; v40: the join key (hello, tunnel HELLO, codes, LAN answer); v42: M_NETGO (joining a running mission)
 #define TFC_PORT         5069
 #define TFC_LAN_PORT     5070
 #define TFC_COOP_SLOT    20
@@ -61,7 +61,8 @@ enum { M_HELLO = 1, M_START_SAVE = 2, /* 3 was M_START_MISSION, never sent (v40:
        M_BUSY = 22,       // v19 host -> a second joiner: already playing with someone (text); v40: or a wrong key
        M_LOADFAIL = 23,   // v19 client -> host: the save couldn't be stored or loaded (text)
        M_CFG = 24,        // v27 host -> client: the host's tp_*.json settings files (see CfgSend)
-       M_RELOAD = 25 };   // v37 host -> client: int 1 = the host loads a save, 2 = restarts the mission, during a co-op mission
+       M_RELOAD = 25,     // v37 host -> client: int 1 = the host loads a save, 2 = restarts the mission, during a co-op mission
+       M_NETGO = 26 };    // v42 host -> client: join the game's own session now (net_client). In a running mission only once the host lets them in
 enum { R_NONE = 0, R_HOST = 1, R_CLIENT = 2 };
 #define TFC_PRE_HELLO_MAX  16384   // v19: before the handshake passes, nothing bigger than a hello is taken
 #define TFC_MODPATH_MAX    8192    // v26: the mod_path line (the game takes up to 63 paths since the 12 Dec 2026 update)
@@ -113,6 +114,11 @@ static struct {
     char share[4];           // v28: on / off - the client uses the host's settings files (host's choice)
     char listing[12];        // v29: listed / unlisted - the host's game shows in everyone's open games list
     char confirm[4];         // v37: confirmLoad on / off - the host is asked before a load during a co-op mission (file only)
+    char lateJoin[8];        // v42: ask / yes / no - a player may join while the host is in a mission (host's choice, Settings page)
+    int joinAsk;             // v42 host: a joiner waits for our answer (the request's number; 0 = none)
+    int netGo;               // v42 client: the host said we may join the game's own session now
+    int reqJoinAnswer;       // v42 host: the menu's answer (1 let them in, 2 not now)
+    int reqLjFail; char ljFailWhy[120];   // v42 host: the game thread gave up on a late join (why)
     int reloadFail;          // v37 host: co-op reloads that didn't happen (the menu's wait dialog shows why)
     int reloadReady;         // v37 host: the partner has the save (the menu's wait dialog loads it)
     char reloadWhy[120];     // v37 host: why the last one didn't happen
@@ -233,6 +239,7 @@ static void LinkClear(int role)
 }
 static int SesRole(void) { int r; SesLock(); r = S.role; SesUnlock(); return r; }
 static int SesPeer(void) { int r; SesLock(); r = S.peer; SesUnlock(); return r; }
+static int SesJoining(void) { int r; SesLock(); r = S.joinAsk != 0; SesUnlock(); return r || g_lj; }   // v42: a player is joining our running mission
 // v21: requests from the game thread (knockouts, stats, the mission's end, a leave) went out at the session
 // thread's next pass, up to 100 ms later. A loopback UDP socket in its select set wakes it at once.
 static SOCKET g_wake = INVALID_SOCKET;
@@ -541,6 +548,7 @@ static int SkinOk(const char *s)   // a skin key: lower-case letters and '_' (th
     return 1;
 }
 
+static int LateJoinOk(const char *v) { return !strcmp(v, "ask") || !strcmp(v, "yes") || !strcmp(v, "no"); }   // v42
 static void SettingsLoad(void)   // session thread, at start
 {
     strcpy_s(S.onDeath, sizeof S.onDeath, "endMission"); S.respawnDelay = 10;   // v32: the original game's rule by default
@@ -555,6 +563,7 @@ static void SettingsLoad(void)   // session thread, at start
     strcpy_s(S.share, sizeof S.share, "on");
     strcpy_s(S.listing, sizeof S.listing, "unlisted");   // v29: code and invites only, unless the host lists it
     strcpy_s(S.confirm, sizeof S.confirm, "off");        // v37: a host's load during a mission goes ahead without asking
+    strcpy_s(S.lateJoin, sizeof S.lateJoin, "ask");      // v42: the host is asked before anyone joins a running mission
     char path[MAX_PATH], *t = NULL; DWORD n = 0; double v;
     SettingsPath(path, sizeof path);
     if (!ReadWholeFile(path, &t, &n)) return;
@@ -573,6 +582,7 @@ static void SettingsLoad(void)   // session thread, at start
     if (JsonStr(t, "shareSettings", s, sizeof s) && (!strcmp(s, "on") || !strcmp(s, "off"))) strcpy_s(S.share, sizeof S.share, s);
     if (JsonStr(t, "listing", s, sizeof s) && (!strcmp(s, "listed") || !strcmp(s, "unlisted"))) strcpy_s(S.listing, sizeof S.listing, s);
     if (JsonStr(t, "confirmLoad", s, sizeof s) && (!strcmp(s, "on") || !strcmp(s, "off"))) strcpy_s(S.confirm, sizeof S.confirm, s);
+    if (JsonStr(t, "lateJoin", s, sizeof s) && LateJoinOk(s)) strcpy_s(S.lateJoin, sizeof S.lateJoin, s);   // v42
     if (JsonNum(t, "respawnDelay", &v) && v >= 3 && v <= 300) S.respawnDelay = (int)v;   // the range the Settings page offers
     if (JsonNum(t, "watchDistance", &v) && v >= 1 && v <= 50) { S.watchDistance = v; S.haveDistance = 1; }
     if (JsonNum(t, "watchHeight", &v) && v >= -10 && v <= 20) { S.watchHeight = v; S.haveHeight = 1; }
@@ -602,8 +612,8 @@ static void SettingsSave(void)   // lock held
     if (S.haveHeight) { size_t at = strlen(extra); _snprintf_s(extra + at, sizeof extra - at, _TRUNCATE, ",\n    \"watchHeight\": %g", S.watchHeight); }
     _snprintf_s(body, sizeof body, _TRUNCATE,
         "{\n  \"_about\": \"Written by the Co-op page (Settings). Values here are laid over the mod's own config/tp_coop.json.\",\n"
-        "  \"settings\": {\n    \"onDeath\": \"%s\",\n    \"respawnDelay\": %d,\n    \"respawnAt\": \"%s\",\n    \"watchView\": \"%s\",\n    \"gold\": \"%s\",\n    \"shop\": \"%s\",\n    \"partnerMarker\": \"%s\",\n    \"partnerDistance\": \"%s\",\n    \"skin\": \"%s\",\n    \"colour\": \"%s\",\n    \"upnp\": \"%s\",\n    \"listing\": \"%s\",\n    \"shareSettings\": \"%s\",\n    \"confirmLoad\": \"%s\"%s\n  }\n}\n",
-        S.onDeath, S.respawnDelay, S.respawnAt, S.watchView, S.gold, S.shop, S.marker, S.dist, S.skin, S.colour, S.upnp, S.listing, S.share, S.confirm, extra);
+        "  \"settings\": {\n    \"onDeath\": \"%s\",\n    \"respawnDelay\": %d,\n    \"respawnAt\": \"%s\",\n    \"watchView\": \"%s\",\n    \"gold\": \"%s\",\n    \"shop\": \"%s\",\n    \"partnerMarker\": \"%s\",\n    \"partnerDistance\": \"%s\",\n    \"skin\": \"%s\",\n    \"colour\": \"%s\",\n    \"upnp\": \"%s\",\n    \"listing\": \"%s\",\n    \"shareSettings\": \"%s\",\n    \"confirmLoad\": \"%s\",\n    \"lateJoin\": \"%s\"%s\n  }\n}\n",
+        S.onDeath, S.respawnDelay, S.respawnAt, S.watchView, S.gold, S.shop, S.marker, S.dist, S.skin, S.colour, S.upnp, S.listing, S.share, S.confirm, S.lateJoin, extra);
     SettingsPath(path, sizeof path);
     if (!WriteWholeFile(path, body, (DWORD)strlen(body))) Log("settings: could not write %s", path);
     else Log("settings: %s %d %s %s, gold %s, shop %s", S.onDeath, S.respawnDelay, S.respawnAt, S.watchView, S.gold, S.shop);
@@ -991,6 +1001,7 @@ static void PartnerStateReset(void)
     S.partnerLoot = 0; memset(S.pLive, 0, sizeof S.pLive);
     S.nShop = 0; S.shopSeq++;   // shopSeq: the page sees the log change
     S.nStimIn = 0; S.nCreditIn = 0; S.nStimOut = 0; S.nCreditOut = 0;   // knockouts and credits for the old partner's copy
+    S.netGo = 0; S.joinAsk = 0; S.reqJoinAnswer = 0;   // v42
     S.dirty = 1;
     SesUnlock();
 }
@@ -1310,6 +1321,8 @@ static void WriteState(void)   // session thread; takes the lock itself
     PutStr(body, sizeof body, "colour", S.colour);
     PutStr(body, sizeof body, "upnp", S.upnp);
     PutStr(body, sizeof body, "confirmLoad", S.confirm);   // v37
+    PutStr(body, sizeof body, "lateJoin", S.lateJoin);     // v42
+    Put(body, sizeof body, "joinask = %d, netgo = %s, joining = %s, ", S.joinAsk, S.netGo ? "true" : "false", (S.joinAsk || g_lj) ? "true" : "false");   // v42
     Put(body, sizeof body, "reloading = %s, reloadfail = %d, reloadready = %d, reloadslot = %d, synching = %s, ", g_reload ? "true" : "false",
         S.reloadFail, S.reloadReady, g_reload == 1 ? g_reloadSlot : -1, S.synching ? "true" : "false");   // v37
     PutStr(body, sizeof body, "reloadwhy", S.reloadWhy);
@@ -1387,6 +1400,7 @@ static void SendInfo(void)
 }
 
 static void ReloadGo(const char *why);   // v37
+static void LateJoinBegin(void);   // v42
 // v19: `fmt` may hold one %s for the partner's name; short lines, as games say it ("Player Two has left the game.")
 static void PartnerGone(const char *fmt)
 {
@@ -1398,21 +1412,77 @@ static void PartnerGone(const char *fmt)
     _snprintf_s(why, sizeof why, _TRUNCATE, fmt, S.peerName[0] ? S.peerName : "The other player");
     if (S.role != R_NONE) SesSet("left", "%s", why);
     int ingame = S.ingame, client = S.role == R_CLIENT;
+    int joining = !client && (S.joinAsk || g_lj);   // v42: they were still joining our mission, never in it
     SesUnlock();
     if (g_conn != INVALID_SOCKET) { closesocket(g_conn); g_conn = INVALID_SOCKET; }   // v40: the rest of CloseConn at the end
     if (client) TunStop();   // v18: out of the host's Steam lobby (a host keeps its own for the next player)
     if (client) CfgClear();  // v27: back to our own settings files
     // v20: also while this mission loads (our synch started, not finished): the script reads it once it runs
-    if (wasPeer && (ingame || (g_playerSince && !g_nudged))) LinkWrite("gone");
+    if (wasPeer && (ingame || (g_playerSince && !g_nudged))) LinkWrite(joining ? "joinfail" : "gone");
     if (wasPeer) g_kitAbort = 1;   // v19: a shop run / host's-save load under way is off (game thread clears it)
     SesLock(); S.hostRestart = 0; SesUnlock();   // v38
+    if (!client) GameReq(GR_LJ_STOP, 0);   // v42: a late join under way is over (the game thread lifts its pause)
     // v37: a load for both under way: the host loads alone if it was waiting for the partner; a client's old mission
     // ends ("gone"). Nobody else is told anything now, so the flag goes (it would hide the next mission's end).
     if (ReloadSeen()) {   // v40: as it will be on the game thread
-        if (!client && g_sentKind == 4) { g_sentKind = 0; g_waitReadyAt = 0; ReloadGo("the partner went - loading alone"); }
+        if (!client && g_sentKind == 4 && joining) { g_sentKind = 0; g_waitReadyAt = 0; GameReq(GR_RELOAD_CANCEL, 0); Log("latejoin: the joiner went before taking the save - our mission goes on"); }
+        else if (!client && g_sentKind == 4) { g_sentKind = 0; g_waitReadyAt = 0; ReloadGo("the partner went - loading alone"); }
         GameReq(GR_RELOAD_GONE, client);   // v40: the game thread drops it (a client's save isn't loaded after the session ended)
     }
     CloseConn();   // v40: last: it clears g_sentKind (PartnerStateReset), which the reload lines above read
+}
+
+// v42 late join: a player joining while the host plays a mission. Their game joins ours (M_NETGO -> net_client)
+// once we let them in; the game thread (LateJoinTick) then pauses our mission, saves it and loads it for both. With
+// lateJoin "ask" the host answers in the game menu first (dialog_coop_join.rml -> tfcoop_joinanswer), for a minute.
+static ULONGLONG g_joinAskAt;
+static int g_joinAskSeq;
+static void LateJoinAccept(void)   // session thread
+{
+    char name[64], me[64], t[200];
+    SesLock(); S.joinAsk = 0; S.dirty = 1; strcpy_s(name, sizeof name, S.peerName); strcpy_s(me, sizeof me, S.myName);
+    SesSet("ready", "%s is joining your mission.", name); SesUnlock();
+    GameReq(GR_LJ_OPEN, 1);
+    LinkWrite("joining");
+    SendMsg(M_NETGO, NULL, 0);
+    _snprintf_s(t, sizeof t, _TRUNCATE, "Joining %s's mission. Their game saves it and loads it for both of you.", me);
+    SendMsg(M_NOTE, t, (unsigned)strlen(t));
+    Log("latejoin: %s is let into our mission", name);
+}
+static void LateJoinBegin(void)   // session thread: the hello passed while we play a mission
+{
+    char lj[8], name[64], me[64], t[200];
+    SesLock(); strcpy_s(lj, sizeof lj, S.lateJoin); strcpy_s(name, sizeof name, S.peerName); strcpy_s(me, sizeof me, S.myName); SesUnlock();
+    if (strcmp(lj, "yes") == 0) { LateJoinAccept(); return; }
+    SesLock(); S.joinAsk = ++g_joinAskSeq; S.dirty = 1; SesSet("ready", "%s wants to join your mission. Open the game menu (Esc) to answer.", name); SesUnlock();
+    g_joinAskAt = GetTickCount64();
+    LinkWrite("joinask");
+    _snprintf_s(t, sizeof t, _TRUNCATE, "%s is in a mission. Waiting for them to let you in.", me);
+    SendMsg(M_NOTE, t, (unsigned)strlen(t));
+    Log("latejoin: %s asks to join our mission - waiting for our answer", name);
+}
+// Not joining after all: they hear why (M_BUSY ends their side), our page says so, the HUD too (link).
+static void LateJoinStop(const char *toThem, const char *forUs, const char *link)   // session thread
+{
+    if (toThem && g_conn != INVALID_SOCKET) SendMsg(M_BUSY, toThem, (unsigned)strlen(toThem));
+    GameReq(GR_LJ_STOP, 0);
+    if (link) LinkWrite(link);
+    Log("latejoin: stopped - %s", forUs);
+    CloseConnGently();
+    SesLock(); S.peer = 0; S.joinAsk = 0; S.dirty = 1; SesSet("listening", "%s", forUs); SesUnlock();
+}
+static void SesLateJoinFailed(const char *why)   // game thread
+{
+    SesLock(); strncpy_s(S.ljFailWhy, sizeof S.ljFailWhy, why, _TRUNCATE); S.reqLjFail = 1; SesUnlock();
+    SesWake();
+}
+// tfcoop_joinanswer 1|0 (the host's game menu dialog): let the waiting player in, or not now
+static void __cdecl CmdJoinAnswer(const char *arg)
+{
+    int a = (arg && arg[0] == '1') ? 1 : 2, asked;
+    SesLock(); asked = S.joinAsk; if (asked) S.reqJoinAnswer = a; SesUnlock();
+    Log("latejoin: the host answered %s%s", a == 1 ? "yes" : "not now", asked ? "" : " (nobody is asking now)");
+    SesWake();
 }
 
 // v37: the host's load for both didn't happen (the save couldn't be read or sent, or the partner couldn't take it):
@@ -1422,7 +1492,7 @@ static void ReloadCancel(const char *why)
     GameReq(GR_RELOAD_CANCEL, 0);   // v40: g_reload / g_reloadNow change on the game thread
     SesLock(); S.reloadFail++; strncpy_s(S.reloadWhy, sizeof S.reloadWhy, why, _TRUNCATE); S.dirty = 1; SesUnlock();
     Log("reload: cancelled - %s", why);
-    LinkWrite("reloadfail");   // the HUD too: the menu's wait dialog may have been closed
+    if (!g_lj) LinkWrite("reloadfail");   // the HUD too: the menu's wait dialog may have been closed (v42: a late join says joinfail)
 }
 // review: a load request the proxy didn't take (not hosting a co-op mission, no partner, a bad slot): the wait
 // dialog says why instead of waiting. A load already under way is left as it is.
@@ -1447,11 +1517,11 @@ static int MsgAllowed(int type, int peer, int role)
 {
     if (type == M_PING || type == M_PONG) return 1;
     if (type == M_HELLO) return !peer;   // v40: once; a second one re-sent ~1 MB of settings or dropped the peer uncleaned
-    if (type == M_BUSY) return !peer && role == R_CLIENT;
+    if (type == M_BUSY) return role == R_CLIENT;   // v42: also after the hello (the host said no to joining its mission)
     if (!peer) return 0;
     switch (type) {
     case M_START_SAVE: case M_NOTE: case M_INFO: case M_SETTINGS: case M_FRESH:
-    case M_GEARLOAD: case M_END: case M_CFG: case M_RELOAD:
+    case M_GEARLOAD: case M_END: case M_CFG: case M_RELOAD: case M_NETGO:
         return role == R_CLIENT;   // from the host
     case M_READY: case M_GEAR: case M_LOADFAIL:
         return role == R_HOST;     // from the client
@@ -1475,8 +1545,13 @@ static void HandleMsg(int type, const char *p, unsigned len)
     if (type == M_BUSY) {   // v19 client: the host already has a partner
         char t[160]; unsigned m = len < sizeof t - 1 ? len : (unsigned)sizeof t - 1;
         memcpy(t, p, m); t[m] = 0; CleanText(t);
-        SesLock(); SesSet("failed", "%s", t[0] ? t : "That host is already playing with someone."); SesUnlock();
-        CloseConn();
+        SesLock(); S.peer = 0; SesSet("failed", "%s", t[0] ? t : "That host is already playing with someone."); SesUnlock();   // v42: peer too
+        CloseConn(); TunStop(); CfgClear();   // v42: a refusal after the hello: the host's settings files go too
+        return;
+    }
+    if (type == M_NETGO) {   // v42 client: the game's own session may be joined now (the Co-op page runs net_client)
+        SesLock(); if (!S.netGo) { S.netGo = 1; S.dirty = 1; } SesUnlock();
+        Log("session: the host says join the game now");
         return;
     }
     if (type == M_LOADFAIL) {   // v19 host: the client couldn't store or load what we sent
@@ -1539,6 +1614,19 @@ static void HandleMsg(int type, const char *p, unsigned len)
                 SesLock(); SesSet("listening", "Someone tried to join without the right code. Waiting for a player to join."); SesUnlock();
                 return;
             }
+            {   // v42: a player arriving while we play a mission joins it only if the setting allows
+                int ing; char lj[8]; SesLock(); ing = S.ingame; strcpy_s(lj, sizeof lj, S.lateJoin); SesUnlock();
+                if (ing && (!strcmp(lj, "no") || !g_leavePatched)) {
+                    char t[200];
+                    if (!g_leavePatched) _snprintf_s(t, sizeof t, _TRUNCATE, "%s is in a mission, and this game version can't take a player into a running mission. Try again when it's over.", host);
+                    else _snprintf_s(t, sizeof t, _TRUNCATE, "%s is in a mission and isn't letting anyone join until it's over. Try again then.", host);
+                    SendMsg(M_BUSY, t, (unsigned)strlen(t));
+                    Log("session: %s tried to join our mission - refused (%s)", name[0] ? name : "a player", g_leavePatched ? "setting" : "no leave patch");
+                    CloseConnGently();
+                    SesLock(); SesSet("listening", "%s tried to join your mission. Your settings don't let anyone join a running mission.", name[0] ? name : "A player"); SesUnlock();
+                    return;
+                }
+            }
             SendMsg(M_HELLO, g_myHello, (unsigned)strlen(g_myHello));   // v40: ours only now (it went out at once before)
         }
         int ok = CompareHello(g_myHello, theirs, why, sizeof why);
@@ -1550,7 +1638,8 @@ static void HandleMsg(int type, const char *p, unsigned len)
         strcpy_s(S.versPeer, sizeof S.versPeer, vers);
         int count = 0; for (const char *q = S.modsMine; *q; q++) if (*q == ':') count++;
         S.modCount = count;
-        if (ok) SesSet("ready", S.role == R_HOST ? "%s has joined the game." : "Connected to %s.", S.peerName);
+        int lateJoin = ok && S.role == R_HOST && S.ingame;   // v42: they join the mission we are playing
+        if (ok) SesSet("ready", S.role == R_HOST ? (lateJoin ? "%s wants to join your mission." : "%s has joined the game.") : "Connected to %s.", S.peerName);
         else if (S.role == R_HOST) SesSet("listening", "%s couldn't join. %s", S.peerName, why);   // free for a retry
         else SesSet("mismatch", "%s", why);
         if (ok && S.role == R_CLIENT && strcmp(S.via, "direct") == 0) {   // codes change every session
@@ -1565,6 +1654,10 @@ static void HandleMsg(int type, const char *p, unsigned len)
         SesLock(); S.partnerState = 0; S.myState = -1; S.myPageSent = -1; S.pStats[0] = 0; SesUnlock();   // -1: send ours on the next loop; v40: a new partner's stats
         if (SesRole() == R_HOST) { SendSettings(); SendInfo(); CfgSend(); }
         LinkWrite("ok");
+        if (SesRole() == R_HOST) {   // v42: their game joins ours now, or (in a running mission) once we let them in
+            if (lateJoin) LateJoinBegin();
+            else { GameReq(GR_LJ_OPEN, 0); SendMsg(M_NETGO, NULL, 0); }
+        }
         return;
     }
     if (type == M_START_SAVE && len >= 4) {
@@ -1815,7 +1908,10 @@ static void DoStart(const char *spec)
     int slot;
     if (g_conn == INVALID_SOCKET || !S.peer) {
         // v37: the partner went while a load for both was being asked for: we load alone
-        if (sscanf_s(spec, "reload:%d", &slot) == 1) { ReloadGo("nobody to send it to - loading alone"); return; }
+        if (sscanf_s(spec, "reload:%d", &slot) == 1) {
+            if (g_lj) { GameReq(GR_RELOAD_CANCEL, 0); Log("latejoin: the joiner went before the save went out - our mission goes on"); return; }   // v42
+            ReloadGo("nobody to send it to - loading alone"); return;
+        }
         SesLock(); SesSet(NULL, "Nobody has joined yet."); SesUnlock(); return;
     }
     CfgSend();   // v27: the host's settings, as they are now, ahead of the start message
@@ -2174,6 +2270,34 @@ static DWORD WINAPI SessionThread(LPVOID unused)
             int dr; SesLock(); dr = S.reqDrop; S.reqDrop = 0; SesUnlock();
             if (dr && g_conn != INVALID_SOCKET) PartnerGone("The mission didn't start for both players, so %s was disconnected.");
         }
+        {   // v42: late join - the host's answer, a minute to give it, the game thread giving up, our mission ending
+            int ans, ask, fail, ing; char why[120], name[64], me[64], t1[240], t2[240];
+            SesLock(); ans = S.reqJoinAnswer; S.reqJoinAnswer = 0; ask = S.joinAsk; fail = S.reqLjFail; S.reqLjFail = 0;
+            strcpy_s(why, sizeof why, S.ljFailWhy); strcpy_s(name, sizeof name, S.peerName); strcpy_s(me, sizeof me, S.myName); ing = S.ingame; SesUnlock();
+            if (g_conn != INVALID_SOCKET && ask) {
+                if (!ing) {   // our mission ended meanwhile (checked first: an answer in the same pass comes too late): they come along as between missions
+                    SesLock(); S.joinAsk = 0; S.dirty = 1; SesSet("ready", "%s has joined the game.", name); SesUnlock();
+                    GameReq(GR_LJ_OPEN, 0); SendMsg(M_NETGO, NULL, 0);
+                    _snprintf_s(t1, sizeof t1, _TRUNCATE, "%s's mission ended. You join their next one.", me);
+                    SendMsg(M_NOTE, t1, (unsigned)strlen(t1));
+                    Log("latejoin: our mission ended while %s waited - joined as between missions", name);
+                } else if (ans == 1) LateJoinAccept();
+                else if (ans == 2) {
+                    _snprintf_s(t1, sizeof t1, _TRUNCATE, "%s said not now. Try again later.", me);
+                    _snprintf_s(t2, sizeof t2, _TRUNCATE, "You didn't let %s in.", name);
+                    LateJoinStop(t1, t2, "joinno");
+                } else if (GetTickCount64() - g_joinAskAt > 60000) {
+                    _snprintf_s(t1, sizeof t1, _TRUNCATE, "%s didn't answer. Try again later.", me);
+                    _snprintf_s(t2, sizeof t2, _TRUNCATE, "%s wasn't let in (no answer for a minute).", name);
+                    LateJoinStop(t1, t2, "joinno");
+                }
+            }
+            if (fail && g_conn != INVALID_SOCKET && !ReloadSeen()) {
+                _snprintf_s(t1, sizeof t1, _TRUNCATE, "Couldn't join %s's mission: %s.", me, why);
+                _snprintf_s(t2, sizeof t2, _TRUNCATE, "%s couldn't join: %s.", name, why);
+                LateJoinStop(t1, t2, "joinfail");
+            }
+        }
         {   // v19: the client's "couldn't load" from the menu (tfcoop_note loadfail)
             int lf; SesLock(); lf = S.reqLoadFail; S.reqLoadFail = 0; SesUnlock();
             if (lf && g_conn != INVALID_SOCKET) { const char *t = "the game refused to load it"; SendMsg(M_LOADFAIL, t, (unsigned)strlen(t)); }
@@ -2337,6 +2461,7 @@ static void __cdecl CmdReload(const char *arg)
     int role, peer, ingame; SesLock(); role = S.role; peer = S.peer; ingame = S.ingame; SesUnlock();
     if (!arg || role != R_HOST || !ingame) { ReloadRefused("this game isn't hosting a co-op mission now"); return; }
     if (!peer) { ReloadRefused("the other player has left"); return; }
+    if (SesJoining()) { ReloadRefused("a player is joining the mission"); return; }   // v42
     if (g_reload) { Log("reload: \"%s\" ignored - one is already under way", arg); return; }
     if (strcmp(arg, "restart") == 0) {
         g_reload = 2; g_reloadNow = 1; g_reloadNowAt = GetTickCount64();
@@ -2411,6 +2536,7 @@ static void __cdecl CmdSet(const char *arg)   // key=value, checked
         if (S.role == R_HOST) UpnpRun(v[1] == 'n');   // hosting now: open / close straight away
     }
     else if (!strcmp(k, "listing") && (!strcmp(v, "listed") || !strcmp(v, "unlisted"))) strcpy_s(S.listing, sizeof S.listing, v);   // v29: the lobby follows within a second
+    else if (!strcmp(k, "lateJoin") && LateJoinOk(v)) strcpy_s(S.lateJoin, sizeof S.lateJoin, v);   // v42
     else ok = 0;
     if (ok) { SettingsSave(); S.reqSettings = 1; S.dirty = 1; }
     SesUnlock();

@@ -114,7 +114,7 @@ Remove-Item $GEAR -ErrorAction SilentlyContinue
 if ($args -contains 'gearseed') {   # 9 sleep darts, 50 gold and tp_qt_c=777 for the client when the test save (File 6) loads
   [System.IO.File]::WriteAllText($GEAR, "name=Player Two`ngear=-6095:9,`nloot=50,0,0`nq 1 777 tp_qt_c`n"); "gearseed: written"
 }
-$sets = @(); foreach ($opt in $args) { if ("$opt" -match '^(gold|shop|confirmLoad)=(\w+)$') { $sets += "`"$($Matches[1])`": `"$($Matches[2])`""; "$($Matches[1]): $($Matches[2])" } }
+$sets = @(); foreach ($opt in $args) { if ("$opt" -match '^(gold|shop|confirmLoad|lateJoin)=(\w+)$') { $sets += "`"$($Matches[1])`": `"$($Matches[2])`""; "$($Matches[1]): $($Matches[2])" } }
 if ($sets.Count) { [System.IO.File]::WriteAllText($CFG, "{ `"settings`": { " + ($sets -join ", ") + " } }`r`n") }   # gold=own|shared|split shop=separate|shared
 if ($probe) {
   Copy-Item "$SRC\mods-src\_coop\probe\dbmods\*" "$G\res\dbmods\" -Force
@@ -1012,6 +1012,75 @@ try {
     Start-Sleep -Seconds 20
     Shot $surv 'survivor3'
   } }
+  # rejoin (v42 late join): the client's game dies mid-mission, the host plays on alone, then a fresh client copy
+  # joins the RUNNING mission through the Join page. lateJoin=yes: straight in; otherwise (ask, the default) the host
+  # opens the game menu and lets them in (the dialog's first button). rejoinwait=N: seconds before the new copy starts
+  # (the dead copy's game node times out on the host after ~30 s; 0 = rejoin while it is still listed).
+  if ($args -contains 'rejoin') {
+    $B0 = $B; $mkA = tgLogSize "tfcoop_$A.log"
+    $rjWait = 0; foreach ($opt in $args) { if ("$opt" -match '^rejoinwait=(\d+)$') { $rjWait = [int]$Matches[1] } }
+    "--- rejoin: killing the client ($B) mid-mission"
+    Stop-Process -Id $B -Force
+    WaitLog $A $mkA 'has lost connection|has left the game|partner is gone' 40 'host noticed the drop'
+    Start-Sleep -Seconds 3; Shot $A 'rj_host_alone1'
+    TgP $A hold 11 1500 | Out-Null; Start-Sleep -Milliseconds 500; Shot $A 'rj_host_alone2'
+    if ($rjWait -gt 0) { "--- rejoin: waiting $rjWait s"; Start-Sleep -Seconds $rjWait }
+    "--- rejoin: a fresh client copy"
+    $env:TFCOOP_NAME = 'Player Two'
+    & powershell -NoProfile -File $M launchB | Out-Null
+    $env:TFCOOP_NAME = $null
+    $t0 = Get-Date; while (((Get-Date) - $t0).TotalSeconds -lt 40) { $ps = @(Get-Process -Name Thief1Remastered -ErrorAction SilentlyContinue | Sort-Object StartTime); if ($ps.Count -ge 2 -and $ps[-1].MainWindowHandle -ne 0) { break }; Start-Sleep -Milliseconds 200 }
+    $B = (Get-Process -Name Thief1Remastered | Sort-Object StartTime | Select-Object -Last 1).Id; "new client B pid $B (was $B0)"
+    if ($B -eq $A) { throw "the second copy didn't start" }
+    TgP $B waitmenu 30
+    $km = [regex]::Matches((CoopLog $A), 'hosting, join key (\S+)'); $raddr = '127.0.0.1'
+    if ($km.Count) { $raddr = "127.0.0.1 $($km[$km.Count - 1].Groups[1].Value)" }
+    "--- rejoin: client Co-op > Join > $raddr"
+    OpenCoop $B; KeyP $B down 1; KeyP $B enter; Start-Sleep -Milliseconds 500
+    TgP $B type $raddr | Out-Null
+    $markB = tgLogSize "tfcoop_$B.log"; $mkA = tgLogSize "tfcoop_$A.log"
+    KeyP $B enter
+    if ($args -contains 'lateJoin=no') {   # refused at the hello: the client reads why, the host plays on
+      WaitLog $B $markB 'session: failed' 15 'client refused'
+      WaitLog $A $mkA 'tried to join our mission - refused' 5 'host refused at the hello'
+      Start-Sleep -Seconds 1; Shot $B 'rj_client_refused'; Shot $A 'rj_host_after_refuse'
+      TgP $A hold 11 1500 | Out-Null; Shot $A 'rj_host_plays_on'
+    } else {
+    WaitLog $B $markB 'session: ready - Connected' 15 'client connected'
+    WaitLog $A $mkA 'session: ready - .* (joined|wants to join)' 5 'host saw the join'
+    Start-Sleep -Milliseconds 1500; Shot $A 'rj_host_asked'; Shot $B 'rj_client_waiting'
+    if ($args -contains 'dropask') {   # the joiner's game dies while it waits for the host's answer
+      "--- killing the waiting joiner ($B)"; Stop-Process -Id $B -Force
+      WaitLog $A $mkA 'has lost connection|has left the game' 10 'host noticed'
+      Start-Sleep -Seconds 2; Shot $A 'rj_host_after_dropask'
+      TgP $A hold 11 1500 | Out-Null; Shot $A 'rj_host_plays_on'
+    } elseif ($args -contains 'refuse') {   # the host says not now
+      KeyP $A esc; Start-Sleep -Milliseconds 1500; Shot $A 'rj_host_dialog'
+      KeyP $A left 1; Start-Sleep -Milliseconds 300; KeyP $A enter
+      WaitLog $A $mkA 'latejoin: stopped' 8 'host refused'
+      Start-Sleep -Seconds 2; Shot $B 'rj_client_refused'; Shot $A 'rj_host_after_refuse'
+      TgP $A hold 11 1500 | Out-Null; Shot $A 'rj_host_plays_on'
+    } else {
+      if (-not ($args -contains 'lateJoin=yes')) {   # ask: Esc opens the game menu, the dialog opens over it with "Let them in" focused
+        if ($args -contains 'f9ask') { "--- host presses quick load while they wait (refused)"; KeyP $A '43'; Start-Sleep -Milliseconds 1200; Shot $A 'rj_host_f9' }
+        KeyP $A esc; Start-Sleep -Milliseconds 1500; Shot $A 'rj_host_dialog'
+        KeyP $A enter
+        WaitLog $A $mkA 'latejoin: the host answered yes' 5 'host let them in'
+      }
+      WaitLog $A $mkA 'latejoin: their game joined ours' 25 'client game joined the host game'
+      Start-Sleep -Milliseconds 800; Shot $A 'rj_host_joining'
+      WaitLog $A $mkA 'latejoin: mission paused and saved' 10 'host paused + saved'
+      Shot $A 'rj_host_paused'; Shot $B 'rj_client_xfer'
+      WaitLog $A $mkA 'latejoin: done' 60 'both in the mission'
+      TgP $B waitplay 30
+      Start-Sleep -Seconds 3; Shot $A 'rj_host_in'; Shot $B 'rj_client_in'
+      "--- host walks"; TgP $A hold 11 1500 | Out-Null; Start-Sleep -Milliseconds 500; Shot $B 'rj_client_sees_host'
+      "--- client walks"; TgP $B hold 11 1500 | Out-Null; Start-Sleep -Milliseconds 500; Shot $A 'rj_host_sees_client'; Shot $B 'rj_client_walked'
+    }
+    }
+    $asserts = @(Get-ChildItem $G -Filter 'assert_*.txt' -ErrorAction SilentlyContinue); "assert files: $($asserts.Count)"
+    "processes alive: host=$([bool](Get-Process -Id $A -ErrorAction SilentlyContinue)) client=$([bool](Get-Process -Id $B -ErrorAction SilentlyContinue))"
+  }
   # v21 closewin=client|host: that copy's window is closed (as the X button / Alt+F4 do); the other should read
   # "<name> has left the game." at once, not after the 30 s timeout
   foreach ($opt in $args) { if ("$opt" -match '^closewin=(client|host)$') {
@@ -1149,7 +1218,7 @@ try {
 } finally {
   Get-Process -Name Thief1Remastered -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.Id -Force; $_.WaitForExit(10000) | Out-Null }   # closed before the files go (the proxy rewrites local\)
   Start-Sleep -Milliseconds 300
-  Remove-Item "$G\steam_appid.txt", "$G\dxgi.dll", "$SG\tfcoop_nopause.txt" -Force -ErrorAction SilentlyContinue
+  Remove-Item "$G\steam_appid.txt", "$G\dxgi.dll", "$SG\tfcoop_nopause.txt", "$SG\tfcoop_latejoin_spike.txt" -Force -ErrorAction SilentlyContinue
   Remove-Item "$G\res", "$G\local" -Recurse -Force -ErrorAction SilentlyContinue
   Remove-Item "$SG\saves\game0020.sav", "$SG\saves\game0021.sav" -Force -ErrorAction SilentlyContinue   # hidden co-op slots (client's copy, host's relay)
   Remove-Item "$SG\tfcoop_slowsend.txt", "$SG\tfcoop_kit.txt", "$SG\tfcoop_testlink.txt", "$SG\tfcoop_netsim.txt", "$SG\tfcoop_bmseed.txt" -Force -ErrorAction SilentlyContinue

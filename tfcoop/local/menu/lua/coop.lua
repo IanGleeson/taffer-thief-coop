@@ -415,6 +415,7 @@ local CHOICES = {
     shop = { { "separate", "each player has their own" }, { "shared", "shared: what one buys is gone for the other" } },
     upnp = { { "on", "yes, while hosting (UPnP)" }, { "off", "no" } },
     listing = { { "unlisted", "players you invite or give the code" }, { "listed", "anyone, in the open games list" } },   -- v29
+    lateJoin = { { "ask", "yes, if you let them in" }, { "yes", "yes, straight in" }, { "no", "no, only between missions" } },   -- v42
     partnerMarker = { { "both", "name over them and an arrow" }, { "tag", "their name over them" }, { "arrow", "an arrow pointing their way" }, { "none", "nothing" } },
     partnerDistance = { { "on", "yes, in metres" }, { "off", "no" } },
     -- skins (written by make_skins.py)
@@ -547,7 +548,9 @@ function coop.on_load(doc)
         coop.mode = "host"
     elseif st ~= nil and st.role == 2 then
         coop.mode = "join"
-        coop.joined_net = true
+        -- v42: still waiting for the host to let us in: not joined yet. After the host went (left, failed: netgo is
+        -- reset then) the game's own session may still be up, so it counts as joined and is left below.
+        coop.joined_net = st.netgo == true or st.phase == "left" or st.phase == "failed"
     end
     -- A command the proxy reported before the page opened: still to do if the proxy says "loading" and no
     -- mission is running (e.g. the host's next mission arrived while this player was on the debrief);
@@ -1036,7 +1039,8 @@ function coop.refresh()
 
     -- v19: our handshake passed but the game's own session (UDP) hasn't joined up: after about 15 s, say what
     -- to try instead of "joining..." for ever
-    if st.peer and (st.players or 0) < 2 then
+    -- v42: a client counts from the host's go (before it, a host in a mission may still be deciding)
+    if st.peer and (st.role ~= 2 or st.netgo == true) and (st.players or 0) < 2 then
         coop.netwait_since = coop.netwait_since or coop.ticks
     else
         coop.netwait_since = nil
@@ -1199,8 +1203,8 @@ function coop.refresh()
             kex.execute("net_leave")
         end
 
-        -- handshake passed: join the game's own session too
-        if st.role == 2 and st.peer and not coop.joined_net then
+        -- handshake passed and the host says go (v42: a host in a mission first lets us in): join the game's own session too
+        if st.role == 2 and st.peer and st.netgo == true and not coop.joined_net then
             coop.joined_net = true
             if st.tport ~= nil and st.tport > 0 then   -- v18: linked through Steam: the game talks to the local bridge
                 kex.execute("net_client 127.0.0.1:" .. tostring(st.tport))
@@ -1227,7 +1231,10 @@ function coop.refresh()
             end
             info = info .. match_html(st)
         elseif st.role == 2 and st.phase == "failed" and not string.find(st.msg or "", "already playing", 1, true)
-            and not string.find(st.msg or "", "code", 1, true) then   -- v40: a refused code says what to do itself
+            and not string.find(st.msg or "", "code", 1, true)   -- v40: a refused code says what to do itself
+            and not string.find(st.msg or "", "is in a mission", 1, true)   -- v42: the host's mission: refused, not lost
+            and not string.find(st.msg or "", "said not now", 1, true) and not string.find(st.msg or "", "didn't answer", 1, true)
+            and not string.find(st.msg or "", "s mission:", 1, true) then
             -- v32: what to check, right under the red status (it was at the foot of the page, under the lists)
             if is_code(coop.join_addr) then
                 info = "<coop_help>Check that the host is still hosting. The code changes each time they click Host.</coop_help>"
@@ -1325,6 +1332,7 @@ function coop.refresh_settings(doc, st)
         row("gold", "Each player's shop money", st.gold)
         row("shop", "The shop's stock", st.shop)
         row("upnp", "Ask the router to forward port " .. tostring(st.port), st.upnp or "off")
+        row("lateJoin", "Players can join a running mission", st.lateJoin or "ask")   -- v42
         rows = rows .. '<coop_heading>Just for you</coop_heading>'
     else
         rows = rows .. '<coop_heading>For both players (the host decides)</coop_heading>'

@@ -497,7 +497,7 @@ if not tfcoop.wrapped and thief ~= nil then
     thief.load_game = function(slot)
         local on, st = tfcoop.in_session()
         if on then
-            if st.role == 1 and st.synching == true then   -- v37: our mission waits for the partner to load it
+            if st.role == 1 and (st.synching == true or st.joining == true) then   -- v37: our mission waits for the partner to load it; v42: or a player joins it
                 tfcoop.refuse("Wait until " .. partner_name(st) .. " is in the mission, then load.")
             elseif st.role == 1 and st.ingame ~= true then
                 tfcoop.host_start("save:" .. tostring(slot), "save", slot)
@@ -591,7 +591,7 @@ if not tfcoop.wrapped and thief ~= nil then
     tfcoop.orig_restart = thief.restart
     thief.restart = function(...)
         local on, st = tfcoop.in_session()
-        if on and st.role == 1 and (st.reloading == true or st.synching == true) then
+        if on and st.role == 1 and (st.reloading == true or st.synching == true or st.joining == true) then
             kex.close_dialog()
             tfcoop.refuse(st.reloading == true and "A load for both players is already under way."
                           or "Wait until " .. partner_name(st) .. " is in the mission, then restart.")
@@ -1041,6 +1041,62 @@ if main ~= nil and main.on_load ~= nil and main.tfcoop_wrapped == nil then
         if tfcoop.reopen_page then
             tfcoop.reopen_page = nil
             kex.push_menu("coop.rml")
+        end
+    end
+end
+
+-- v42: a player asks to join the host's running mission (lateJoin "ask" in the Settings). The host answers in the
+-- game menu: opening it (objectives or map) shows dialog_coop_join.rml, once per request. Let them in: the proxy
+-- pauses the mission, saves it and loads it for both (tfcoop_joinanswer). No answer in a minute counts as no.
+function tfcoop.join_check()
+    local st = tfcoop.read_state()
+    if st == nil or st.role ~= 1 or st.joinask == nil or st.joinask == 0 or tfcoop.join_seen == st.joinask then
+        return
+    end
+    tfcoop.join_seen = st.joinask
+    tfcoop.join_name = partner_name(st)
+    kex.open_dialog("dialog_coop_join.rml")
+end
+
+function tfcoop.fill_join(doc)
+    local el = doc:GetElementById("coop_join_text")
+    if el ~= nil then
+        local who = tostring(tfcoop.join_name or "A player")
+        who = string.upper(string.sub(who, 1, 1)) .. string.sub(who, 2)   -- "the other player" starts the sentence
+        el.inner_rml = who .. " wants to join your mission. If you let them in, "
+            .. "your game saves the mission and loads it again for both of you, which takes a few seconds."
+    end
+end
+
+function tfcoop.join_answer(yes)
+    kex.execute("tfcoop_joinanswer " .. (yes == 1 and "1" or "0"))
+    kex.close_dialog()
+    if gscript ~= nil and gscript.pop_or_continue ~= nil then
+        pcall(gscript.pop_or_continue)   -- back to the mission, as Continue does (the menu was opened to answer)
+    end
+end
+
+if thief ~= nil and thief.refresh_objectives ~= nil and not tfcoop.join_wrapped then
+    tfcoop.join_wrapped = true
+    local orig_goals = thief.refresh_objectives
+    thief.refresh_objectives = function(...)
+        local r = orig_goals(...)
+        if kex.get_document_path() == "menu/sim_goals.rml" then
+            local ok, err = pcall(tfcoop.join_check)
+            if not ok then
+                kex.execute("tfcoop_log join ask: " .. string.gsub(tostring(err), '"', "'"))
+            end
+        end
+        return r
+    end
+    if thief.map_refresh ~= nil then
+        local orig_map = thief.map_refresh
+        thief.map_refresh = function(...)
+            local r = orig_map(...)
+            if kex.get_document_path() == "menu/sim_map.rml" then
+                pcall(tfcoop.join_check)
+            end
+            return r
         end
     end
 end

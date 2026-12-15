@@ -81,6 +81,7 @@ enum {
     SIG_RVA_NONET_INIT,
     SIG_RVA_MEDIA_DEFAULT,
     SIG_RVA_JOIN_WAITFLAG,
+    SIG_RVA_LEAVE_ENDS,
     SIG_RVA_AI_HANDOFF,
     SIG_RVA_RESEND_LOAD,
     SIG_RVA_RESEND_LIMIT,
@@ -140,6 +141,7 @@ enum {
     SIG_RVA_FN_AVATARSLOAD,
     SIG_RVA_FN_ENDACTION,
     SIG_OFF_NET_PLAYERS,
+    SIG_OFF_NET_JOINSCLOSED,
     SIG_OFF_NET_MYNUM,
     SIG_OFF_NET_QUEUE2,
     SIG_OFF_NET_VT_SEND,
@@ -264,6 +266,7 @@ static const TfcSig g_sigDefs[SIG_COUNT] = {
     { "RVA_NONET_INIT", 0, 0, 0, "74 1A 8B 45 28 0F AF 05 ?? ?? ?? ?? 48 63 C8 48 03 0D ?? ?? ?? ??", 0, 0, 0, 0, 0, 0, 0x4AAC51u, 0, 0x4AAC51u },
     { "RVA_MEDIA_DEFAULT", 0, 0, 0, "F2 0F 10 05 ?? ?? ?? ?? F2 41 0F 11 07 0F B6 05 ?? ?? ?? ??", 0, 0, 0, 0, 0, 0, 0x4AACF5u, 0, 0x4AACF5u },
     { "RVA_JOIN_WAITFLAG", 0, 0, 0, "41 C6 47 55 01 48 8B 05 ?? ?? ?? ?? 48 8D 0D ?? ?? ?? ??", 0, 0, 0, 0, 0, 0, 0x163FAFu, 0, 0x163FAFu },
+    { "RVA_LEAVE_ENDS", 0, 0, 0, "74 0C C6 05 ?? ?? ?? ?? 01 E9 ?? ?? ?? ?? 48 85 C9", 0, 0, 0, 0, 0, 0, 0x1694B8u, 0, 0x1694B8u },
     { "RVA_AI_HANDOFF", 0, 0, 0, "48 89 5C 24 10 48 89 6C 24 18 56 57 41 56 48 83 EC 50 41 8B E8", 0, 0, 0, 0, 0, 0, 0x3F1880u, 0, 0x3F1880u },
     { "RVA_RESEND_LOAD", 0, 0, 0, "F2 0F 10 35 ?? ?? ?? ?? F2 0F 10 3D ?? ?? ?? ?? 0F B6 B5 E8 01 00 00", 0, 0, 0, 0, 0, 0, 0x10E195u, 0, 0x10E195u },
     { "RVA_RESEND_LIMIT", 0, 0, 0, "41 80 BD 0E 01 00 00 28 0F 82 ?? ?? ?? ?? 49 8D 8C 24 A0 00 00 00", 0, 0, 0, 0, 0, 0, 0x10EBA5u, 0, 0x10EBA5u },
@@ -323,6 +326,7 @@ static const TfcSig g_sigDefs[SIG_COUNT] = {
     { "RVA_FN_AVATARSLOAD", 0, 0, 0, "48 8B C4 48 89 58 08 44 89 40 18 55 56 57 41 54 41 55 41 56 41 57 48 8D 68 A1", 0, 0, 0, 0, 0, 0, 0x4AC500u, 0, 0x4AC500u },
     { "RVA_FN_ENDACTION", 0, 0, 0, "48 89 5C 24 08 57 48 83 EC 20 48 63 F9 48 8B 0D ?? ?? ?? ??", 0, 0, 0, 0, 0, 0, 0x439870u, 0, 0x439870u },
     { "OFF_NET_PLAYERS", 0, 3, 0, "83 3D ?? ?? ?? ?? 00 74 07 8B 81 ?? ?? ?? ?? C3", 11, 4, 0, 0, 0, 0, 0x4ADB29u, 0, 0x1CCu },
+    { "OFF_NET_JOINSCLOSED", 0, 3, 0, "8B 87 ?? ?? ?? ?? 85 C0 0F 85 ?? ?? ?? ?? 8B 8F CC 01 00 00", 2, 4, 0, 0, 0, 0, 0x4ABA87u, 0, 0x1C8u },
     { "OFF_NET_MYNUM", 0, 3, 0, "83 3D ?? ?? ?? ?? 00 B8 01 00 00 00 74 06 8B 81 ?? ?? ?? ??", 16, 4, 0, 0, 0, 0, 0x4ADB40u, 0, 0x200u },
     { "OFF_NET_QUEUE2", 0, 3, 0, "48 8B 9F ?? ?? ?? ?? 48 85 DB 74 20 66 66 0F 1F 84 00 00 00 00 00", 3, 4, 0, "48 8B 9F ?? ?? ?? ?? 48 85 DB 74 21 66 66 66 0F 1F 84 00 00 00 00 00", 3, 4, 0x4AD27Au, 0x4AD2F9u, 0x2F0u },
     { "OFF_NET_VT_SEND", 0, 3, 0, "FF 90 ?? ?? ?? ?? EB 83 48 8B CF E8 ?? ?? ?? ??", 2, 4, 0, 0, 0, 0, 0x4AD2ACu, 0, 0x198u },
@@ -444,6 +448,7 @@ static unsigned g_rva[SIG_COUNT];
 #define RVA_NONET_INIT (g_rva[SIG_RVA_NONET_INIT])
 #define RVA_MEDIA_DEFAULT (g_rva[SIG_RVA_MEDIA_DEFAULT])
 #define RVA_JOIN_WAITFLAG (g_rva[SIG_RVA_JOIN_WAITFLAG])
+#define RVA_LEAVE_ENDS (g_rva[SIG_RVA_LEAVE_ENDS])
 #define RVA_AI_HANDOFF (g_rva[SIG_RVA_AI_HANDOFF])
 #define RVA_RESEND_LOAD (g_rva[SIG_RVA_RESEND_LOAD])
 #define RVA_RESEND_LIMIT (g_rva[SIG_RVA_RESEND_LIMIT])
@@ -503,6 +508,7 @@ static unsigned g_rva[SIG_COUNT];
 #define RVA_FN_AVATARSLOAD (g_rva[SIG_RVA_FN_AVATARSLOAD])
 #define RVA_FN_ENDACTION (g_rva[SIG_RVA_FN_ENDACTION])
 #define OFF_NET_PLAYERS (g_rva[SIG_OFF_NET_PLAYERS])
+#define OFF_NET_JOINSCLOSED (g_rva[SIG_OFF_NET_JOINSCLOSED])
 #define OFF_NET_MYNUM (g_rva[SIG_OFF_NET_MYNUM])
 #define OFF_NET_QUEUE2 (g_rva[SIG_OFF_NET_QUEUE2])
 #define OFF_NET_VT_SEND (g_rva[SIG_OFF_NET_VT_SEND])

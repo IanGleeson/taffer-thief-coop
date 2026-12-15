@@ -76,6 +76,7 @@ RVA_NONET_CTOR             0x04AC28F  exe  # cNetManager ctor: je when no_networ
 RVA_NONET_INIT             0x04A9831  exe  # netman Init: same check
 RVA_MEDIA_DEFAULT          0x04A98D5  exe  # netman Init: movsd xmm0,[rip+X] loads the default "internet"
 RVA_JOIN_WAITFLAG          0x0163C7F  exe  # mov byte [r15+55h], 1
+RVA_LEAVE_ENDS             0x0169188  exe  # late join: je past "player left after the synch -> m_bPendingDisconnect" (player update 0x169020)
 RVA_AI_HANDOFF             0x03F05C0  exe
 RVA_RESEND_LOAD            0x010DE65  exe
 RVA_RESEND_LIMIT           0x010E875  exe
@@ -137,6 +138,7 @@ RVA_FN_ENDACTION           0x04385B0  exe  # v38: void (int action): what the mi
 # --- v41: structure offsets (read from the game's code at start-up; the proxy uses what it reads) ---
 # netman (the network manager, RVA_NETMAN_PTR); +0x2E0 (first send queue) is a fixed byte in RVA_HOOK's pattern already
 OFF_NET_PLAYERS            0x1CC  exe  @0x04AC712   # NumPlayers (netman vtable, 0x4AC700): players in the session
+OFF_NET_JOINSCLOSED        0x1C8  exe  @0x04AA667   # late join: set by DoSynch 0x4AE9B0; new-player handler 0x4AA1D0 refuses while set ("Cannot join game")
 OFF_NET_MYNUM              0x200  exe  @0x04AC72E   # MyPlayerNum (0x4AC720): this machine's player number
 OFF_NET_QUEUE2             0x2F0  exe  @0x04ABE5A @0x04ABED9   # loop handler 0x4AB990, message 0x400: the second send queue
 OFF_NET_VT_SEND            0x198  exe  @0x04ABE8C   # the same branch: vtable slot called after both queues are flushed

@@ -4,7 +4,7 @@
 
 Two players play the campaign of Thief: The Dark Project Remastered together, each on their own PC, from one mission to the next. One player hosts and loads a save or starts a new game; the other joins through a Steam invite, a join code or the host's address.
 
-Experimental. The current version is 0.10.0. Everything has been tested with two copies of the game on one PC; playing over the internet hasn't been tested yet.
+Experimental. The current version is 0.11.0. Everything has been tested with two copies of the game on one PC; playing over the internet hasn't been tested yet.
 
 **[Download the latest release](https://github.com/IanGleeson/taffer-thief-coop/releases)**
 
@@ -41,7 +41,7 @@ Both players open main menu > Co-op.
 - **The host** clicks Host. With Steam running, Invite Friend opens Steam's friends list, and the page shows a join code to pass on. Once the other player has joined, the host chooses a save with Load Game or starts with New Game, as usual.
 - **The other player** accepts the Steam invite, or clicks Join and enters the code (plus the host's address only to join without Steam), or picks the host from the lists on the page. The code ends in a secret that is new each time the host clicks Host, so only invited players, the host's Steam friends and players with the code get in, unless the host lists the game for anyone. Their game then loads whatever the host loads.
 
-During a mission the host can also load a save, quick load or restart, and the other player's game follows. Only the host can save. To carry on another day, both open the Co-op page, the other player joins, and the host loads the last save. The player README in the download ([tfcoop/README.txt](tfcoop/README.txt)) has the details: the settings, connecting without Steam, and what happens when someone leaves.
+During a mission the host can also load a save, quick load or restart, and the other player's game follows. A player can also join a mission that is already running, for example after their game crashed: the host is asked first (Esc opens the question), then the host's game saves the mission and loads it again for both, and the new player starts next to the host. The host can change this in Settings to let players straight in, or to keep them out until the mission is over. Only the host can save. To carry on another day, both open the Co-op page, the other player joins, and the host loads the last save. The player README in the download ([tfcoop/README.txt](tfcoop/README.txt)) has the details: the settings, connecting without Steam, and what happens when someone leaves.
 
 ## About dxgi.dll
 
@@ -55,7 +55,8 @@ The download puts a file called `dxgi.dll` in the game folder, which Windows loa
 
 ## Known limitations
 
-- Two players. Nobody can join a mission that is already running.
+- Two players.
+- A player who joins a running mission while their old game is still listed on the host's side (up to about a minute after it was lost) waits until the host's game lets go of the old one.
 - The game pauses until both players are in the mission.
 - Not tested yet: playing over the internet, gongs, and a few mission-specific achievements for the other player.
 - If both players trip one of Garrett's spoken lines at the same moment, each may hear it twice.

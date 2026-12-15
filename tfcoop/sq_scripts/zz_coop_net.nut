@@ -40,7 +40,9 @@ const TFC_TEAM_NEUTRAL = 1;
 function TfcMe()
 {
     local n = Networking.MyPlayerNum();
-    if (Networking.NumPlayers() >= 2) { ::TfcNet.myNum <- n; return n; }
+    // v42: the host is always the engine's player 1; a client who joined again while its old game was still listed
+    // there is number 3 (run rj3), but it is still the client (2) for the link and partner files and every check
+    if (Networking.NumPlayers() >= 2) { local me = (n == 1) ? 1 : 2; ::TfcNet.myNum <- me; return me; }
     if ("myNum" in ::TfcNet) return ::TfcNet.myNum;
     local r = Quest.Exists("tp_coop_role") ? Quest.Get("tp_coop_role") : 0;   // set by the proxy (dxgi_proxy.c EconSync)
     return (r == 1 || r == 2) ? r : n;
@@ -958,8 +960,15 @@ function TfcPartnerAvatar()
     // v21: kept from while both were there: once the host has gone the client is player 1 and player 1's object
     // is no longer the host's avatar (run v11: the host's figure stayed standing, "avatar 0 hidden")
     if (Networking.NumPlayers() >= 2) {
-        local other = (TfcMe() == 1) ? 2 : 1, av = Networking.PlayerNumToObj(other);
-        if (av && Object.Exists(av) && av != ::TfcNet.player) { ::TfcNet.avKnown <- av; return av; }
+        // v42: the client's engine number can be 3 (it joined again while its old game was still listed): the host
+        // takes the highest-numbered player with an avatar, the client player 1
+        local found = 0, nums = (TfcMe() == 1) ? [2, 3] : [1];
+        foreach (num in nums) {
+            local av = 0;
+            try { av = Networking.PlayerNumToObj(num); } catch (e) { TfcQuiet(e, __WHERE__); }
+            if (av && Object.Exists(av) && av != ::TfcNet.player) found = av;
+        }
+        if (found) { ::TfcNet.avKnown <- found; return found; }
     }
     if ("avKnown" in ::TfcNet && Object.Exists(::TfcNet.avKnown) && ::TfcNet.avKnown != ::TfcNet.player) return ::TfcNet.avKnown;
     return 0;
@@ -1315,6 +1324,11 @@ function TfcLinkPoll(plr)
     else if (st == "loadwait") TfcSay("Wait until " + TfcPartnerMid() + " is in the mission, then load.", 4000, "load");
     else if (st == "reloadfail") TfcSay("The load for both players didn't happen. You are both still in the mission.", 6000, "load");
     else if (st == "loadfailhere") TfcSay("Your game couldn't load that save.", 6000, "load");
+    // v42: a player joining the host's running mission
+    else if (st == "joinask") TfcSay(L.name + " wants to join. Open the game menu (Esc) to answer.", 60000, "join");
+    else if (st == "joining") TfcSay(L.name + " is joining. The mission is saved and loads again for both of you.", 60000, "join");
+    else if (st == "joinno") TfcSay(L.name + " wasn't let in.", 4000, "join");
+    else if (st == "joinfail") TfcSay(L.name + " couldn't join. The mission goes on.", 6000, "join");
 }
 
 // The mission being played, as the Co-op pages show it: "Lord Bafford's Manor, Expert".
