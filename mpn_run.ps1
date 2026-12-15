@@ -248,6 +248,10 @@ try {
       WaitLog $P2 $mk2 "modshots2: phase $ph .* ready" 40 "phase $ph ready"
       $ln = (CoopLog $P2) -split "`n" | Where-Object { $_ -match "modshots2: phase $ph .* ready" } | Select-Object -Last 1
       if ($ln -match '\(throw\)') { Start-Sleep -Milliseconds 1200; $r = TgP $P2 rhold 300 } else { Start-Sleep -Milliseconds 1500; $r = TgP $P2 lhold 2500 }
+      if ($test -eq 'modshots2g') {   # what the others see at the hit: a burst from player 3, then the host
+        for ($b = 0; $b -lt 8; $b++) { Shot $pids[2] "g3_$b" }
+        for ($b = 0; $b -lt 4; $b++) { Shot $A "g1_$b" }
+      }
       Start-Sleep -Milliseconds 2500; $i = 0; foreach ($o in $pids) { Shot $o "ms2_p${ph}_$i"; $i++ }
     }
     WaitLog $A $mkA 'modshots2: done' 40 'done'
