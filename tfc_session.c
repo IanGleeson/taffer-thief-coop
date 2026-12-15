@@ -65,7 +65,8 @@ enum { M_HELLO = 1, M_START_SAVE = 2, /* 3 was M_START_MISSION, never sent (v40:
        M_NETGO = 26,      // v42 host -> client: join the game's own session now (net_client). In a running mission only once the host lets them in
        M_SEAT = 27,       // phase 2 host -> client: int seat (2-4), names the client's files (tfcoop_link_p<seat>.txt, ...)
        M_ME = 28,         // phase 2 client -> host: int, our engine player number (net+0x200), once the game's session has one
-       M_ROSTER = 29 };   // phase 2 host -> clients: "<num> <seat> <name>\n" per player (the host first): names for the scripts
+       M_ROSTER = 29,     // phase 2 host -> clients: "<num> <seat> <name>\n" per player (the host first): names for the scripts
+       M_PSTATS = 30 };   // phase 2b host -> clients: another client's mission stats, "<seat>\n<name>\n<stats>" (the stats page)
 #define TFC_MAX_PEERS    3   // phase 2: clients on the host (4 players); a client has one peer, the host
 enum { R_NONE = 0, R_HOST = 1, R_CLIENT = 2 };
 #define TFC_PRE_HELLO_MAX  16384   // v19: before the handshake passes, nothing bigger than a hello is taken
@@ -924,6 +925,8 @@ typedef struct {
     char stats[800];          // M_STATS
 } Peer;
 static Peer g_peers[TFC_MAX_PEERS];
+// phase 2b client: the other clients' mission stats, as the host passes them on (M_PSTATS), by seat (2-4)
+static struct { char name[64]; char stats[800]; } g_ostats[5];
 static int g_cur;
 static int g_ljPeer = -1;   // phase 2: the peer joining our running mission (one at a time; -1 none)
 #define CUR (g_peers[g_cur])
@@ -1476,6 +1479,39 @@ static void WriteState(void)   // session thread; takes the lock itself
     Put(body, sizeof body, "upnpstate = %ld, upnpfail = %ld, ", (long)g_upnpState, (long)g_upnpFail);
     PutStr(body, sizeof body, "extip", g_upnpExt);
     PutStr(body, sizeof body, "mystats", S.myStats); PutStr(body, sizeof body, "pstats", S.pStats);
+    // phase 2b: every other player - the connections (host: each client; client: the host) with what they are doing,
+    // the host's roster (every player's engine number, seat, name), and every other player's mission stats
+    Put(body, sizeof body, "maxPlayers = %d, seat = %d, peers = { ", S.maxPlayers, S.role == R_NONE ? 0 : SeatOf(S.role, S.seat));
+    for (int i = 0; i < TFC_MAX_PEERS; i++) {
+        const Peer *q = &g_peers[i];
+        if (q->s == INVALID_SOCKET || !q->hello) continue;
+        Put(body, sizeof body, "{ "); PutStr(body, sizeof body, "n", q->name);
+        Put(body, sizeof body, "st = %d, pg = %s, ping = %d, seat = %d }, ", q->state, q->page ? "true" : "false", q->pingMs, S.role == R_HOST ? q->seat : 1);
+    }
+    Put(body, sizeof body, "}, roster = { ");
+    for (const char *ln = S.roster; ln && *ln; ) {
+        const char *e = strchr(ln, '\n'); size_t m = e ? (size_t)(e - ln) : strlen(ln);
+        char line[100]; if (m >= sizeof line) m = sizeof line - 1; memcpy(line, ln, m); line[m] = 0;
+        int num = 0, seat = 0, at = 0;
+        if (sscanf_s(line, "%d %d %n", &num, &seat, &at) >= 2 && at > 0) { Put(body, sizeof body, "{ num = %d, seat = %d, ", num, seat); PutStr(body, sizeof body, "n", line + at); Put(body, sizeof body, "}, "); }
+        ln = e ? e + 1 : NULL;
+    }
+    Put(body, sizeof body, "}, others = { ");
+    if (S.role == R_HOST) {
+        for (int i = 0; i < TFC_MAX_PEERS; i++) {
+            const Peer *q = &g_peers[i];
+            if (q->s == INVALID_SOCKET || !q->hello) continue;
+            Put(body, sizeof body, "{ "); PutStr(body, sizeof body, "n", q->name); PutStr(body, sizeof body, "s", q->stats);
+            Put(body, sizeof body, "live = { %d, %d, %d } }, ", q->live[0], q->live[1], q->live[2]);
+        }
+    } else if (S.role == R_CLIENT && S.peer) {
+        Put(body, sizeof body, "{ "); PutStr(body, sizeof body, "n", S.peerName); PutStr(body, sizeof body, "s", S.pStats); Put(body, sizeof body, "live = { 0, 0, 0 } }, ");
+        for (int k = 2; k <= 4; k++) {
+            if (!g_ostats[k].name[0] || k == S.seat) continue;
+            Put(body, sizeof body, "{ "); PutStr(body, sizeof body, "n", g_ostats[k].name); PutStr(body, sizeof body, "s", g_ostats[k].stats); Put(body, sizeof body, "live = { 0, 0, 0 } }, ");
+        }
+    }
+    Put(body, sizeof body, "}, ");
     Put(body, sizeof body, "plive = { %d, %d, %d }, ", S.pLive[0], S.pLive[1], S.pLive[2]);
     Put(body, sizeof body, "shopseq = %d, shoplog = { ", S.shopSeq);
     for (int i = 0; i < S.nShop; i++) { char q[300]; LuaStr(q, sizeof q, S.shopLog[i]); Put(body, sizeof body, "%s, ", q); }
@@ -1689,7 +1725,7 @@ static int MsgAllowed(int type, int peer, int role)
     if (!peer) return 0;
     switch (type) {
     case M_START_SAVE: case M_NOTE: case M_INFO: case M_SETTINGS: case M_FRESH:
-    case M_GEARLOAD: case M_END: case M_CFG: case M_RELOAD: case M_NETGO: case M_SEAT: case M_ROSTER:
+    case M_GEARLOAD: case M_END: case M_CFG: case M_RELOAD: case M_NETGO: case M_SEAT: case M_ROSTER: case M_PSTATS:
         return role == R_CLIENT;   // from the host
     case M_READY: case M_GEAR: case M_LOADFAIL: case M_ME:
         return role == R_HOST;     // from the client
@@ -2049,8 +2085,27 @@ static void HandleMsg(int type, const char *p, unsigned len)
         char t[800]; unsigned m = len < sizeof t - 1 ? len : (unsigned)sizeof t - 1;
         memcpy(t, p, m); t[m] = 0; CleanText(t);
         strcpy_s(CUR.stats, sizeof CUR.stats, t);
-        SesLock(); strcpy_s(S.pStats, sizeof S.pStats, t); S.dirty = 1; SesUnlock();   // (the stats page: 2 players; phase 2b shows everyone)
+        int host; SesLock(); strcpy_s(S.pStats, sizeof S.pStats, t); S.dirty = 1; host = S.role == R_HOST; SesUnlock();
         Log("session: %s's mission stats: %s", CUR.name, t);
+        if (host) {   // phase 2b: the other clients' stats pages show this player too
+            char r[1000]; _snprintf_s(r, sizeof r, _TRUNCATE, "%d\n%s\n%s", CUR.seat, CUR.name, t);
+            int from = g_cur; FOR_PEERS(if (g_cur != from) SendMsg(M_PSTATS, r, (unsigned)strlen(r)));
+        }
+        return;
+    }
+    if (type == M_PSTATS) {   // phase 2b client: another client's mission stats, from the host
+        char t[1000]; unsigned m = len < sizeof t - 1 ? len : (unsigned)sizeof t - 1;
+        memcpy(t, p, m); t[m] = 0;
+        char *n1 = strchr(t, '\n'), *n2 = n1 ? strchr(n1 + 1, '\n') : NULL;
+        int seat = atoi(t);
+        if (!n2 || seat < 2 || seat > 4) { Log("session: ERROR another player's stats refused"); return; }
+        *n1 = 0; *n2 = 0; CleanText(n1 + 1); CleanText(n2 + 1);
+        SesLock();
+        strncpy_s(g_ostats[seat].name, sizeof g_ostats[0].name, n1 + 1, _TRUNCATE);
+        strncpy_s(g_ostats[seat].stats, sizeof g_ostats[0].stats, n2 + 1, _TRUNCATE);
+        S.dirty = 1;
+        SesUnlock();
+        Log("session: %s's mission stats (passed on by the host)", n1 + 1);
         return;
     }
     if (type == M_LOOT && len >= 4) {   // v11: loot in the mission that just ended
@@ -2651,6 +2706,7 @@ static DWORD WINAPI SessionThread(LPVOID unused)
                           S.myStats[0] = 0; S.pStats[0] = 0;
                           S.partnerLoot = 0; S.lootToSend = 0;   // v18: the last mission's loot is spent; a late M_LOOT mustn't count twice
                           for (int i = 0; i < TFC_MAX_PEERS; i++) { g_peers[i].loot = 0; memset(g_peers[i].live, 0, sizeof g_peers[i].live); g_peers[i].stats[0] = 0; }
+                          memset(g_ostats, 0, sizeof g_ostats);   // phase 2b
                           ShareReread();         // v37: confirmLoad as the file says now (set by hand)
                           S.hostRestart = 0; }   // v38: the restart has happened
             if (S.peer && ingame) SesSet("playing", "In a co-op mission.");

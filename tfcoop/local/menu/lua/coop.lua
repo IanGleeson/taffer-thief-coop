@@ -407,15 +407,16 @@ end
 
 -- Settings rows cycle through their values.
 local CHOICES = {
-    onDeath = { { "endMission", "the mission fails (restart or load)" }, { "respawn", "come back after a while" }, { "watch", "watch the other player" } },
+    onDeath = { { "endMission", "the mission fails (restart or load)" }, { "respawn", "come back after a while" }, { "watch", "watch another player" } },
     respawnDelay = { { "5", "5 seconds" }, { "10", "10 seconds" }, { "20", "20 seconds" }, { "30", "30 seconds" }, { "60", "60 seconds" } },
-    respawnAt = { { "partner", "near the other player" }, { "start", "where the mission started" }, { "deathSpot", "where they fell" } },
+    respawnAt = { { "partner", "near another player" }, { "start", "where the mission started" }, { "deathSpot", "where they fell" } },
     watchView = { { "thirdPerson", "from behind them" }, { "firstPerson", "through their eyes" } },
-    gold = { { "own", "what they stole themselves" }, { "shared", "everything both players stole" }, { "split", "half of what both players stole" } },
+    gold = { { "own", "what they stole themselves" }, { "shared", "everything everyone stole" }, { "split", "an equal share of what everyone stole" } },
     shop = { { "separate", "each player has their own" }, { "shared", "shared: what one buys is gone for the other" } },
     upnp = { { "on", "yes, while hosting (UPnP)" }, { "off", "no" } },
     listing = { { "unlisted", "players you invite or give the code" }, { "listed", "anyone, in the open games list" } },   -- v29
     lateJoin = { { "ask", "yes, if you let them in" }, { "yes", "yes, straight in" }, { "no", "no, only between missions" } },   -- v42
+    maxPlayers = { { "2", "2" }, { "3", "3" }, { "4", "4" } },   -- phase 2b
     partnerMarker = { { "both", "name over them and an arrow" }, { "tag", "their name over them" }, { "arrow", "an arrow pointing their way" }, { "none", "nothing" } },
     partnerDistance = { { "on", "yes, in metres" }, { "off", "no" } },
     -- skins (written by make_skins.py)
@@ -649,44 +650,38 @@ end
 
 -- Pieces ------------------------------------------------------------------------------------------------
 
--- What the partner is doing, from their reported state.
-local function partner_state_text(st)
-    if not st.peer then
-        return ""
-    end
-    if st.pstate == 1 then
+-- What a player is doing, from their reported state (phase 2b: each connection's own).
+local function state_text(st, pstate, ppage)
+    if pstate == 1 then
         return "in the mission"
-    elseif st.pstate == 2 then
+    elseif pstate == 2 then
         return "in the game menu"
-    elseif st.pstate == 3 then
+    elseif pstate == 3 then
         return "in the briefing or the shop"
-    elseif st.pstate == 4 then
+    elseif pstate == 4 then
         return "loading the mission"
-    elseif st.pstate == 6 then
+    elseif pstate == 6 then
         return "watching the ending"
     elseif st.phase == "loading" or st.phase == "waiting" then
         return "loading"
-    elseif st.ppage then
+    elseif ppage then
         return "on the Co-op page"
     end
     return "in the menus"
 end
 
 -- The latency shown changes only when it moves noticeably, at most every 5 s: every change rebuilds the
--- players panel, and rebuilt text blinks for a frame.
-coop.ping_shown = -1
-coop.ping_at = -100
-local function ping_html(st)
-    if not st.peer then
-        return ""
+-- players panel, and rebuilt text blinks for a frame. Phase 2b: kept per player (key = their name).
+coop.ping_shown = {}
+coop.ping_at = {}
+local function ping_html(key, now)
+    now = now or -1
+    local shown = coop.ping_shown[key] or -1
+    if shown < 0 or now < 0 or (coop.ticks - (coop.ping_at[key] or -100) >= 20 and math.abs(now - shown) >= 15) then
+        coop.ping_shown[key] = now
+        coop.ping_at[key] = coop.ticks
     end
-    local now = st.ping or -1
-    local shown = coop.ping_shown
-    if shown < 0 or now < 0 or (coop.ticks - coop.ping_at >= 20 and math.abs(now - shown) >= 15) then
-        coop.ping_shown = now
-        coop.ping_at = coop.ticks
-    end
-    local ms = coop.ping_shown
+    local ms = coop.ping_shown[key]
     if ms < 0 then
         return '<span class="fair">...</span>'
     elseif ms < 100 then
@@ -719,7 +714,9 @@ local function link_text(st)
     return esc(t)
 end
 
--- Both players: icon, name, role, what they are doing, latency.
+-- Every player: icon, name, role, what they are doing, latency. Phase 2b: the host lists each client it is
+-- connected to; a client lists the host and, from the host's roster, the other clients (no state or ping: their
+-- connections are the host's).
 local function players_html(st)
     local me = st.myname
     if me == nil or me == "" then
@@ -733,16 +730,26 @@ local function players_html(st)
     if st.role == 1 or coop.mode == "host" then   -- v32: also in the moment before the proxy has started hosting
         my_icon, my_role = host_icon, "host"
     end
-    rows = rows .. '<coop_player>' .. my_icon .. '<coop_pname>' .. esc(me) .. ' (you)</coop_pname><coop_prole>'
-        .. my_role .. '</coop_prole><coop_pstate>on the Co-op page</coop_pstate><coop_pping></coop_pping></coop_player>'
+    local function row(icon, name, role, what, ping)
+        return '<coop_player>' .. icon .. '<coop_pname>' .. name .. '</coop_pname><coop_prole>' .. role
+            .. '</coop_prole><coop_pstate>' .. what .. '</coop_pstate><coop_pping>' .. ping .. '</coop_pping></coop_player>'
+    end
+    rows = rows .. row(my_icon, esc(me) .. " (you)", my_role, "on the Co-op page", "")
     if st.peer then
-        local icon, role = peer_icon, "joined"
-        if st.role == 2 then
-            icon, role = host_icon, "host"
+        for _, q in ipairs(st.peers or {}) do
+            local icon, role = peer_icon, "joined"
+            if st.role == 2 then
+                icon, role = host_icon, "host"
+            end
+            rows = rows .. row(icon, esc(q.n), role, state_text(st, q.st, q.pg), ping_html(q.n, q.ping))
         end
-        rows = rows .. '<coop_player>' .. icon .. '<coop_pname>' .. esc(st.peername) .. '</coop_pname><coop_prole>' .. role
-            .. '</coop_prole><coop_pstate>' .. partner_state_text(st) .. '</coop_pstate><coop_pping>' .. ping_html(st)
-            .. '</coop_pping></coop_player>'
+        if st.role == 2 then
+            for _, r in ipairs(st.roster or {}) do
+                if r.seat ~= 1 and r.seat ~= st.seat then
+                    rows = rows .. row(peer_icon, esc(r.n), "joined", "playing with the host", "")
+                end
+            end
+        end
     end   -- v32: no "waiting for a player" row: the status line says it
     return rows
 end
@@ -837,9 +844,9 @@ local function rules_html(onDeath, delay, at, gold, shop, host)
     if onDeath == "respawn" then
         death = "they come back after " .. tostring(delay) .. " seconds, " .. choice_label("respawnAt", at)
     elseif onDeath == "watch" then
-        death = "they watch the other player until the mission ends"
+        death = "they watch another player until the mission ends"
     else
-        death = "the mission fails for both (the host restarts or loads)"
+        death = "the mission fails for everyone (the host restarts or loads)"
     end
     local rows = { { "When a player dies", death } }
     if gold ~= nil and gold ~= "" then
@@ -1323,7 +1330,7 @@ function coop.refresh_settings(doc, st)
         rows = rows .. '<coop_rowfixed>' .. esc(label) .. '<coop_rowval>' .. esc(choice_label(key, value)) .. '</coop_rowval></coop_rowfixed>'
     end
     if st.role ~= 2 then   -- v19: two groups, so the host sees which lines are theirs to decide for both
-        rows = rows .. '<coop_heading>For both players (the host decides)</coop_heading>'
+        rows = rows .. '<coop_heading>For everyone (the host decides)</coop_heading>'
         row("onDeath", "When a player dies", st.onDeath)
         if st.onDeath == "respawn" then
             row("respawnDelay", "They come back after", st.respawnDelay)
@@ -1333,9 +1340,10 @@ function coop.refresh_settings(doc, st)
         row("shop", "The shop's stock", st.shop)
         row("upnp", "Ask the router to forward port " .. tostring(st.port), st.upnp or "off")
         row("lateJoin", "Players can join a running mission", st.lateJoin or "ask")   -- v42
+        row("maxPlayers", "Players in a game, you included", st.maxPlayers or 4)   -- phase 2b
         rows = rows .. '<coop_heading>Just for you</coop_heading>'
     else
-        rows = rows .. '<coop_heading>For both players (the host decides)</coop_heading>'
+        rows = rows .. '<coop_heading>For everyone (the host decides)</coop_heading>'
         local d, delay, at, gold, shop
         if st.hostsettings ~= nil and st.hostsettings ~= "" then
             d, delay, at, gold, shop = string.match(st.hostsettings, "^([^|]*)|([^|]*)|([^|]*)|?([^|]*)|?([^|]*)$")
@@ -1353,14 +1361,14 @@ function coop.refresh_settings(doc, st)
         end
         rows = rows .. '<coop_heading>Just for you</coop_heading>'
     end
-    row("watchView", "While dead, watch the other player", st.watchView)
-    row("partnerMarker", "Show where the other player is", st.partnerMarker or "both")
+    row("watchView", "While dead, watch another player", st.watchView)
+    row("partnerMarker", "Show where the other players are", st.partnerMarker or "both")
     row("partnerDistance", "Show how far away they are", st.partnerDistance or "on")
     -- v17: the outfit and its colour (a colour the outfit doesn't take shows as "Original colours")
     local skin, colour = "garrett", "original"
     for _, c in ipairs(CHOICES.skin) do if c[1] == st.skin then skin = c[1] end end
     for _, c in ipairs(CHOICES.skin_colours[skin] or {}) do if c == st.colour then colour = c end end
-    row("skin", "How you look to the other player", skin)
+    row("skin", "How you look to the other players", skin)
     row("colour", "Colour", colour)
     local help = "Click a line to change it. Changes apply from the next mission."
     if st.role == 2 then

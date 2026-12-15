@@ -2,6 +2,8 @@
 # usage: mpn_run.ps1 <tag> [n=3|4] [quiet] [wait=N] [menu] [test=<name>]
 #   menu (phase 2): the session through the Co-op pages instead: the host hosts, each copy joins with the address and the
 #   host's join key, the host loads File 6 from the page (its save goes to every client). test=<name>: another driven test.
+#   pages (with menu): pictures of every copy's Co-op page once all have joined, and the host's Settings page.
+#   stats (with menu test=win): once the host wins, View Stats on every copy and a picture of each stats page.
 #   The host (Steam launch) runs net_host, every other copy (started from the exe) net_client 127.0.0.1:5069, then
 #   each copy loads File 6 itself. test=nplayers (tests\zz_coop_tests.nut): engine player 2 walks, 3 steps aside,
 #   each copy logs every player's object + position and three guards to its proxy log ("np t..." lines).
@@ -28,6 +30,18 @@ function OpenCoop([int]$id) {
   $mark = tgLogSize "tfcoop_$id.log"
   KeyP $id up 3; KeyP $id down 3; KeyP $id enter
   WaitLog $id $mark 'session: page key' 5 'co-op page' | Out-Null; Start-Sleep -Milliseconds 300
+}
+function DebriefStats([int]$id) {   # as coop_run.ps1: Enter only on a highlighted middle button
+  for ($k = 0; $k -lt 6; $k++) {
+    $old = $env:TG_PID; $env:TG_PID = "$id"
+    try { $n = tgBox 505 590 785 630 'green' } finally { $env:TG_PID = $old }
+    if ($n -gt 340) { KeyP $id enter; "  (debrief $id`: View Stats highlighted, Enter)"; return }
+    $old = $env:TG_PID; $env:TG_PID = "$id"
+    try { $c = tgBox 795 590 1075 630 'green' } finally { $env:TG_PID = $old }
+    if ($c -gt 340) { KeyP $id left 1 } else { KeyP $id right 1 }
+    Start-Sleep -Milliseconds 300
+  }
+  "  (debrief $id`: View Stats never highlighted)"
 }
 function WaitLog([int]$id, [long]$mark, [string]$re, [double]$secs, [string]$what) {
   $sw = [Diagnostics.Stopwatch]::StartNew(); $ln = tgWaitLog "tfcoop_$id.log" $re $secs $mark
@@ -92,6 +106,13 @@ try {
     }
   }
   Shot $A 'menu_host'
+  if ($menu -and ($args -contains 'pages')) {
+    Start-Sleep -Seconds 2   # the pages take the roster and pings
+    $i = 0; foreach ($id in $pids) { Shot $id "page_$i"; $i++ }
+    "--- host: Settings, then back"
+    KeyP $A 150 2; KeyP $A 1C; Start-Sleep -Seconds 1; Shot $A 'host_settings'
+    KeyP $A 01; Start-Sleep -Seconds 1
+  }
   if ($menu) {
     "--- host: Load Game > File 6 (sent to every client)"
     KeyP $A 1C; Start-Sleep -Milliseconds 300
@@ -104,6 +125,13 @@ try {
   foreach ($id in $pids) { WaitLog $id 0 'hook: synch done' 40 "$id synch done" }
   Start-Sleep -Seconds 3
   $i = 0; foreach ($id in $pids) { Shot $id "in_$i"; $i++ }
+  if ($args -contains 'stats') {
+    WaitLog $A 0 'told the clients the mission ended' 60 'host won' | Out-Host
+    Start-Sleep -Seconds 4
+    foreach ($id in $pids) { DebriefStats $id | Out-Host }
+    Start-Sleep -Seconds 6
+    $i = 0; foreach ($id in $pids) { Shot $id "stats_$i"; $i++ }
+  }
   for ($s = 10; $s -le $wait; $s += 10) {
     Start-Sleep -Seconds 10
     $i = 0; foreach ($id in $pids) { Shot $id "t$s`_$i"; $i++ }

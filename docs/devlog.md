@@ -4,6 +4,12 @@ The working notes behind the mod: what each version does, how it was tested and 
 
 ## Status by step
 
+### Four players, phase 2b: the menus and the other mods (15 December 2026)
+
+**Seen in pictures (runs pg1 = 3 copies, pg2 = 2 copies: `mpn_run.ps1 <tag> n=3|2 menu quiet pages stats test=win`).** Co-op page: a row per player (the host lists each client with its state and ping; a client lists the host and, from the roster, the other clients as "playing with the host"). Settings: the host's new row "Players in a game, you included" (2/3/4, `maxPlayers`), wording for any number ("For everyone (the host decides)", "watch another player", gold "an equal share of what everyone stole"); the rules line "the mission fails for everyone". Stats page: You, a column per other player, Together (columns 230 / 190 / 160 dp for 1 / 2 / 3 others); a client's columns for the other clients come through the host (M_PSTATS "<seat>\n<name>\n<stats>", kept by seat). State file: maxPlayers, seat, peers (n, st, pg, ping, seat), roster (num, seat, n), others (n, s, live). Two players look as before. No Lua or RmlUi warnings.
+
+Other mods (mods-src, branch four-players): _shared tp_net.nut `TPNet.Others()` / `IsOther()` / `Num(av)` / `Twin(id, arch, from)` / `TwinSet`; Blessed Oil, Flash Mines, Grave Dust (the pouch user's avatar rides with TPGraveDustRemote), Smoke Bombs: every other player; Decoy Bell, Flare Arrows, Smoke Bombs, Vine Arrows, Rope Upgrades, Sleep Darts: twins by shooter. Not run in game yet with 3+ players (built and syntax-checked). Grave Dust's dusted entry kept over a load is still one other player's.
+
 ### Four players, phase 2a: the session takes up to three clients (proxy, protocol 8; 15 December 2026)
 
 **Works through the Co-op page with 3 and 4 copies (runs pm1, pm2 = `mpn_run.ps1 <tag> n=3|4 menu quiet`) and in the 2-player regression (p2a join + name tag, p2c combat through the page: credits reach the client by number, p2d rejoin, p2e reload / quick load / restart, p2f win + next mission with the client's own shop).** Design: analysis/four-players.md, "Phase 2 design".

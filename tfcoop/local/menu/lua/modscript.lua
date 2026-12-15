@@ -113,10 +113,14 @@ local function partner_name(st)
     end
     return "the other player"
 end
+-- phase 2b: "is" for one name, "are" for several ("Player 2 and Player 3")
+local function partner_is(st)
+    return (st ~= nil and string.find(tostring(st.peername or ""), " and ", 1, true) ~= nil) and "are" or "is"
+end
 
 function tfcoop.reload_ask(slot, st)
     if st.reloading == true then
-        tfcoop.refuse("A load for both players is already under way.")
+        tfcoop.refuse("A load for everyone is already under way.")
         return
     end
     tfcoop.reload_slot = slot
@@ -498,7 +502,7 @@ if not tfcoop.wrapped and thief ~= nil then
         local on, st = tfcoop.in_session()
         if on then
             if st.role == 1 and (st.synching == true or st.joining == true) then   -- v37: our mission waits for the partner to load it; v42: or a player joins it
-                tfcoop.refuse("Wait until " .. partner_name(st) .. " is in the mission, then load.")
+                tfcoop.refuse("Wait until " .. partner_name(st) .. " " .. partner_is(st) .. " in the mission, then load.")
             elseif st.role == 1 and st.ingame ~= true then
                 tfcoop.host_start("save:" .. tostring(slot), "save", slot)
             elseif st.role == 1 then
@@ -593,8 +597,8 @@ if not tfcoop.wrapped and thief ~= nil then
         local on, st = tfcoop.in_session()
         if on and st.role == 1 and (st.reloading == true or st.synching == true or st.joining == true) then
             kex.close_dialog()
-            tfcoop.refuse(st.reloading == true and "A load for both players is already under way."
-                          or "Wait until " .. partner_name(st) .. " is in the mission, then restart.")
+            tfcoop.refuse(st.reloading == true and "A load for everyone is already under way."
+                          or "Wait until " .. partner_name(st) .. " " .. partner_is(st) .. " in the mission, then restart.")
             return
         end
         if on and st.ingame == true then
@@ -786,52 +790,82 @@ local function gold_mode(st)
     return (g ~= nil and g ~= "") and g or "own"
 end
 
-local VAL = ' style="width: 230dp;"'
 local SUB = ' style="font-size: 13pt; color: #b8b0a0;"'
 
+-- Phase 2b: You, every other player, and Together. st.others = every other player's name, mission stats and (on the
+-- host) live loot; a player whose numbers haven't come shows "..." (or "-" once they left or we stopped waiting).
+-- The columns narrow as players are added.
 function tfcoop.stats_rml(st, waited)
     local me = tfcoop.stats_parse(st.mystats)
     if me == nil then
         return nil
     end
-    local p = tfcoop.stats_parse(st.pstats)
-    local pname = (st.peername ~= nil and st.peername ~= "") and st.peername or "Partner"
-    local left = (p == nil) and ((not st.peer) or st.ppage == true)   -- gone, or back on the Co-op page already
-    local live = st.plive or { 0, 0, 0 }
-    local function pv(k, f)
-        if p == nil then
-            if k == "loot" and (live[1] + live[2] + live[3]) > 0 then
-                return tostring(live[1] + live[2] + live[3])
-            end
-            return (left or waited) and "-" or "..."
-        end
-        return f and f(p[k] or 0) or tostring(p[k] or 0)
+    local others = {}
+    for _, o in ipairs(st.others or {}) do
+        others[#others + 1] = { name = (o.n ~= nil and o.n ~= "") and o.n or "Partner", p = tfcoop.stats_parse(o.s), live = o.live or { 0, 0, 0 } }
     end
+    if #others == 0 and st.pstats ~= nil and st.pstats ~= "" then   -- they left, their numbers kept (the session's last)
+        others[1] = { name = (st.peername ~= nil and st.peername ~= "") and st.peername or "Partner", p = tfcoop.stats_parse(st.pstats), live = { 0, 0, 0 } }
+    end
+    if #others == 0 then
+        others[1] = { name = (st.peername ~= nil and st.peername ~= "") and st.peername or "Partner", p = nil, live = { 0, 0, 0 } }
+    end
+    for _, o in ipairs(others) do   -- gone, or back on the Co-op page already
+        local here = false
+        for _, q in ipairs(st.peers or {}) do
+            if q.n == o.name then here = not q.pg end
+        end
+        if st.role == 2 and st.peer then here = true end   -- a client only sees the host's connection
+        o.left = (o.p == nil) and not here
+    end
+    local VAL = ' style="width: ' .. ((#others <= 1) and 230 or (#others == 2) and 190 or 160) .. 'dp;"'
     local function yn(v) return (v or 0) ~= 0 and "Yes" or "No" end
     local function n(t, k) return (t ~= nil) and (t[k] or 0) or 0 end
-    local ploot = (p ~= nil) and n(p, "loot") or (live[1] + live[2] + live[3])
-    local function sum(k) return n(me, k) + n(p, k) end
+    local function lootOf(o) return (o.p ~= nil) and n(o.p, "loot") or (o.live[1] + o.live[2] + o.live[3]) end
+    local function pv(o, k, f)
+        if o.p == nil then
+            if k == "loot" and lootOf(o) > 0 then
+                return tostring(lootOf(o))
+            end
+            return (o.left or waited) and "-" or "..."
+        end
+        return f and f(o.p[k] or 0) or tostring(o.p[k] or 0)
+    end
+    local function sum(k)
+        local t = n(me, k)
+        for _, o in ipairs(others) do t = t + n(o.p, k) end
+        return t
+    end
     local rows = {}
-    local function row(label, mine, theirs, together, extra)
-        rows[#rows + 1] = "<tr" .. (extra or "") .. "><td>" .. label .. "</td><td" .. VAL .. ">" .. mine .. "</td><td" .. VAL .. ">"
-            .. theirs .. "</td><td" .. VAL .. ">" .. (together or "") .. "</td></tr>"
+    local function row(label, mine, theirs, together, extra)   -- theirs: one value per other player
+        local cells = ""
+        for _, v in ipairs(theirs) do cells = cells .. "<td" .. VAL .. ">" .. v .. "</td>" end
+        rows[#rows + 1] = "<tr" .. (extra or "") .. "><td>" .. label .. "</td><td" .. VAL .. ">" .. mine .. "</td>" .. cells
+            .. "<td" .. VAL .. ">" .. (together or "") .. "</td></tr>"
     end
+    local function each(f) local t = {} for _, o in ipairs(others) do t[#t + 1] = f(o) end return t end
+    local function blank() return each(function() return "" end) end
     local function count(label, k)
-        row(label, tostring(n(me, k)), pv(k), tostring(sum(k)))
+        row(label, tostring(n(me, k)), each(function(o) return pv(o, k) end), tostring(sum(k)))
     end
-    row("Completion Time", hms(me.time), pv("time", hms), "")
-    row("Detected?", yn(me.det), pv("det", yn), yn(sum("det")))
+    row("Completion Time", hms(me.time), each(function(o) return pv(o, "time", hms) end), "")
+    row("Detected?", yn(me.det), each(function(o) return pv(o, "det", yn) end), yn(sum("det")))
     local avail = n(me, "avail")
-    if p ~= nil and n(p, "avail") > 0 and (avail == 0 or p.avail < avail) then
-        avail = p.avail   -- both copies count the same mission; the smaller one has nothing extra in it
+    for _, o in ipairs(others) do   -- every copy counts the same mission; the smallest has nothing extra in it
+        if o.p ~= nil and n(o.p, "avail") > 0 and (avail == 0 or o.p.avail < avail) then avail = o.p.avail end
     end
-    row("Loot Collected", tostring(n(me, "loot")), pv("loot"), string.format("%d / %d", n(me, "loot") + ploot, avail))
+    local allLoot = n(me, "loot")
+    for _, o in ipairs(others) do allLoot = allLoot + lootOf(o) end
+    row("Loot Collected", tostring(n(me, "loot")), each(function(o) return pv(o, "loot") end), string.format("%d / %d", allLoot, avail))
     local function ggg(a, b, c) return string.format("%d / %d / %d", a, b, c) end
-    local pg = (p ~= nil) and { n(p, "lg"), n(p, "lgm"), n(p, "lgd") } or live
-    row("&nbsp;&nbsp;Gold / Gems / Goods", ggg(n(me, "lg"), n(me, "lgm"), n(me, "lgd")),
-        ((p ~= nil) or (live[1] + live[2] + live[3]) > 0) and ggg(pg[1], pg[2], pg[3]) or "",
-        ggg(n(me, "lg") + pg[1], n(me, "lgm") + pg[2], n(me, "lgd") + pg[3]), SUB)
-    row("Pockets Picked", tostring(n(me, "pok")), pv("pok"), string.format("%d / %d", sum("pok"), n(me, "pcnt")))
+    local tg = { n(me, "lg"), n(me, "lgm"), n(me, "lgd") }
+    local kinds = each(function(o)
+        local g = (o.p ~= nil) and { n(o.p, "lg"), n(o.p, "lgm"), n(o.p, "lgd") } or o.live
+        for i = 1, 3 do tg[i] = tg[i] + g[i] end
+        return ((o.p ~= nil) or (g[1] + g[2] + g[3]) > 0) and ggg(g[1], g[2], g[3]) or ""
+    end)
+    row("&nbsp;&nbsp;Gold / Gems / Goods", ggg(n(me, "lg"), n(me, "lgm"), n(me, "lgd")), kinds, ggg(tg[1], tg[2], tg[3]), SUB)
+    row("Pockets Picked", tostring(n(me, "pok")), each(function(o) return pv(o, "pok") end), string.format("%d / %d", sum("pok"), n(me, "pcnt")))
     count("Locks Picked", "lock")
     count("Backstabs", "bs")
     count("Knockouts", "ko")
@@ -842,27 +876,34 @@ function tfcoop.stats_rml(st, waited)
     count("Kills", "kill")
     count("Innocent Kills", "inn")
     local bodies = n(me, "body")
-    if n(p, "body") > bodies then
-        bodies = p.body   -- the guards live on the host's copy, so that is where bodies get found
+    for _, o in ipairs(others) do   -- the guards live on the host's copy, so that is where bodies get found
+        if n(o.p, "body") > bodies then bodies = o.p.body end
     end
-    row("Bodies Discovered", "", "", tostring(bodies))
+    row("Bodies Discovered", "", blank(), tostring(bodies))
     if n(me, "done") ~= 0 then
         local mode = gold_mode(st)
         local money, how = n(me, "loot"), "what you stole yourself"
         if mode == "shared" then
-            money, how = n(me, "loot") + ploot, "everything you both stole"
+            money, how = allLoot, (#others == 1) and "everything you both stole" or "everything you all stole"
         elseif mode == "split" then
-            money, how = math.floor((n(me, "loot") + ploot) / 2), "half of what you both stole"
+            money = math.floor(allLoot / (#others + 1))
+            how = (#others == 1) and "half of what you both stole" or "an equal share of what you all stole"
         end
-        row("Your shop money", tostring(money), "", "<span" .. SUB .. ">" .. how .. "</span>")
+        row("Your shop money", tostring(money), blank(), "<span" .. SUB .. ">" .. how .. "</span>")
     end
-    if p == nil then
-        local note = left and (esc(pname) .. " left before the mission ended.")
-            or (waited and ("No stats from " .. esc(pname) .. ".") or ("Waiting for " .. esc(pname) .. "'s stats..."))
-        row(note, "", "", "", SUB)
+    local complete = true
+    for _, o in ipairs(others) do
+        if o.p == nil then
+            local note = o.left and (esc(o.name) .. " left before the mission ended.")
+                or (waited and ("No stats from " .. esc(o.name) .. ".") or ("Waiting for " .. esc(o.name) .. "'s stats..."))
+            row(note, "", blank(), "", SUB)
+            if not o.left then complete = false end
+        end
     end
+    local head = ""
+    for _, o in ipairs(others) do head = head .. "<td" .. VAL .. ">" .. esc(o.name) .. "</td>" end
     local h = '<stat_header>Mission Stats</stat_header><stat_table style="font-size: 16pt;"><thead><tr><td></td><td' .. VAL
-        .. ">You</td><td" .. VAL .. ">" .. esc(pname) .. "</td><td" .. VAL .. ">Together</td></tr></thead><tbody>"
+        .. ">You</td>" .. head .. "<td" .. VAL .. ">Together</td></tr></thead><tbody>"
         .. table.concat(rows) .. "</tbody></stat_table>"
 
     -- this player's campaign (the host's without the stand-ins)
@@ -872,7 +913,7 @@ function tfcoop.stats_rml(st, waited)
         .. "<tr><td>Campaign Damage Dealt</td><td>" .. tostring(n(me, "cdd")) .. "</td></tr>"
         .. "<tr><td>Campaign Damage Taken</td><td>" .. tostring(n(me, "cdt")) .. "</td></tr>"
         .. "</tbody></stat_table>"
-    return h, p ~= nil or left
+    return h, complete
 end
 
 -- (Re)draw the page from the state file; only when something changed (new text blinks for a frame).
