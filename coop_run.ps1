@@ -270,6 +270,11 @@ try {
     if ($burst) { Burst $B 'joinburst_' }   # v39: pictures every ~0.1 s after Join
     Start-Sleep -Milliseconds 500
     Shot $B 'client_form'
+    if ($args -contains 'tabs') {   # v43: PgDn through Join Game's four tabs (back to the first), a picture of each
+      if ($args -contains 'openlist') { WaitLog $B 0 'open games search: [1-9]\d* found' 30 'client found a game' }
+      Start-Sleep -Seconds 2
+      for ($k = 1; $k -le 4; $k++) { KeyP $B 151; Start-Sleep -Milliseconds 1500; Shot $B "client_tab$k" }
+    }
     if ($args -contains 'emptyjoin') {   # v32: Enter with nothing typed: the red notice line
       KeyP $B enter; Start-Sleep -Milliseconds 700; Shot $B 'client_empty'
     }
@@ -308,22 +313,25 @@ try {
       KeyP $A enter; Start-Sleep -Milliseconds 800; Shot $A 'host_stayed'
     }
     if ($args -contains 'clientsettings') {   # v19: the client's Settings page (the host's lines greyed)
-      "--- client: Settings (first button), then back"
-      KeyP $B 1C; Start-Sleep -Seconds 1; Shot $B 'client_settings'
+      "--- client: Settings (S), Lobby Rules tab (PgUp), then back"
+      KeyP $B 1F; Start-Sleep -Seconds 1; Shot $B 'client_settings'
+      KeyP $B 149; Start-Sleep -Milliseconds 800; Shot $B 'client_settings_rules'
       KeyP $B 01; Start-Sleep -Seconds 1
     }
     if ($args -contains 'pages') {
       "--- host: Settings, change the first line, back"
-      KeyP $A 150 2; KeyP $A 1C; Start-Sleep -Seconds 1          # Load Game, New Game, Settings
+      KeyP $A 1F; Start-Sleep -Seconds 1                          # v43: S opens Settings (Lobby Rules, first row focused)
       Shot $A 'host_settings'
-      if ($args -contains 'skinpage') {   # v17: Tab to the skin row (9th since the UPnP row), Enter twice: the picture follows the choice
-        KeyP $A 0F 9; Start-Sleep -Milliseconds 400; Shot $A 'host_skin0'
+      if ($args -contains 'skinpage') {   # v43: PgDn to Your Thief (Outfit focused), Enter twice: the picture follows the choice
+        KeyP $A 151; Start-Sleep -Milliseconds 600; Shot $A 'host_skin0'
         KeyP $A 1C; Start-Sleep -Milliseconds 900; Shot $A 'host_skin1'
         KeyP $A 1C; Start-Sleep -Milliseconds 900; Shot $A 'host_skin2'
         KeyP $A 0F 1; KeyP $A 1C; Start-Sleep -Milliseconds 900; Shot $A 'host_colour1'   # Tab to Colour, Enter
         KeyP $A 1C; Start-Sleep -Milliseconds 900; Shot $A 'host_colour2'
       } else {
-      KeyP $A 0F 1; KeyP $A 1C; Start-Sleep -Milliseconds 800     # Tab to the first line, Enter cycles it
+      KeyP $A 1C; Start-Sleep -Milliseconds 1500; Shot $A 'host_settings_enter'   # Enter cycles the focused first line
+      KeyP $A '14D'; Start-Sleep -Milliseconds 1500; Shot $A 'host_settings_right'   # Right: the next value again
+      KeyP $A '14B'; KeyP $A '14B'; Start-Sleep -Milliseconds 800     # Left twice: back to where it was
       }
       Shot $A 'host_settings2'
       KeyP $A 01; Start-Sleep -Seconds 1                           # Esc: back to the host view

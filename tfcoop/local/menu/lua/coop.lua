@@ -368,11 +368,16 @@ function coop.connect()
     coop.refresh()
 end
 
--- v18: Enter in the code/address field connects
+-- v18: Enter in the code/address field connects. v43: the text box keeps PageUp/PageDown (and the shoulder buttons) to
+-- itself, so the tabs are switched here too
 function coop.addr_keydown(ev)
     local key = ev.parameters["key_identifier"]
-    if key == rmlui.key_identifier["RETURN"] or key == rmlui.key_identifier["NUMPADENTER"] then
+    local K = rmlui.key_identifier
+    if key == K["RETURN"] or key == K["NUMPADENTER"] then
         coop.connect()
+    elseif key == K["PRIOR"] or key == K["NEXT"] or key == K["JOY_LEFTSHOULDER"] or key == K["JOY_RIGHTSHOULDER"] then
+        ev:StopPropagation()   -- (the page's own handler would switch a second time if it hears it as well)
+        coop.on_keydown(ev)
     end
 end
 
@@ -840,7 +845,9 @@ function coop.on_keydown(ev)
         end
         return
     end
-    if coop.view == "join" and key == K["F5"] then
+    if coop.view == "lobby" and (key == K["S"] or key == K["JOY_FACE_UP"]) then
+        coop.settings(tfcoop.state ~= nil and tfcoop.state.role == 2 and "thief" or "rules")
+    elseif coop.view == "join" and key == K["F5"] then
         coop.refresh_open()
     elseif coop.view == "settings" and coop.focus_key ~= nil and (key == K["LEFT"] or key == K["RIGHT"]) then
         coop.cycle(coop.focus_key, key == K["LEFT"] and -1 or 1)
@@ -1308,6 +1315,7 @@ local function apply_view(doc, view)
     set_html(doc, "coop_backlabel", BACK_LABEL[view])
     show(doc, "coop_tabhint", view == "join" or view == "settings")
     show(doc, "coop_refhint", view == "join")
+    show(doc, "coop_sethint", view == "lobby")
     if view == "hub" then
         coop.last_buttons = nil   -- built again (and focused) by the hub view
     end
@@ -1723,21 +1731,18 @@ local function settings_view(doc, st)
         elseif key == "upnp" then value = value or "off" elseif key == "listing" then value = value or "unlisted" end
         local fixed = client and coop.stab == "rules"
         if fixed then value = hs[key] end
+        -- the respawn rows only with Respawn chosen (as before); a host's line a client doesn't have is left out
         local respawn_only = (key == "respawnDelay" or key == "respawnAt")
-        local dead = respawn_only and ((fixed and hs.onDeath or st.onDeath) ~= "respawn")
-        if fixed and (value == nil or value == "") then
-            -- the host's line we don't have (join in progress, max players, who can join): left out
-        else
-            local label = choice_label(key, value)
-            if key == "respawnDelay" and dead then label = "Only with Respawn" end
-            if key == "respawnAt" and dead then label = "Only with Respawn" end
-            local off = fixed or dead
-            if off then
-                rows = rows .. '<coop_srow class="off" onfocus="coop.set_focus(\'' .. key .. '\')">' .. esc(SETTING_NAME[key])
-                    .. '<coop_sval><coop_arr>‹</coop_arr>' .. esc(label) .. '<coop_arr>›</coop_arr></coop_sval></coop_srow>'
+        local hidden = respawn_only and ((fixed and hs.onDeath or st.onDeath) ~= "respawn")
+        if not hidden and not (fixed and (value == nil or value == "")) then
+            -- (RmlUi drops bare text in a flex box: every piece of text has its own element)
+            local inner = '<coop_slabel>' .. esc(SETTING_NAME[key]) .. '</coop_slabel><coop_sval><coop_arr>‹</coop_arr><coop_svtext>'
+                .. esc(choice_label(key, value)) .. '</coop_svtext><coop_arr>›</coop_arr></coop_sval>'
+            if fixed then
+                rows = rows .. '<coop_srow class="off" onfocus="coop.set_focus(\'' .. key .. '\')">' .. inner .. '</coop_srow>'
             else
                 rows = rows .. '<coop_srow id="coop_row_' .. key .. '" onfocus="coop.set_focus(\'' .. key .. '\')" onclick="coop.cycle(\'' .. key .. '\', 1)">'
-                    .. esc(SETTING_NAME[key]) .. '<coop_sval><coop_arr>‹</coop_arr>' .. esc(label) .. '<coop_arr>›</coop_arr></coop_sval></coop_srow>'
+                    .. inner .. '</coop_srow>'
             end
         end
     end

@@ -134,6 +134,11 @@
                 <kex_cicon oumm="hide" value="ijsb_bumper_right"/>
                 Switch Tab
             </menu_action>
+            <menu_action id="coop_sethint" class="hidden" onclick="coop.settings()">
+                <kex_cicon value="kscan_s"/>
+                <kex_cicon oumm="hide" value="ijsb_face_up"/>
+                Settings
+            </menu_action>
             <menu_action id="coop_refhint" class="hidden" onclick="coop.refresh_open()">
                 <kex_cicon value="kscan_f5"/>
                 Refresh

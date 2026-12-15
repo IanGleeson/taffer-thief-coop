@@ -808,9 +808,10 @@ coop_act.a3 { left: 1236dp; width: 231dp; }
 
 /* ---- Settings rows (the Options page's own row style) ------------------------------------------------------- */
 
+/* eight rows fit (Lobby Rules with Respawn: 64 + 8 x 80), then the help line */
 coop_setrows {
     display: block;
-    height: 640dp;
+    height: 708dp;
     overflow-y: auto;
 }
 
@@ -835,7 +836,7 @@ coop_srow {
     align-items: center;
     width: 1192dp;
     height: 74dp;
-    margin: 0dp 13dp 12dp 13dp;
+    margin: 0dp 13dp 6dp 13dp;
     padding: 0dp 32dp;
     box-sizing: border-box;
     border: 1dp black;
@@ -869,6 +870,10 @@ coop_sval {
 
 coop_srow.off coop_sval { color: var(--disabled-color); }
 
+coop_slabel, coop_svtext {
+    display: block;
+}
+
 coop_arr {
     display: block;
     width: 30dp;
@@ -883,8 +888,8 @@ coop_srow.off coop_arr { color: #3a3a36; }
 coop_sethelp {
     display: block;
     width: 1192dp;
-    min-height: 96dp;
-    margin: 12dp 13dp 0dp 13dp;
+    min-height: 64dp;
+    margin: 8dp 13dp 0dp 13dp;
     padding: 0dp 32dp;
     box-sizing: border-box;
     font-family: var(--alt-font-family);
