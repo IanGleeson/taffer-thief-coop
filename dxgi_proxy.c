@@ -3910,6 +3910,24 @@ static void __cdecl NetMsgFromHook(void *msg, void *data, unsigned long long siz
     g_msgFrom = from;
 }
 
+// Client shop names (4-player batch, user-reported): cObjectNetworking::IsProxy (RVA_OBJNET_ISPROXY) answers "proxy"
+// for EVERY archetype (obj < 0) on a client in a network game, and cStoredProperty::Set (0x4CE440 in 1.1.7314) then
+// only forwards a change to the host and never sets it here. In a mission that is harmless (the archetypes come with
+// the host's save), but the client's own briefing and shop run in its own copy of the next mission: the mods' names,
+// descriptions, prices and models set on their archetypes at load were dropped (blank shop rows, skull icons, tip
+// scrolls named "Scroll"). Until this copy has synched into the host's mission, an archetype isn't a proxy here: the
+// change is set locally, and HostedHere (still false) keeps it from being broadcast. That world is replaced by the
+// host's mission right after the shop.
+static volatile long g_archLocalLogs;
+static const unsigned char ISPROXY_BYTES[5] = { 0x48, 0x89, 0x5C, 0x24, 0x08 };   // mov [rsp+8],rbx
+static int __cdecl IsProxyGate(void *objnet, int obj)   // 1: IsProxy returns false (the trampoline's "use result" 3)
+{
+    (void)objnet;
+    if (obj >= 0 || SesRole() != 2 || *(volatile int *)(g_img + RVA_SYNCH_DONE)) return 0;
+    if (InterlockedIncrement(&g_archLocalLogs) == 1) Log("net: archetype changes are set here until the synch (client's own briefing and shop; first: %d)", obj);
+    return 1;
+}
+
 // (3) forwarded damage: blame the sender's avatar instead of nobody
 static int __cdecl DmgNetRecv(int victim, int culprit, void *dmg)
 {
@@ -4365,6 +4383,7 @@ static void InstallCombat(unsigned char *img)   // DllMain, co-op on
     int c = EntryDetour(img + RVA_DMG_NETRECV, DMGR_BYTES, (void *)DmgNetRecv, 0, 2, "combat (forwarded damage)");
     int g = EntryDetour(img + RVA_NETMSG_HANDLE, NMH_BYTES, (void *)NetMsgFromHook, 0, 0, "combat (message sender)");   // 4-player review
     Log("combat: message sender hook %d", g);
+    Log("net: client archetype gate %d", EntryDetour(img + RVA_OBJNET_ISPROXY, ISPROXY_BYTES, (void *)IsProxyGate, 0, 3, "net (archetype proxy)"));
     int d = EntryDetour(img + RVA_KO_REACTION, KOR_BYTES, (void *)KoReactionHook, 0, 0, "combat (knockout)");
     int e = EntryDetour(img + RVA_DMG_EVENT, DEV_BYTES, (void *)DmgEventHook, 0, 0, "combat (damage events)");
     int f = EntryDetour(img + RVA_SNEAK_FILTER, SNEAK_BYTES, (void *)SneakHook, 0, 0, "combat (sneak attack)");

@@ -266,7 +266,11 @@ try {
     foreach ($o in @($pids[1..($pids.Count - 1)]) + @($A)) { DebriefContinue $o; Start-Sleep -Milliseconds 800 }
     $mk = Marks
     $j = 1; foreach ($o in $pids[1..($pids.Count - 1)]) { "--- copy $o`: its briefing and shop, buys, Play"; ClientShopPlay $o "next_c$j"; $j++ }
-    "--- host: its briefing, Play"; $r = TgP $A toplay; "  host: $r"
+    if ($args -contains 'hostshop') {   # the host's own shop too (a picture), then Play
+      "--- host: its briefing and shop (picture), Play"
+      TgP $A toobj | Out-Null; KeyP $A enter; Start-Sleep -Milliseconds 1500; Shot $A 'next_host_shop'
+      KeyP $A esc; Start-Sleep -Milliseconds 800; KeyP $A right 3; KeyP $A enter; $r = TgP $A waitplay 60; "  host: $r"
+    } else { "--- host: its briefing, Play"; $r = TgP $A toplay; "  host: $r" }
     foreach ($o in $pids[1..($pids.Count - 1)]) { WaitLog $o $mk[$o] 'kit: .* own values restored' 60 "$o host's start loaded, own values back" }
     foreach ($o in $pids) { WaitLog $o $mk[$o] 'hook: synch done' 90 "$o synched in the next mission" }
     foreach ($o in $pids[1..($pids.Count - 1)]) { "  $o " + (((CoopLog $o) -split "`n" | Select-String 'kit: own gear' | Select-Object -Last 1).Line) }

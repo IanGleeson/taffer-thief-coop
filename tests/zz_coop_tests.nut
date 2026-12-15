@@ -94,7 +94,24 @@ function TfcTestMarkWorld(when)   // v19: the test item lookups are two more ful
     if ("TFC_TEST" in getroottable()) TfcNetLog("net: test item " + when + " marking: " + TfcDescribe(TfcTestItem()));
 }
 
-function TfcTestShopMoney() { if ("TFC_TEST" in getroottable()) TfcStoreList(); }
+function TfcTestShopMoney() { if ("TFC_TEST" in getroottable()) { TfcStoreList(); TfcShopProbe(); } }
+// shop names probe (4-player batch; the client's own shop showed blank tool names, skull icons and "Scroll" tips):
+// each copy's tool archetypes as its shop is set up - name, model, proxy (the proxy's IsProxyGate makes an archetype
+// local on a client until its synch). Read only.
+function TfcShopProbe()
+{
+    local mp = false, me = 0; try { mp = Networking.IsMultiplayer(); me = Networking.MyPlayerNum(); } catch (e) { TfcQuiet(e, __WHERE__); }
+    local s = format("shop probe: multiplayer %s, me %d, players %d |", mp + "", me, Networking.NumPlayers());
+    foreach (n in ["TP_SleepDart", "TP_MarkDart", "Broadhead"]) {
+        local a = Object.Named(n), gn = "?", mn = "?", px = "?";
+        if (!a) { s += " " + n + " missing |"; continue; }
+        try { px = Networking.IsProxy(a) + ""; } catch (e) { px = "err"; }
+        try { gn = Property.Get(a, "GameName") + ""; } catch (e) { gn = "err"; }
+        try { mn = Property.Get(a, "ModelName") + ""; } catch (e) { mn = "err"; }
+        s += format(" %s %d name '%s' model '%s' proxy %s |", n, a, gn, mn, px);
+    }
+    TfcSlog(s);
+}
 
 function TfcTestRespawned(plr)   // test=die_body: die again (tag candidates)
 {
