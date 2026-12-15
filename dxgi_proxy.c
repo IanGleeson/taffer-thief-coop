@@ -3897,17 +3897,41 @@ static int __cdecl DmgFilterGate(int victim, int culprit, int *dmg)
     } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
 }
 
+// 4-player review: the sender of the net message being handled now. cNetMsg::HandleMsg (RVA_NETMSG_HANDLE, vtable
+// slot 3: this, message, size, fromPlayer) unpacks the parameters and calls the descriptor's handler (+0x20) itself;
+// the sender reaches a handler only when its descriptor asks for it (flag 0x20: appended as the last parameter), and
+// "Damage By Local Object" doesn't. So its entry keeps fromPlayer for DmgNetRecv. Game thread only.
+static volatile int g_msgFrom;
+static volatile long g_msgFromLogs;
+static const unsigned char NMH_BYTES[5] = { 0x48, 0x89, 0x5C, 0x24, 0x08 };   // mov [rsp+8],rbx
+static void __cdecl NetMsgFromHook(void *msg, void *data, unsigned long long size, int from)
+{
+    (void)msg; (void)data; (void)size;
+    g_msgFrom = from;
+}
+
 // (3) forwarded damage: blame the sender's avatar instead of nobody
 static int __cdecl DmgNetRecv(int victim, int culprit, void *dmg)
 {
     (void)dmg;
     if (culprit) return culprit;
-    // 4-player phase 1: the sender isn't known here yet (phase 2): with one other player it is theirs, with more it
-    // stays unblamed
-    int av = 0, n = 0;
+    // 4-player review: the sender's avatar (HandleMsg's fromPlayer: their player object here, or a player number);
+    // with one other player and no sender known, that player's
+    int from = g_msgFrom, av = 0, n = 0;
+    __try {
+        if (from > 0 && AvatarNum(from)) av = from;
+        else if (from > 0 && from <= AVM_MAX && from != MyNum()) {
+            void **srv = *(void ***)(g_img + RVA_NETWORKING_SRV);
+            typedef int (*F)(void *, int);
+            if (srv) av = ((F)(*(void ***)srv)[0xD8 / 8])(srv, from);
+            if (av == *(volatile int *)(g_img + RVA_PLAYER_OBJ)) av = 0;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) { av = 0; }
+    if (InterlockedIncrement(&g_msgFromLogs) <= 5) Log("combat: forwarded damage on %d, message sender %d -> avatar %d", victim, from, av);
+    if (av) { CombatLog("combat: damage from player %d on %d: blamed on their avatar", AvatarNum(av), victim, av); return av; }
     __try { n = OtherAvatars(&av); } __except (EXCEPTION_EXECUTE_HANDLER) { av = 0; }
     if (av) CombatLog("combat: damage from the other player on %d: blamed on their avatar %d", victim, av, 0);
-    else if (n > 1) CombatLog("combat: damage from another player on %d: %d other players, left unblamed", victim, n, 0);
+    else if (n > 1) CombatLog("combat: damage from another player on %d: %d other players, sender unknown - left unblamed", victim, n, 0);
     return av ? av : culprit;
 }
 
@@ -4339,6 +4363,8 @@ static void InstallCombat(unsigned char *img)   // DllMain, co-op on
     int a = EntryDetour(img + RVA_FX_DISPATCH, FXD_BYTES, (void *)FxDispatchHook, 0, 0, "combat (effects)");
     int b = EntryDetour(img + RVA_DMG_FILTER, DMGF_BYTES, (void *)DmgFilterGate, 0, 3, "combat (damage filter)");
     int c = EntryDetour(img + RVA_DMG_NETRECV, DMGR_BYTES, (void *)DmgNetRecv, 0, 2, "combat (forwarded damage)");
+    int g = EntryDetour(img + RVA_NETMSG_HANDLE, NMH_BYTES, (void *)NetMsgFromHook, 0, 0, "combat (message sender)");   // 4-player review
+    Log("combat: message sender hook %d", g);
     int d = EntryDetour(img + RVA_KO_REACTION, KOR_BYTES, (void *)KoReactionHook, 0, 0, "combat (knockout)");
     int e = EntryDetour(img + RVA_DMG_EVENT, DEV_BYTES, (void *)DmgEventHook, 0, 0, "combat (damage events)");
     int f = EntryDetour(img + RVA_SNEAK_FILTER, SNEAK_BYTES, (void *)SneakHook, 0, 0, "combat (sneak attack)");

@@ -96,6 +96,7 @@ RVA_FX_DISPATCH            0x03A1350  exe  # (reaction table, effect index, even
 RVA_DMG_FILTER             0x044A730  exe  # (victim, culprit, int *damage) -> 1 = handled
 RVA_DMG_NETRECV            0x044A690  exe  # "Damage By Local Object" handler (victim, culprit, damage)
 RVA_DMG_FROMNET            0xF720920  exe  # set while that handler runs
+RVA_NETMSG_HANDLE          0x04B2630  exe  # 4-player review: cNetMsg::HandleMsg(this, msg, size, fromPlayer) - fromPlayer is the sender (unpacker appends it with desc flag 0x20)
 RVA_KO_REACTION            0x0416610  exe  # "Knockout" receptron effect (event, {target, source})
 RVA_DMG_EVENT              0x044AD00  exe  # damage-model event listener: +0x10 kind (2 damage, 4 slain), +0x14 victim, +0x18 culprit, +0x20 int* amount
 RVA_CULPRIT_ROOT           0x046E940  exe  # int (int obj): who is to blame for obj (CulpableFor)

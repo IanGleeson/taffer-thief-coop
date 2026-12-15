@@ -558,14 +558,14 @@ function TfcEconTick(plr)
         TfcNetLog("econ: client takes 400 gold more (loot now " + TfcLootValue(o) + " in that item)");
     }
     else if (t == 12) TfcEconState(plr, "after");
-    else if (t == 7 && me == 2 && ::TFC_TEST.find("stats") == 0)   // step away from the host's avatar (it shares the start spot)
+    else if (t == 7 && me == TfcStatsKo() && ::TFC_TEST.find("stats") == 0)   // step away from the host's avatar (it shares the start spot)
         Object.Teleport(plr, Object.ObjectToWorld(plr, vector(8.0, 0, 0)), Object.Facing(plr));
     else if (t == 9 && me == 1 && ::TFC_TEST.find("stats") == 0) TfcStatsGuard(plr);
     else if (t == 5 && me == 2 && ::TFC_TEST == "statsk") {   // one knockout from both thresholds (50 knockouts, 10 aerials)
         Quest.Set("DrSCmKnockout", 49, eQuestDataType.kQuestDataCampaign); Quest.Set("DrSCmAerials", 9, eQuestDataType.kQuestDataCampaign);
         TfcSlog("stats test: client's campaign knockouts 49, aerials 9");
     }
-    else if (t == 8 && me == 2 && ::TFC_TEST.find("stats") == 0) {   // where the client really looks, for the host
+    else if (t == 8 && me == TfcStatsKo() && ::TFC_TEST.find("stats") == 0) {   // where the client really looks, for the host
         local cp = Camera.GetPosition(), cf = Camera.GetFacing();
         Networking.Broadcast(plr, "TfcAim", false, format("%f %f %f %f", cp.x, cp.y, cp.z, cf.z));
         TfcSlog(format("stats test: client aims from %.1f %.1f %.1f heading %.1f", cp.x, cp.y, cp.z, cf.z));
@@ -592,9 +592,13 @@ function TfcStatsLog(tag)
     TfcNetLog("stats " + tag + ":" + s);
 }
 
+// test=stats3 (4-player review, mpn_run.ps1 n=3 menu ko): engine player 3 swings, so two clients are in the game
+// and the host has to tell whose forwarded damage it is
+function TfcStatsKo() { return (::TFC_TEST == "stats3") ? 3 : 2; }
 function TfcStatsGuard(plr)
 {
     local av = (::TFC_TEST == "statsh" || ::TFC_TEST == "statssh") ? plr : TfcPartnerAvatar();   // statsh: in front of the host itself
+    if (::TFC_TEST == "stats3") { local P = TfcPeerNum(3); av = (P != null) ? P.av : 0; }
     if (!av) { TfcSlog("stats test: no client avatar"); return; }
     local g = TfcTestNearest(Object.Position(av)), best = g[0], bd = g[1];
     if (!best) { TfcSlog("stats test: no guard"); return; }

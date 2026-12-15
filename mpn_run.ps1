@@ -1,5 +1,6 @@
 # 3 or 4 copies in one co-op session (research for 4-player co-op, phase 0): console session, no Co-op page.
-# usage: mpn_run.ps1 <tag> [n=3|4] [quiet] [wait=N] [menu] [test=<name>]
+# usage: mpn_run.ps1 <tag> [n=3|4] [quiet] [wait=N] [menu] [test=<name>] [ko]
+#   ko (with menu test=stats3): engine player 3 knocks out a guard with the blackjack (the host has to tell whose damage it is)
 #   menu (phase 2): the session through the Co-op pages instead: the host hosts, each copy joins with the address and the
 #   host's join key, the host loads File 6 from the page (its save goes to every client). test=<name>: another driven test.
 #   link (with menu, phase 3): the clients join through the tunnel's test link (one PC: loopback instead of Steam), with
@@ -130,6 +131,17 @@ try {
   foreach ($id in $pids) { WaitLog $id 0 'hook: synch done' 40 "$id synch done" }
   Start-Sleep -Seconds 3
   $i = 0; foreach ($id in $pids) { Shot $id "in_$i"; $i++ }
+  if ($args -contains 'ko') {   # with test=stats3: engine player 3 (the third copy) knocks out the guard the host put in front of it
+    $K = $pids[2]
+    WaitLog $A 0 'stats test: guard placed' 40 'guard placed in front of player 3' | Out-Host
+    Start-Sleep -Milliseconds 700
+    Shot $K 'ko_guard'
+    "--- player 3 takes its blackjack (2) and swings twice"
+    KeyP $K '03'; Start-Sleep -Milliseconds 1800
+    $r = TgP $K lhold 500; "  $r"; Start-Sleep -Milliseconds 1200
+    $r = TgP $K lhold 500; "  $r"; Start-Sleep -Milliseconds 1500
+    Shot $K 'ko_after'; Shot $A 'ko_host'
+  }
   if ($args -contains 'stats') {
     WaitLog $A 0 'told the clients the mission ended' 60 'host won' | Out-Host
     Start-Sleep -Seconds 4
@@ -153,7 +165,7 @@ try {
     if ($txt) {
       [System.IO.File]::WriteAllText("$Q\$tag`_proxy$i`_$id.log", $txt)
       "=== copy $i ($id): key lines (full log $Q\$tag`_proxy$i`_$id.log)"
-      $txt -split "`n" | Where-Object { $_ -match 'tunnel: (link|test|game bridge|.*turned)|players=[0-9]|synch done|Kick|kick|limit|ERROR|np:|np peers t(4|12|20)|seat|engine player|joined|has the save|READY|gone|left|crash|assert' } | Select-Object -First 70
+      $txt -split "`n" | Where-Object { $_ -match 'tunnel: (link|test|game bridge|.*turned)|players=[0-9]|synch done|Kick|kick|limit|ERROR|np:|np peers t(4|12|20)|forwarded damage|damage from|knockout on|credit|sender|seat|engine player|joined|has the save|READY|gone|left|crash|assert' } | Select-Object -First 70
     }
     $i++
   }
