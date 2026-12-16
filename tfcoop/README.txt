@@ -178,7 +178,21 @@ PLAYING
 
   Every player needs the same game version and the same mods, in the same
   order. If anything differs, the lobby and Join Game say so and list the
-  mods that differ.
+  mods that differ. When only the mods differ, the box offers to fix it:
+  "Get Host's Mods" downloads the mods you are missing, or have in
+  another version, from the host; "Use Host's Mods" when you already
+  have them all. Your game then switches to the host's mods, in the
+  host's order, without a restart, and joins again. The box says what
+  the fix will download and which mods it switches on or off. When you
+  leave the game, your own mods come back. Downloaded versions are kept
+  in Saved Games\Nightdive Studios\Thief Remastered\tfcoop_mods, so the
+  next switch needs no download; one unused for 30 days is deleted.
+  The host's Share mods setting (Settings, Connection) decides what can
+  be sent: any mod that is one file in their mods folder, or only
+  Taffer's packs. The mods that come with the game, and Taffer's Co-op
+  itself, are never sent: everyone needs the same game update and the
+  same co-op release. For a game you found under Public it asks first,
+  as mods bring their own scripts.
 
   Everyone also plays the same campaign: the original one, or the same
   fan mission, chosen with Campaign on the main menu. A player who loads

@@ -311,6 +311,11 @@ try {
     }
     if ($modMiss) {   # the host's mods: offer, (download,) switch, join again
       WaitLog $B $markB 'modget: offer' 15 'client offered the host''s mods'
+      if ($args -contains 'modshot') {   # (without fmauto) the mismatch box with its fix and what it does; the run ends here
+        Start-Sleep -Milliseconds 1500; Shot $B 'client_mismatch'
+        "modshot: the run ends here"
+        return
+      }
       if ($args -contains 'modget') { WaitLog $B $markB 'modget: all \d+ mods downloaded' 60 'client downloaded'; WaitLog $A $markA 'has downloaded your mods' 10 'host saw the download' }
       WaitLog $B $markB 'mods: the game.s list now' 30 'client switched'
       "  cam_mod.ini now: $(ModPathLine)"

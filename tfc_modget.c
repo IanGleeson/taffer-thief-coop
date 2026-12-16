@@ -99,6 +99,56 @@ static void MgWantLine(char *out, size_t n)
 
 // --- client: the offer ------------------------------------------------------------------------------------------------
 
+// One name more in a list for a sentence ("a, b"; bytes > 0 adds its size: "a (15 MB)")
+static void MgSayAdd(char *list, size_t n, const char *name, unsigned long long bytes)
+{
+    char item[160], sz[24] = "";
+    if (bytes) { FmSizeText(bytes, sz, sizeof sz); _snprintf_s(item, sizeof item, _TRUNCATE, "%s (%s)", name, sz); }
+    else strncpy_s(item, sizeof item, name, _TRUNCATE);
+    size_t at = strlen(list);
+    _snprintf_s(list + at, n - at, _TRUNCATE, "%s%s", at ? ", " : "", item);
+}
+
+static int MgOwnRead(char **text);   // (own.txt, below)
+static int MgOwnLine(const char *own, const char *prefix, const char *name, unsigned long long *bytes);
+
+// Start-up: versions left in the cache for 30 days go (a file's time is set when it goes there: MgSwap, ModFileEnd). The
+// player's own files a switch moved there (own.txt "moved") always stay.
+static void ModCachePrune(void)
+{
+    char pat[MAX_PATH], *own = NULL; WIN32_FIND_DATAA fd;
+    _snprintf_s(pat, sizeof pat, _TRUNCATE, "%s\\" MG_DIR "\\*.kpf", g_savedGames);
+    HANDLE h = FindFirstFileA(pat, &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    MgOwnRead(&own);
+    FILETIME now; GetSystemTimeAsFileTime(&now);
+    ULARGE_INTEGER n, w; n.LowPart = now.dwLowDateTime; n.HighPart = now.dwHighDateTime;
+    int gone = 0; unsigned long long freed = 0;
+    do {
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        w.LowPart = fd.ftLastWriteTime.dwLowDateTime; w.HighPart = fd.ftLastWriteTime.dwHighDateTime;
+        if (n.QuadPart < w.QuadPart || n.QuadPart - w.QuadPart < 30ull * 24 * 3600 * 10000000ull) continue;
+        char name[MAX_PATH]; strcpy_s(name, sizeof name, fd.cFileName);   // "<name>-<bytes>.kpf"
+        char *dash = strrchr(name, '-'); if (!dash) continue;
+        unsigned long long b = _strtoui64(dash + 1, NULL, 10), mine = 0; *dash = 0;
+        if (own && MgOwnLine(own, "moved ", name, &mine) && mine == b) continue;   // the player's own: kept
+        char path[MAX_PATH]; _snprintf_s(path, sizeof path, _TRUNCATE, "%s\\" MG_DIR "\\%s", g_savedGames, fd.cFileName);
+        if (DeleteFileA(path)) { gone++; freed += ((unsigned long long)fd.nFileSizeHigh << 32) | fd.nFileSizeLow; }
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+    free(own);
+    if (gone) Log("mods: %d version(s) left in tfcoop_mods for 30 days removed (%llu MB)", gone, freed >> 20);
+}
+
+static void MgTouch(const char *path)   // the file's time = now (how long it has been in the cache)
+{
+    HANDLE h = CreateFileA(path, FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE) return;
+    FILETIME ft; GetSystemTimeAsFileTime(&ft);
+    SetFileTime(h, NULL, NULL, &ft);
+    CloseHandle(h);
+}
+
 // Test only (coop_run modmiss=<name> modget): the client treats that mod as missing here and downloads it (both copies of
 // the game on one PC share the mods folder, so the file then only goes to the cache and the switch finds it in place)
 static int MgMissTest(const char *name)
@@ -126,6 +176,8 @@ static void ModOfferSet(const char *mine, const char *theirs)
     if (!strcmp(a, b)) return;
     HelloField(theirs, "modsend", send, sizeof send);
     get[0] = swap[0] = target[0] = 0;
+    static char sGet[600], sOn[600], sOff[600];   // what the fix does, by kind (names; downloads with their size)
+    sGet[0] = sOn[0] = sOff[0] = 0;
     unsigned long long total = 0;
     int nGet = 0, nCache = 0;
     char bad[220] = "";
@@ -149,7 +201,7 @@ static void ModOfferSet(const char *mine, const char *theirs)
                 _snprintf_s(bad, sizeof bad, _TRUNCATE, "%s is a folder in the host's mods folder, so it can't be sent. Copy it from them by hand", name);
             continue;
         }
-        if (here == bytes) continue;   // the same file here: only switched on
+        if (here == bytes) { if (!MgListHas(a, name)) MgSayAdd(sOn, sizeof sOn, name, 0); continue; }   // the same file here: only switched on
         char item[120]; _snprintf_s(item, sizeof item, _TRUNCATE, "%s:%llu", name, bytes);
         if (MgIn(MG_GAME, name)) {
             if (!_stricmp(name, "tfcoop")) strcpy_s(bad, sizeof bad, "Taffer's Co-op itself is a different version. Both players need the same release");
@@ -157,7 +209,7 @@ static void ModOfferSet(const char *mine, const char *theirs)
             break;
         }
         char c[MAX_PATH]; MgCachePath(name, bytes, c, sizeof c);
-        if (!missTest && MgSize(c) == bytes) { MgAppend(swap, sizeof swap, item); nCache++; continue; }   // swapped out here before
+        if (!missTest && MgSize(c) == bytes) { MgAppend(swap, sizeof swap, item); nCache++; MgSayAdd(sOn, sizeof sOn, name, 0); continue; }   // swapped out here before
         if (!MgListHas(send, name)) {
             _snprintf_s(bad, sizeof bad, _TRUNCATE, "the host doesn't share %s (Share mods in their Settings)", name);
             break;
@@ -165,6 +217,14 @@ static void ModOfferSet(const char *mine, const char *theirs)
         if (strlen(get) + strlen(item) + 2 >= sizeof get) { strcpy_s(bad, sizeof bad, "too many mods to download at once"); break; }
         MgAppend(get, sizeof get, item); MgAppend(swap, sizeof swap, item);
         total += bytes; nGet++;
+        MgSayAdd(sGet, sizeof sGet, name, bytes);
+    }
+    {   // the mods only this PC has enabled are switched off
+        static char mine2[TFC_MODS_MAX]; strcpy_s(mine2, sizeof mine2, a);
+        for (char *ctx = NULL, *tok = strtok_s(mine2, ",", &ctx); tok; tok = strtok_s(NULL, ",", &ctx)) {
+            char *colon = strrchr(tok, ':'); if (colon) *colon = 0;
+            if (!MgListHas(target, tok)) MgSayAdd(sOff, sizeof sOff, tok, 0);
+        }
     }
     if (!bad[0] && !MgListHas(target, "tfcoop"))   // the switch would turn co-op itself off here
         strcpy_s(bad, sizeof bad, "Taffer's Co-op isn't in the host's mod list");
@@ -177,7 +237,16 @@ static void ModOfferSet(const char *mine, const char *theirs)
     }
     char size[24] = "";
     if (nGet) FmSizeText(total, size, sizeof size);
+    char sum[600] = "", part[3][620]; int np = 0;   // "It downloads a (15 MB), switches on b and switches off c."
+    if (sGet[0]) _snprintf_s(part[np++], sizeof part[0], _TRUNCATE, "downloads %s", sGet);
+    if (sOn[0]) _snprintf_s(part[np++], sizeof part[0], _TRUNCATE, "switches on %s", sOn);
+    if (sOff[0]) _snprintf_s(part[np++], sizeof part[0], _TRUNCATE, "switches off %s", sOff);
+    if (np) {
+        _snprintf_s(sum, sizeof sum, _TRUNCATE, "The fix %s%s%s%s%s. Your own mods come back when you leave the game.", part[0],
+                    np == 3 ? ", " : np == 2 ? " and " : "", np >= 2 ? part[1] : "", np == 3 ? " and " : "", np == 3 ? part[2] : "");
+    } else strcpy_s(sum, sizeof sum, "The fix puts your mods in the host's order. Your own order comes back when you leave the game.");
     SesLock();
+    strcpy_s(S.modSum, sizeof S.modSum, sum);
     strcpy_s(S.fmOffer, sizeof S.fmOffer, "mods");
     strcpy_s(S.fmLabel, sizeof S.fmLabel, "the host's mods");
     S.fmFile[0] = 0; strcpy_s(S.fmSize, sizeof S.fmSize, size); S.fmBytes = total;
@@ -436,6 +505,7 @@ static int MgSwap(const char *name, unsigned long long want, char *why, size_t w
             _snprintf_s(why, wn, _TRUNCATE, "%s.kpf couldn't be moved out of the mods folder (Windows error %lu)", name, GetLastError());
             return 0;
         }
+        MgTouch(back);
         Log("mods: mods\\%s.kpf (%llu bytes) kept as %s", name, cur, back);
     }
     if (want) {

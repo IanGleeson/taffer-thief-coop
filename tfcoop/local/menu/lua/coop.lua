@@ -1266,6 +1266,9 @@ function coop.fill_mismatch(doc)
         if st.peermods ~= nil and st.peermods ~= "" and st.peermods ~= st.mods then
             html = html .. mod_table_html(st)
         end
+        if st.fmoffer == "mods" and st.modsum ~= nil and st.modsum ~= "" then   -- the host's mods: what the fix does
+            html = html .. '<coop_help>' .. esc(st.modsum) .. '</coop_help>'
+        end
         el.inner_rml = html
     end
     local fix = doc:GetElementById("coop_mm_fix")
@@ -1687,7 +1690,15 @@ local function lobby_mission(doc, st)
         title = st.role == 1 and "No save chosen" or "The host is choosing"
     end
     local sub = ""
-    if st.xfer == 1 then
+    local up = st.xfer == 0 and (st.uptotal or 0) > 0   -- host: someone downloads our fan mission or mods
+    if up then
+        local who = (st.upname ~= nil and st.upname ~= "") and st.upname or "A player"
+        if (st.upcount or 1) > 1 then
+            who = who .. " and " .. tostring(st.upcount - 1) .. ((st.upcount - 1) == 1 and " other" or " others")
+        end
+        sub = string.format("%s downloading your %s (%.0f of %.0f MB)", who .. ((st.upcount or 1) > 1 and " are" or " is"),
+            st.upmods and "mods" or "fan mission", (st.updone or 0) / 1048576, st.uptotal / 1048576)
+    elseif st.xfer == 1 then
         sub = string.format("Sending the save (%.1f MB)", st.xtotal / 1048576)
     elseif st.xfer == 2 then
         sub = string.format("Getting the save (%.1f MB)", st.xtotal / 1048576)
@@ -1706,9 +1717,11 @@ local function lobby_mission(doc, st)
     set_html(doc, "coop_now_title", esc(title))
     set_html(doc, "coop_now_camp", esc(diff))
     set_html(doc, "coop_now_sub", esc(sub))
-    show(doc, "coop_bar", st.xfer ~= 0)
+    show(doc, "coop_bar", st.xfer ~= 0 or up)
     if st.xfer ~= 0 and (st.xtotal or 0) > 0 then
         set_attr(doc, "coop_fill", "style", "width: " .. tostring(math.floor(st.xdone * 100 / st.xtotal)) .. "%;")
+    elseif up then
+        set_attr(doc, "coop_fill", "style", "width: " .. tostring(math.floor((st.updone or 0) * 100 / st.uptotal)) .. "%;")
     end
 end
 

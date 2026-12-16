@@ -187,6 +187,7 @@ static struct {
     // whose file changes here (from the download or the cache), modTarget the host's list in order (name,name,...);
     // modFlow: the offer/download on the page is about mods; modDoneSeq: the files are here, the page switches
     char modGet[2048], modSwap[2048], modTarget[2048];
+    char modSum[600];   // what the fix does, a sentence for the mismatch box
     int modFlow, modDoneSeq;
     char shareMods[4];   // host's choice: on = every mod it can send, off = only Taffer's packs (tp_coop.json shareMods)
     // v43 lobby: ready = "<seat>:<0|1>," per client (host: built from its peers; client: the host's M_READYALL);
@@ -1731,6 +1732,13 @@ static void WriteState(void)   // session thread; takes the lock itself
     PutStr(body, sizeof body, "shareMods", S.shareMods);   // the host's mods (tfc_modget.c)
     Put(body, sizeof body, "modflow = %s, moddone = %d, ", S.modFlow ? "true" : "false", S.modDoneSeq);
     PutStr(body, sizeof body, "modget", S.modGet);
+    PutStr(body, sizeof body, "modsum", S.modSum);
+    {   // host: a download from us under way (fan mission or mods): the first one's name and progress, how many in all
+        const Peer *u = NULL; int n = 0;
+        for (int i = 0; i < TFC_MAX_PEERS; i++) if (g_peers[i].s != INVALID_SOCKET && g_peers[i].fm == 1) { if (!u) u = &g_peers[i]; n++; }
+        PutStr(body, sizeof body, "upname", u ? u->name : "");
+        Put(body, sizeof body, "updone = %llu, uptotal = %llu, upmods = %s, upcount = %d, ", u ? u->fmAck : 0ull, u ? u->fmSize : 0ull, u && u->fmKind ? "true" : "false", n);
+    }
     Put(body, sizeof body, "joinask = %d, netgo = %s, joining = %s, ", S.joinAsk, S.netGo ? "true" : "false", (S.joinAsk || g_lj) ? "true" : "false");   // v42
     Put(body, sizeof body, "reloading = %s, reloadfail = %d, reloadready = %d, reloadslot = %d, synching = %s, ", g_reload ? "true" : "false",
         S.reloadFail, S.reloadReady, g_reload == 1 ? g_reloadSlot : -1, S.synching ? "true" : "false");   // v37
@@ -2099,7 +2107,7 @@ static void HandleMsg(int type, const char *p, unsigned len)
     if (type == M_FMEND) { FmEnd(p, len); return; }
     if (type == M_FMACK && len >= 8) {
         unsigned long long a; memcpy(&a, p, 8);
-        if (a >= CUR.fmAck && a <= CUR.fmPos) CUR.fmAck = a;
+        if (a >= CUR.fmAck && a <= CUR.fmPos) { CUR.fmAck = a; SesLock(); S.dirty = 1; SesUnlock(); }   // (the host's page shows it)
         return;
     }
     if (type == M_SEAT && len >= 4) {   // phase 2 client: our seat (names our files)
@@ -2716,6 +2724,7 @@ static DWORD WINAPI SessionThread(LPVOID unused)
     CleanOldStateFiles();
     DeleteFileA(MS_OUT);   // the menu script another run copied (tfc_fmget.c): made again for this run's campaign and mods
     FmPartsClean();
+    ModCachePrune();   // the host's mods: old versions in Saved Games\tfcoop_mods (tfc_modget.c)
     for (int i = 0; i < TFC_MAX_PEERS; i++) { g_peers[i].rx = NULL; PeerClear(&g_peers[i]); }   // phase 2: every slot free
     g_cur = 0;
     SesLock();
@@ -3199,7 +3208,7 @@ static void __cdecl CmdJoin(const char *arg)
     for (size_t n = strlen(p); n && p[n - 1] == ' '; n--) p[n - 1] = 0;
     S.reqJoin = 1;
     S.fmOffer[0] = 0; S.fmWs = 0; S.modFlow = 0;   // a join from the page: no download offer until its handshake says so
-    S.modGet[0] = S.modSwap[0] = S.modTarget[0] = 0;   // (v44: nor an old host's list to switch to)
+    S.modGet[0] = S.modSwap[0] = S.modTarget[0] = S.modSum[0] = 0;   // (v44: nor an old host's list to switch to)
     SesUnlock();
     InterlockedExchange(&g_fmWant, 0);
     SesWake();
