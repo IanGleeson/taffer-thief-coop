@@ -248,8 +248,6 @@ KNOWN LIMITATIONS
     the top left says who you are waiting for.
   - Not tested yet: playing a fan mission's own maps in co-op, gongs,
     and a few mission-specific achievements for the other players.
-  - If two players trip one of Garrett's spoken lines at the same moment,
-    each may hear it twice.
   - Connecting over the internet hasn't been tested yet either; everything
     else was tested with two, three and four copies of the game on one PC.
 

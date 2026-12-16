@@ -61,7 +61,6 @@ The download puts a file called `dxgi.dll` in the game folder, which Windows loa
 - A player who joins a running mission while their old game is still listed on the host's side (up to about a minute after it was lost) waits until the host's game lets go of the old one.
 - The game pauses until every player is in the mission.
 - Not tested yet: playing over the internet (with two players or more), a fan mission's own maps in co-op, gongs, and a few mission-specific achievements for the other players.
-- If two players trip one of Garrett's spoken lines at the same moment, each may hear it twice.
 
 ## Building
 

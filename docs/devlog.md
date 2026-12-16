@@ -380,18 +380,15 @@ Generic Dark network messages for doors, frob/pick-up, object create/destroy, so
 
 ## Known issues (detail)
 
-- **A voice-over can play twice (rare, not fixed; 14 December 2026, runs st1-st4).** Garrett's triggered lines are shared:
-  the line plays on the machine whose player tripped the trigger, and the other machine plays it too (networked sound,
-  below the schema player: the sound-schema hook 0x5A0D90 in the old build never saw the partner's copy). Two checks stop a
-  second copy: the voice-over system (cVoiceOverSys, old build vtable 0xCEE560; Play 0x5A9940, live 0x5AAD70) refuses a line
-  while its own handle is playing, and refuses one already played, kept as quest value `SCHPLAY_<schema>` (0x5A9890), which
-  reaches the other machine like any quest value. Both checks lose a race: when both players trip the same line within the
-  network delay (a few ms on one PC, 30-150 ms over the internet), each plays its own copy before the other's
-  `SCHPLAY_` arrives, and then also plays the partner's networked copy. Seen when test=usereal / usepickc teleports both
-  players into Bafford's OneGuardVO / UnoGuardVO rooms (VOTrap 538, schema -3495): doubled in st2 (both played within 1 ms),
-  single in st1, st3 and st4 (the client 18-33 ms later; its play refused). Most likely in real play for lines at mission
-  start (not checked). A fix would drop the partner's copy where networked sounds are received when the same line is
-  already playing here; that receive path isn't found yet.
+- **A voice-over could play twice - FIXED in v45 (16 December 2026, run vo1).** Root cause: each machine runs the mission's
+  triggers, and a line's schema carries the SchPlayParams network flag 0x100 (read by 0x5A08A0 into the sample's send bit
+  0x8000), so the sample also went out as a raw "Sound" net message (sample play 0x59A350; receive 0x5A4500 / 0x5A45D0) that
+  played below the other machine's voice-over system, whose checks (busy: this+0x28; played once: SCHPLAY_<schema>) never saw it.
+  Fix: in co-op, VoPlayHook (cVoiceOverSys::Play, RVA_VO_PLAY) clears the schema's 0x100 flag before the line plays and sends
+  the schema as M_VO (host relays); the others play it through their own voice-over system (VoTick, g_voFromNet: not sent
+  back), whose checks refuse a line already playing or played. Run vo1 (test=usereal, both players in VOTrap 538's room, schema
+  -3495): host and client played it 11 ms apart, each sent it, each refused the other's copy. Not checked yet: a line only one
+  player trips (should play on the other machine with its subtitle), mission-start lines in a fresh mission.
 
 ## Files
 
