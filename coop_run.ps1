@@ -142,7 +142,8 @@ $fmGetAs = @($args | Where-Object { $_ -like 'fmgetas=*' }); $fmGetAs = if ($fmG
 # the host's mods (tfc_modget.c): modmiss=<name>[,<name>...]: once the host is up, cam_mod.ini loses that mod, so the client starts
 # without it and is offered the host's list; modget: the client also treats its file as missing and downloads it (into
 # Saved Games\tfcoop_mods - both copies share mods\); modleave: once in, the client leaves (its own list must come back).
-$modMiss = @($args | Where-Object { $_ -like 'modmiss=*' }); $modMiss = if ($modMiss.Count) { $modMiss[0].Substring(8) } else { '' }
+# (unquoted, PowerShell passes "modmiss=a,b,c" as one argument that is a list: its items are joined back with commas)
+$modMiss = ''; foreach ($opt in $args) { $s = if ($opt -is [array]) { $opt -join ',' } else { "$opt" }; if ($s -like 'modmiss=*') { $modMiss = $s.Substring(8) } }
 $MGD = "$SG\tfcoop_mods"; $mgdHad = @(Get-ChildItem $MGD -File -ErrorAction SilentlyContinue | ForEach-Object { $_.Name })
 function ModPathLine { ((Get-Content $CMI) | Where-Object { $_ -match '^\s*mod_path\s' } | Select-Object -First 1) }
 $QS = "$SG\saves\quick.sav"; $QSB = "$Q\quick.sav.$tag.bak"; $hadQs = Test-Path $QS; if ($hadQs) { Copy-Item $QS $QSB -Force; $qsHash = (Get-FileHash $QS).Hash }   # the user's own quick save: put back after the run
