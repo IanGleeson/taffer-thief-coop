@@ -260,9 +260,15 @@ INSTALLING
   the game.
 
   Removing: delete dxgi.dll, the "local" folder and mods\tfcoop.kpf.
-  While TFCOOP isn't enabled, dxgi.dll only fixes the pictures in Extras >
-  Mods: without it the game shows its default picture for every mod in the
-  mods folder. With a game version it doesn't recognise it does nothing.
+
+  With co-op enabled or not, dxgi.dll also fixes a few of the game's own
+  problems: Extras > Mods shows each mod's picture (the game shows its
+  default picture for every mod in the mods folder), removing a mod's HUD
+  icon no longer blanks the picture of another, and shop rows scrolled in
+  with the mouse wheel get their pictures. It also sorts the shop's lists
+  by type; to keep the game's own order, put shopSort=0 in tfengine.txt in
+  the folder named under Logs below. With a game version it doesn't
+  recognise, co-op stays off, and so does each fix whose code has moved.
 
   Logs: %USERPROFILE%\Saved Games\Nightdive Studios\Thief Remastered\
   tfcoop_<number>.log (one per game start, older than three days are
