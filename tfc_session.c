@@ -43,7 +43,7 @@
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "user32.lib")
 
-#define TFC_PROTO       10   // v44: the host's mods (hello modsend, want=mods:..., tfc_modget.c); v43: M_READYME/M_READYALL (lobby ready check), the LAN answer's players + info fields; phase 2 (4 players): M_SEAT, M_ME, M_ROSTER, M_LOOT with a count; v27: M_CFG; v28: its 0xFFFF "not shared" count; v37: M_RELOAD; v40: the join key (hello, tunnel HELLO, codes, LAN answer); v42: M_NETGO (joining a running mission)
+#define TFC_PROTO       11   // v45: M_VO (Garrett's lines sent as lines, not as sound); v44: the host's mods (hello modsend, want=mods:..., tfc_modget.c); v43: M_READYME/M_READYALL (lobby ready check), the LAN answer's players + info fields; phase 2 (4 players): M_SEAT, M_ME, M_ROSTER, M_LOOT with a count; v27: M_CFG; v28: its 0xFFFF "not shared" count; v37: M_RELOAD; v40: the join key (hello, tunnel HELLO, codes, LAN answer); v42: M_NETGO (joining a running mission)
 #define TFC_PORT         5069
 #define TFC_LAN_PORT     5070
 #define TFC_COOP_SLOT    20
@@ -73,7 +73,9 @@ enum { M_HELLO = 1, M_START_SAVE = 2, /* 3 was M_START_MISSION, never sent (v40:
        M_FMEND = 34,      // host -> client: uint32 CRC-32 of the whole file
        M_FMACK = 35,      // client -> host: uint64 bytes written so far
        M_READYME = 36,    // v43 client -> host: int 1 = ready in the lobby, 0 = not
-       M_READYALL = 37 }; // v43 host -> clients: "<seat>:<0|1>," per client (S.ready); the host itself needs no flag
+       M_READYALL = 37,   // v43 host -> clients: "<seat>:<0|1>," per client (S.ready); the host itself needs no flag
+       M_VO = 38 };       // v45 both ways: int schema - one of Garrett's lines played here; the others play it through their
+                          // own voice-over system (the host passes a client's on to the other clients)
        // M_LJOPEN: 4-player batch, host -> the clients already in the game: a player joins our running mission -
                           // their game lets new players in too (each copy's synch closed it, net+1C8; otherwise a client's
                           // game ignores the newcomer and the reloaded mission's synch waits for them for good, run b1)
@@ -156,6 +158,7 @@ static struct {
     int reqStats;
     struct { int obj, stim, num; float inten; } stimOut[16], stimIn[16];   // v16: knockouts for the owner to run (phase 2: num = whose)
     int nStimOut, nStimIn;
+    int voOut[8], nVoOut, voIn[8], nVoIn;   // v45: Garrett's lines (schema ids) to send / to play here (M_VO)
     struct { char name[40]; int amount, num; } creditOut[32], creditIn[32];   // v16: stats the partner earned here (40: DrAchStealHammerDetected); phase 2: num = for whom (0 all)
     int nCreditOut, nCreditIn;
     char shop[12];                        // v12: separate / shared - one shop stock for both (host's applies)
@@ -1371,7 +1374,7 @@ static void PartnerStateReset(void)
     SesLock();
     S.partnerLoot = 0; S.lootCount = 0; memset(S.pLive, 0, sizeof S.pLive);
     S.nShop = 0; S.shopSeq++;   // shopSeq: the page sees the log change
-    S.nStimIn = 0; S.nCreditIn = 0; S.nStimOut = 0; S.nCreditOut = 0;   // knockouts and credits for the old partner's copy
+    S.nStimIn = 0; S.nCreditIn = 0; S.nStimOut = 0; S.nCreditOut = 0; S.nVoIn = 0; S.nVoOut = 0;   // knockouts and credits for the old partner's copy
     S.netGo = 0; S.joinAsk = 0; S.reqJoinAnswer = 0;   // v42
     S.roster[0] = 0; S.myNumSent = 0;
     S.dirty = 1;
@@ -2078,7 +2081,7 @@ static int MsgAllowed(int type, int peer, int role)
         return role == R_CLIENT;   // from the host
     case M_READY: case M_GEAR: case M_LOADFAIL: case M_ME: case M_READYME:
         return role == R_HOST;     // from the client
-    case M_BYE: case M_STATE: case M_LOOT: case M_LOOTLIVE: case M_SHOP: case M_STATS: case M_STIM: case M_CREDIT:
+    case M_BYE: case M_STATE: case M_LOOT: case M_LOOTLIVE: case M_SHOP: case M_STATS: case M_STIM: case M_CREDIT: case M_VO:
         return 1;                  // both ways
     default:
         return 0;                  // v40: no such message (3, the old M_START_MISSION, among them)
@@ -2472,6 +2475,12 @@ static void HandleMsg(int type, const char *p, unsigned len)
         if (host) { int from = g_cur; FOR_PEERS(if (g_cur != from) SendMsg(M_SHOP, t, (unsigned)strlen(t))); }   // phase 2: one stock for everyone
         return;
     }
+    if (type == M_VO && len >= 4) {   // v45: one of Garrett's lines another player's game played: ours plays it too
+        int schema; memcpy(&schema, p, 4);
+        SesLock(); int host = S.role == R_HOST; if (S.nVoIn < 8) S.voIn[S.nVoIn++] = schema; SesUnlock();
+        if (host) { int from = g_cur; FOR_PEERS(if (g_cur != from) SendMsg(M_VO, &schema, 4)); }   // the other clients too
+        return;
+    }
     if (type == M_STIM && len >= 12) {   // v16: the partner knocked out one of our objects
         int v[3]; memcpy(v, p, 12);
         SesLock();
@@ -2821,6 +2830,10 @@ static DWORD WINAPI SessionThread(LPVOID unused)
             int host = S.role == R_HOST;
             SesUnlock();
             for (int i = 0; i < nStim && peersUp; i++) SendAllMsg(M_STIM, stimMsg[i], 12);
+            {   // v45: Garrett's lines played here
+                int vo[8], nVo; SesLock(); nVo = S.nVoOut; memcpy(vo, S.voOut, sizeof vo); S.nVoOut = 0; SesUnlock();
+                for (int i = 0; i < nVo && peersUp; i++) SendAllMsg(M_VO, &vo[i], 4);
+            }
             for (int i = 0; i < nCred && peersUp; i++) {   // phase 2: the host's credit goes to the player it is for (0: everyone)
                 int to = (host && credNum[i] > 0) ? PeerByNum(credNum[i]) : -1;
                 if (host && credNum[i] > 0 && to < 0) { Log("session: credit %s for player %d - nobody with that number", credMsg[i], credNum[i]); continue; }
@@ -3411,6 +3424,16 @@ static void SesStimSend(int obj, int stim, float inten)
     if (S.nStimOut < 16) { S.stimOut[S.nStimOut].obj = obj; S.stimOut[S.nStimOut].stim = stim; S.stimOut[S.nStimOut].inten = inten; S.nStimOut++; }
     SesUnlock();
     SesWake();
+}
+// v45 (game thread): one of Garrett's lines played here goes to the others; one they played, to play here
+static void SesVoSend(int schema) { SesLock(); if (S.nVoOut < 8) S.voOut[S.nVoOut++] = schema; SesUnlock(); SesWake(); }
+static int SesVoTake(int *schema)
+{
+    int got = 0;
+    SesLock();
+    if (S.nVoIn > 0) { *schema = S.voIn[0]; memmove(&S.voIn[0], &S.voIn[1], sizeof S.voIn[0] * (size_t)(S.nVoIn - 1)); S.nVoIn--; got = 1; }
+    SesUnlock();
+    return got;
 }
 static int SesStimTake(int *obj, int *stim, float *inten, int *num)   // phase 2: num = whose knockout (engine number)
 {

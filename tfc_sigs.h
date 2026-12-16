@@ -147,6 +147,9 @@ enum {
     SIG_RVA_LOCK_KNOB,
     SIG_RVA_FN_AVATARSLOAD,
     SIG_RVA_FN_ENDACTION,
+    SIG_RVA_VO_PLAY,
+    SIG_RVA_IID_VOICEOVER,
+    SIG_RVA_SCHPLAY_PROP,
     SIG_OFF_NET_PLAYERS,
     SIG_OFF_NET_JOINSCLOSED,
     SIG_OFF_NET_MYNUM,
@@ -339,6 +342,9 @@ static const TfcSig g_sigDefs[SIG_COUNT] = {
     { "RVA_LOCK_KNOB", 0, 0, 0, "40 56 48 83 EC 40 8B F1 0F 29 74 24 30 48 8B 0D ?? ?? ?? ??", 0, 0, 0, 0, 0, 0, 0x471E80u, 0, 0x471E80u },
     { "RVA_FN_AVATARSLOAD", 0, 0, 0, "48 8B C4 48 89 58 08 44 89 40 18 55 56 57 41 54 41 55 41 56 41 57 48 8D 68 A1", 0, 0, 0, 0, 0, 0, 0x4AC500u, 0, 0x4AC500u },
     { "RVA_FN_ENDACTION", 0, 0, 0, "48 89 5C 24 08 57 48 83 EC 20 48 63 F9 48 8B 0D ?? ?? ?? ??", 0, 0, 0, 0, 0, 0, 0x439870u, 0, 0x439870u },
+    { "RVA_VO_PLAY", 0, 0, 0, "4C 8B DC 49 89 5B 10 49 89 6B 18 49 89 73 20 57 48 83 EC 70 48 83 79 28 00", 0, 0, 0, 0, 0, 0, 0x5AAD70u, 0, 0x5AAD70u },
+    { "RVA_IID_VOICEOVER", 0, 1, 0, "48 8D 15 ?? ?? ?? ?? FF 10 85 C0 75 07 48 8B 7C 24 20 EB 02 33 FF 48 8B 07 44 8B C3", 3, 7, 0, "48 8D 15 ?? ?? ?? ?? FF 10 85 C0 48 8B 45 67 74 03", 3, 7, 0x39B459u, 0x435A87u, 0xC901C0u },
+    { "RVA_SCHPLAY_PROP", 0, 1, 0, "48 8B 0D ?? ?? ?? ?? 48 8B 11 4C 8B 8A A0 00 00 00 4C 8D 45 FF", 3, 7, 0, "48 8B 0D ?? ?? ?? ?? 4C 8D 44 24 20 8B D6 8B FB", 3, 7, 0x59DCEBu, 0x5A1AFAu, 0x185BCA0u },
     { "OFF_NET_PLAYERS", 0, 3, 0, "83 3D ?? ?? ?? ?? 00 74 07 8B 81 ?? ?? ?? ?? C3", 11, 4, 0, 0, 0, 0, 0x4ADB29u, 0, 0x1CCu },
     { "OFF_NET_JOINSCLOSED", 0, 3, 0, "8B 87 ?? ?? ?? ?? 85 C0 0F 85 ?? ?? ?? ?? 8B 8F CC 01 00 00", 2, 4, 0, 0, 0, 0, 0x4ABA87u, 0, 0x1C8u },
     { "OFF_NET_MYNUM", 0, 3, 0, "83 3D ?? ?? ?? ?? 00 B8 01 00 00 00 74 06 8B 81 ?? ?? ?? ??", 16, 4, 0, 0, 0, 0, 0x4ADB40u, 0, 0x200u },
@@ -528,6 +534,9 @@ static unsigned g_rva[SIG_COUNT];
 #define RVA_LOCK_KNOB (g_rva[SIG_RVA_LOCK_KNOB])
 #define RVA_FN_AVATARSLOAD (g_rva[SIG_RVA_FN_AVATARSLOAD])
 #define RVA_FN_ENDACTION (g_rva[SIG_RVA_FN_ENDACTION])
+#define RVA_VO_PLAY (g_rva[SIG_RVA_VO_PLAY])
+#define RVA_IID_VOICEOVER (g_rva[SIG_RVA_IID_VOICEOVER])
+#define RVA_SCHPLAY_PROP (g_rva[SIG_RVA_SCHPLAY_PROP])
 #define OFF_NET_PLAYERS (g_rva[SIG_OFF_NET_PLAYERS])
 #define OFF_NET_JOINSCLOSED (g_rva[SIG_OFF_NET_JOINSCLOSED])
 #define OFF_NET_MYNUM (g_rva[SIG_OFF_NET_MYNUM])

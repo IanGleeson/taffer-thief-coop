@@ -730,6 +730,7 @@ static void PreSynchWatch(unsigned char *img, void *net, int playerObj)
 }
 
 static void CombatTick(void);   // v16
+static void VoTick(void);       // v45
 static void ResendTune(void);   // v22
 static void QuestSendHookInstall(void);   // v40
 static int EarlyPatch(unsigned char *at, const unsigned char *expect, const unsigned char *repl, size_t n, const char *what);
@@ -804,6 +805,7 @@ static void __cdecl LoopExtra(unsigned char *loop, unsigned char *frameInfo)
     }
     EconSync();
     CombatTick();
+    VoTick();   // v45
     if (!*(volatile int *)(g_img + RVA_NET_ACTIVE)) return;   // only in a network session
     // v22 (network audit): was "more than 32 ms" on GetTickCount64, which moves in 15.6 ms steps: the pass came every
     // 46.9 ms (about 20 Hz, every third frame at 60 fps). Now a precise clock and a pass every frame, at most every
@@ -4436,6 +4438,86 @@ static void __cdecl CmdDust(const char *arg)   // "<team> <player>[:<a>,<b>...] 
     Log("grave dust: undead team %d leave alone %d player(s)%s%s", team, n, n ? ": " : "", n ? a : "");
 }
 
+// --- v45: Garrett's lines, once on every machine -------------------------------------------------------------
+// A voice-over line (cVoiceOverSys::Play, RVA_VO_PLAY) plays its schema's sample; the schemas of Thief's lines carry
+// the SchPlayParams network flag (0x100), so the sample also went to the other machines as a plain "Sound" message,
+// below their voice-over system. Each machine runs the mission's triggers itself, so a line both players trip (most of
+// all at a mission's start) played on each machine AND arrived from the other one: twice. The voice-over system's own
+// checks (refuse while a line plays: this+0x28; refuse a line already played: quest value SCHPLAY_<schema>) can't see
+// a raw networked sample. Now, in a co-op session, a line plays only on its own machine (the flag is taken off the
+// schema just before it plays) and its schema goes to the others (M_VO), whose voice-over system plays it like one of
+// their own - with its checks: a line already playing or played there is refused, so each machine hears it once (and
+// shows its subtitle). A line that came from another machine isn't sent on again (g_voFromNet).
+static const unsigned char VO_BYTES[7] = { 0x4C, 0x8B, 0xDC, 0x49, 0x89, 0x5B, 0x10 };   // mov r11,rsp / mov [r11+10h],rbx
+static void *volatile g_voSys;        // the voice-over system (the first Play call's this, else the service manager's)
+static volatile int g_voFromNet;      // game thread: Play is running for a line from another machine
+
+static void VoLocalOnly(int schema)   // the schema's samples stay on this machine
+{
+    void **prop = *(void ***)(g_img + RVA_SCHPLAY_PROP);
+    if (!prop) return;
+    unsigned *params = NULL;
+    __try {
+        typedef int (*GetFn)(void *, int, unsigned **);
+        if (((GetFn)(*(void ***)prop)[0xA0 / 8])(prop, schema, &params) && params && (*params & 0x100)) {
+            *params &= ~0x100u;
+            Log("voice: line %d plays on this machine only (sent to the others as a line)", schema);
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) { Log("ERROR voice: the play settings of line %d aren't readable", schema); }
+}
+
+static void __cdecl VoPlayHook(void *self, void *out, int schema)   // game thread, before every Play
+{
+    (void)out;
+    if (!g_voSys) g_voSys = self;
+    if (!CoopInSession()) return;
+    VoLocalOnly(schema);
+    if (g_voFromNet) return;
+    int busy = 1;
+    __try { busy = ((void *volatile *)self)[5] != NULL; } __except (EXCEPTION_EXECUTE_HANDLER) { busy = 1; }
+    if (busy) return;   // a line is playing: the voice-over system refuses this one here, so it isn't sent either
+    SesVoSend(schema);
+    Log("voice: line %d played here - sent to the other players", schema);
+}
+
+static void *VoSys(void)
+{
+    if (g_voSys) return g_voSys;
+    void **mgr = *(void ** volatile *)(g_img + RVA_SERVICE_MGR), *vo = NULL;
+    if (!mgr) return NULL;
+    __try {
+        typedef int (*QIFn)(void *, const void *, void **);
+        typedef unsigned long (*RelFn)(void *);
+        if ((*(QIFn **)mgr)[0](mgr, g_img + RVA_IID_VOICEOVER, &vo) != 0) vo = NULL;
+        if (vo) (*(RelFn **)vo)[0x10 / 8](vo);   // (the service manager keeps it alive)
+    } __except (EXCEPTION_EXECUTE_HANDLER) { vo = NULL; }
+    if (vo) g_voSys = vo;
+    return vo;
+}
+
+static void VoTick(void)   // game thread: the lines other machines played
+{
+    int schema;
+    while (SesVoTake(&schema)) {
+        if (!*(volatile int *)(g_img + RVA_PLAYER_OBJ)) { Log("voice: line %d from another player dropped (no mission)", schema); continue; }
+        void *vo = VoSys();
+        if (!vo) { Log("ERROR voice: line %d from another player dropped (no voice-over system)", schema); continue; }
+        void *handle = NULL;
+        g_voFromNet = 1;
+        __try {
+            typedef void *(*PlayFn)(void *, void **, int);
+            ((PlayFn)(*(void ***)vo)[0x18 / 8])(vo, &handle, schema);
+        } __except (EXCEPTION_EXECUTE_HANDLER) { handle = NULL; Log("ERROR voice: playing line %d failed", schema); }
+        g_voFromNet = 0;
+        Log("voice: line %d from another player %s", schema, handle ? "plays here" : "refused here (playing or played already)");
+    }
+}
+
+static void InstallVoice(unsigned char *img)   // DllMain, co-op on
+{
+    Log("voice: Garrett's lines sent as lines: %d", EntryDetourLen(img + RVA_VO_PLAY, VO_BYTES, 7, (void *)VoPlayHook, 0, 0, "voice (lines)"));
+}
+
 static void InstallCombat(unsigned char *img)   // DllMain, co-op on
 {
     int a = EntryDetour(img + RVA_FX_DISPATCH, FXD_BYTES, (void *)FxDispatchHook, 0, 0, "combat (effects)");
@@ -4500,7 +4582,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
             OpenLog();
             g_verbose = viaArg || FlagFile("tfcoop_debug.txt");   // v19: before the first lines (the log limit reads it)
             unsigned char *img = (unsigned char *)GetModuleHandleW(NULL);
-            Log("tfcoop proxy v44 loaded (%s), image base %p", viaMod ? "tfcoop mod enabled" : "-multiplayer", img);
+            Log("tfcoop proxy v45 loaded (%s), image base %p", viaMod ? "tfcoop mod enabled" : "-multiplayer", img);
             Log("start-up: Saved Games folder %s", SaveDir());
             LogSplit(img);   // test runs: each copy's own engine log
             if (g_pathLossy) {   // v40
@@ -4561,6 +4643,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
                 SwapHandler(img, RVA_NETMSG_QUESSET, RVA_FN_QUESSET, (void *)QuesSetFilter, &g_origQuesSet, "quest net \"Set Quest Data\"");
                 SwapHandler(img, RVA_NETMSG_QUESCREATE, RVA_FN_QUESCREATE, (void *)QuesCreateFilter, &g_origQuesCreate, "quest net \"Create Quest Data\"");
                 InstallCombat(img);   // v16
+                InstallVoice(img);    // v45
                 // v40 (audit 1.4): these went in from the Worker while the game ran, with a bare 5-byte write; here no
                 // game code runs yet (and the write pauses any other thread anyway)
                 InstallClimbMotions(img);

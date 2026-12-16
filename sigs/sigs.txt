@@ -142,6 +142,9 @@ RVA_MOTSET_BUILDMAP        0x0056930  exe  # v30: void (motion set): sizes the m
 RVA_LOCK_KNOB              0x0470BC0  exe  # v35: (lock, float frac): the knob's target angle (the pick code, 0x443890)
 RVA_FN_AVATARSLOAD         0x04AB0E0  exe  # v37: (netman, tag file, ?): loads the netman's AVATARS save chunk (replaced: saves made in co-op load like single-player ones)
 RVA_FN_ENDACTION           0x04385B0  exe  # v38: void (int action): what the mission's end leads to (thief.restart: 2, then EndMission)
+RVA_VO_PLAY                0x05A9940  exe  # v45: cVoiceOverSys::Play(this, &handle, schema): Garrett's lines (vtable 0xCEE560 slot 3; this+0x28 = the line playing now)
+RVA_IID_VOICEOVER          0x0C8DFE8  exe  # v45: IID_IVoiceOverSys (service manager QueryInterface)
+RVA_SCHPLAY_PROP           0x1858C58  exe  # v45: SchPlayParams property*: vt+0xA0 Get(schema, &params); params+0 flags, 0x100 = the schema's samples go to the network
 # --- v41: structure offsets (read from the game's code at start-up; the proxy uses what it reads) ---
 # netman (the network manager, RVA_NETMAN_PTR); +0x2E0 (first send queue) is a fixed byte in RVA_HOOK's pattern already
 OFF_NET_PLAYERS            0x1CC  exe  @0x04AC712   # NumPlayers (netman vtable, 0x4AC700): players in the session
