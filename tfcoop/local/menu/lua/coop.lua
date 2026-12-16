@@ -1074,7 +1074,10 @@ local function mod_cell(bytes, ver, other_bytes, other_ver)
     return mb(bytes)
 end
 
--- Both mod lists side by side, only the ones that differ (the mismatch dialog).
+-- Both mod lists side by side, only the mods that differ (missing on one side, or another file), at most three rows (the
+-- mismatch dialog has room for no more). A different order alone is one line, not a red row for every mod that moved.
+-- After the table: what the fix does (the host's mods: modsum), else how many mods are the same.
+local MOD_ROWS = 3
 local function mod_table_html(st)
     local mine, theirs = parse_mods(st.mods), parse_mods(st.peermods)
     local vmine, vtheirs = parse_vers(st.modver), parse_vers(st.peermodver)
@@ -1088,23 +1091,46 @@ local function mod_table_html(st)
             table.insert(order, m[1])
         end
     end
+    -- the order of the mods both have
+    local cm, ct = {}, {}
+    for _, m in ipairs(mine) do if ttheirs[m[1]] == tmine[m[1]] then cm[#cm + 1] = m[1] end end
+    for _, m in ipairs(theirs) do if ttheirs[m[1]] == tmine[m[1]] then ct[#ct + 1] = m[1] end end
+    local reordered = false
+    for i = 1, #cm do if cm[i] ~= ct[i] then reordered = true end end
     local other = (st.peername ~= nil and st.peername ~= "") and st.peername or "Host"
     local html = '<coop_modtable><coop_modrow class="head"><coop_mcell class="first">Mod</coop_mcell><coop_mcell>Yours</coop_mcell><coop_mcell>'
         .. esc(other) .. '</coop_mcell></coop_modrow>'
-    local same = 0
-    for i, name in ipairs(order) do
+    local same, shown, more = 0, 0, 0
+    for _, name in ipairs(order) do
         local a, b = tmine[name], ttheirs[name]
-        if a ~= b or (mine[i] or {})[1] ~= (theirs[i] or {})[1] then
-            html = html .. '<coop_modrow class="diff"><coop_mcell class="first">' .. esc(name) .. '</coop_mcell><coop_mcell>'
-                .. mod_cell(a, vmine[name], b, vtheirs[name]) .. '</coop_mcell><coop_mcell>'
-                .. mod_cell(b, vtheirs[name], a, vmine[name]) .. '</coop_mcell></coop_modrow>'
+        if a ~= b then
+            if shown < MOD_ROWS then
+                shown = shown + 1
+                html = html .. '<coop_modrow class="diff"><coop_mcell class="first">' .. esc(name) .. '</coop_mcell><coop_mcell>'
+                    .. mod_cell(a, vmine[name], b, vtheirs[name]) .. '</coop_mcell><coop_mcell>'
+                    .. mod_cell(b, vtheirs[name], a, vmine[name]) .. '</coop_mcell></coop_modrow>'
+            else
+                more = more + 1
+            end
         else
             same = same + 1
         end
     end
     html = html .. '</coop_modtable>'
-    if same > 0 then
-        html = html .. '<coop_help>' .. tostring(same) .. (same == 1 and ' other mod is' or ' other mods are') .. ' the same.</coop_help>'
+    local notes = {}
+    if more > 0 then
+        notes[#notes + 1] = tostring(more) .. (more == 1 and ' more mod differs.' or ' more mods differ.')
+    end
+    if reordered then
+        notes[#notes + 1] = 'The mods you both have are in a different order.'
+    end
+    if st.fmoffer == "mods" and st.modsum ~= nil and st.modsum ~= "" then
+        notes[#notes + 1] = esc(st.modsum)
+    elseif same > 0 then
+        notes[#notes + 1] = tostring(same) .. (same == 1 and ' other mod is' or ' other mods are') .. ' the same.'
+    end
+    if #notes > 0 then
+        html = html .. '<coop_help>' .. table.concat(notes, ' ') .. '</coop_help>'
     end
     return html
 end
@@ -1265,9 +1291,6 @@ function coop.fill_mismatch(doc)
         local html = esc(st.msg or "")
         if st.peermods ~= nil and st.peermods ~= "" and st.peermods ~= st.mods then
             html = html .. mod_table_html(st)
-        end
-        if st.fmoffer == "mods" and st.modsum ~= nil and st.modsum ~= "" then   -- the host's mods: what the fix does
-            html = html .. '<coop_help>' .. esc(st.modsum) .. '</coop_help>'
         end
         el.inner_rml = html
     end

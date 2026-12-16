@@ -242,9 +242,9 @@ static void ModOfferSet(const char *mine, const char *theirs)
     if (sOn[0]) _snprintf_s(part[np++], sizeof part[0], _TRUNCATE, "switches on %s", sOn);
     if (sOff[0]) _snprintf_s(part[np++], sizeof part[0], _TRUNCATE, "switches off %s", sOff);
     if (np) {
-        _snprintf_s(sum, sizeof sum, _TRUNCATE, "The fix %s%s%s%s%s. Your own mods come back when you leave the game.", part[0],
+        _snprintf_s(sum, sizeof sum, _TRUNCATE, "The fix %s%s%s%s%s. Your own mods come back when you leave.", part[0],
                     np == 3 ? ", " : np == 2 ? " and " : "", np >= 2 ? part[1] : "", np == 3 ? " and " : "", np == 3 ? part[2] : "");
-    } else strcpy_s(sum, sizeof sum, "The fix puts your mods in the host's order. Your own order comes back when you leave the game.");
+    } else strcpy_s(sum, sizeof sum, "The fix puts your mods in the host's order. Your own order comes back when you leave.");
     SesLock();
     strcpy_s(S.modSum, sizeof S.modSum, sum);
     strcpy_s(S.fmOffer, sizeof S.fmOffer, "mods");
