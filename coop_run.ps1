@@ -139,7 +139,7 @@ if ($campA) {
 # fmgetas=<file>: the client downloads the host's fan mission under this name (both copies share fms\); fmauto: the
 # client's page takes the download or load offer by itself
 $fmGetAs = @($args | Where-Object { $_ -like 'fmgetas=*' }); $fmGetAs = if ($fmGetAs.Count) { $fmGetAs[0].Substring(8) } else { '' }
-# the host's mods (tfc_modget.c): modmiss=<name>: once the host is up, cam_mod.ini loses that mod, so the client starts
+# the host's mods (tfc_modget.c): modmiss=<name>[,<name>...]: once the host is up, cam_mod.ini loses that mod, so the client starts
 # without it and is offered the host's list; modget: the client also treats its file as missing and downloads it (into
 # Saved Games\tfcoop_mods - both copies share mods\); modleave: once in, the client leaves (its own list must come back).
 $modMiss = @($args | Where-Object { $_ -like 'modmiss=*' }); $modMiss = if ($modMiss.Count) { $modMiss[0].Substring(8) } else { '' }
@@ -254,7 +254,7 @@ try {
   if ($modMiss) {   # the client starts without that mod (the host already has its list mounted and in its hello)
     $lines = [System.IO.File]::ReadAllLines($CMI)
     for ($k = 0; $k -lt $lines.Count; $k++) {
-      if ($lines[$k] -match '^(\s*mod_path\s+)(.*)$') { $ents = @($Matches[2] -split '\+' | Where-Object { $_ -ne "kpf:/mods/$modMiss" }); $lines[$k] = $Matches[1] + ($ents -join '+') }
+      if ($lines[$k] -match '^(\s*mod_path\s+)(.*)$') { $gone = @($modMiss -split ',' | ForEach-Object { "kpf:/mods/$_" }); $ents = @($Matches[2] -split '\+' | Where-Object { $gone -notcontains $_ }); $lines[$k] = $Matches[1] + ($ents -join '+') }
     }
     [System.IO.File]::WriteAllLines($CMI, $lines); "modmiss: the client starts without $modMiss`: $(ModPathLine)"
     if ($args -contains 'modget') { $env:TFCOOP_MODGET_MISS = $modMiss; "modget: the client downloads $modMiss" }

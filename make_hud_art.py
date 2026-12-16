@@ -191,12 +191,53 @@ def single_button_popup():
     os.makedirs(out, exist_ok=True)
     box.save(os.path.join(out, 'coop_popup_one.png'), optimize=True)
     print('one-button popup', box.size)
+    tall_popups(z.read('menu/assets/menu_fg_tech_popup1_orange@2x.dds'), box, out)
+
+
+TALL_EXTRA_DP = 224   # coop.rcss body.message.coop_tall: the box this much taller (dialog_message and dialog_links follow)
+
+
+def tall_popup(box, extra):
+    """The message box with its message panel `extra` px (@2x) taller: a band from the panel's middle (rows 300-620: the
+    side frames run straight there) laid in after row 480 as often as needed, each join cross-faded over 24 px so the
+    metal's texture runs on instead of being stretched."""
+    split, b0, b1, fade = 480, 300, 620, 24
+    band = box.crop((0, b0, box.width, b1))
+    out = Image.new('RGBA', (box.width, box.height + extra))
+    out.paste(box.crop((0, 0, box.width, split)), (0, 0))
+    out.paste(box.crop((0, split, box.width, box.height)), (0, split + extra))
+    y = split
+    while y < split + extra:   # the band repeated, each piece faded in over the one before
+        piece = band.crop((0, 0, box.width, min(band.height, split + extra - y + fade)))
+        mask = Image.new('L', piece.size, 255)
+        for k in range(min(fade, piece.height)):
+            mask.paste(int(255 * (k + 1) / (fade + 1)), (0, k, piece.width, k + 1))
+        out.paste(piece, (0, y - (fade if y > split else 0)), mask if y > split else None)
+        y += band.height - fade if y > split else band.height
+    # the lower part fades in over the last piece
+    low = box.crop((0, split, box.width, split + fade))
+    mask = Image.new('L', low.size, 0)
+    for k in range(fade):
+        mask.paste(int(255 * (k + 1) / (fade + 1)), (0, k, low.width, k + 1))
+    out.paste(low, (0, split + extra), mask)
+    return out
+
+
+def tall_popups(orange_dds, one_box, out):
+    extra = TALL_EXTRA_DP * 2
+    two = Image.open(io.BytesIO(orange_dds)).convert('RGBA')
+    tall_popup(two, extra).save(os.path.join(out, 'coop_popup_tall.png'), optimize=True)
+    tall_popup(one_box, extra).save(os.path.join(out, 'coop_popup_one_tall.png'), optimize=True)
+    print('tall popups', two.width, two.height + extra)
 
 
 if __name__ == '__main__':
     import sys
     if '--font' in sys.argv:
         FONT_FILE = sys.argv[sys.argv.index('--font') + 1]
+    if '--popups' in sys.argv:   # only the message box frames (the menu's co-op dialogs)
+        single_button_popup()
+        sys.exit(0)
     os.makedirs(OUT, exist_ok=True)
     panels()
     compass()

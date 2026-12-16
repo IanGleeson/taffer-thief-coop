@@ -153,8 +153,8 @@ static void MgTouch(const char *path)   // the file's time = now (how long it ha
 // the game on one PC share the mods folder, so the file then only goes to the cache and the switch finds it in place)
 static int MgMissTest(const char *name)
 {
-    char v[96];
-    return GetEnvironmentVariableA("TFCOOP_MODGET_MISS", v, sizeof v) > 0 && !_stricmp(v, name);
+    char v[400];
+    return GetEnvironmentVariableA("TFCOOP_MODGET_MISS", v, sizeof v) > 0 && MgListHas(v, name);   // (a comma list)
 }
 
 // A failed handshake (lock not held), after FmOfferSet: the "mods" offer when the mod list is all that differs and

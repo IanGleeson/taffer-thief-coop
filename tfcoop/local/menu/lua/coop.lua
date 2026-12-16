@@ -1074,10 +1074,9 @@ local function mod_cell(bytes, ver, other_bytes, other_ver)
     return mb(bytes)
 end
 
--- Both mod lists side by side, only the mods that differ (missing on one side, or another file), at most three rows (the
--- mismatch dialog has room for no more). A different order alone is one line, not a red row for every mod that moved.
--- After the table: what the fix does (the host's mods: modsum), else how many mods are the same.
-local MOD_ROWS = 3
+-- Both mod lists side by side, only the mods that differ (missing on one side, or another file); a different order alone
+-- is one line, not a red row for every mod that moved. The rows are in coop_modrows (they scroll past six). After the
+-- table: what the fix does (the host's mods: modsum), else how many mods are the same. Returns the html and the rows.
 local function mod_table_html(st)
     local mine, theirs = parse_mods(st.mods), parse_mods(st.peermods)
     local vmine, vtheirs = parse_vers(st.modver), parse_vers(st.peermodver)
@@ -1100,27 +1099,21 @@ local function mod_table_html(st)
     local other = (st.peername ~= nil and st.peername ~= "") and st.peername or "Host"
     local html = '<coop_modtable><coop_modrow class="head"><coop_mcell class="first">Mod</coop_mcell><coop_mcell>Yours</coop_mcell><coop_mcell>'
         .. esc(other) .. '</coop_mcell></coop_modrow>'
-    local same, shown, more = 0, 0, 0
+    local same, shown = 0, 0
+    html = html .. '<coop_modrows>'
     for _, name in ipairs(order) do
         local a, b = tmine[name], ttheirs[name]
         if a ~= b then
-            if shown < MOD_ROWS then
-                shown = shown + 1
-                html = html .. '<coop_modrow class="diff"><coop_mcell class="first">' .. esc(name) .. '</coop_mcell><coop_mcell>'
-                    .. mod_cell(a, vmine[name], b, vtheirs[name]) .. '</coop_mcell><coop_mcell>'
-                    .. mod_cell(b, vtheirs[name], a, vmine[name]) .. '</coop_mcell></coop_modrow>'
-            else
-                more = more + 1
-            end
+            shown = shown + 1
+            html = html .. '<coop_modrow class="diff"><coop_mcell class="first">' .. esc(name) .. '</coop_mcell><coop_mcell>'
+                .. mod_cell(a, vmine[name], b, vtheirs[name]) .. '</coop_mcell><coop_mcell>'
+                .. mod_cell(b, vtheirs[name], a, vmine[name]) .. '</coop_mcell></coop_modrow>'
         else
             same = same + 1
         end
     end
-    html = html .. '</coop_modtable>'
+    html = html .. '</coop_modrows></coop_modtable>'
     local notes = {}
-    if more > 0 then
-        notes[#notes + 1] = tostring(more) .. (more == 1 and ' more mod differs.' or ' more mods differ.')
-    end
     if reordered then
         notes[#notes + 1] = 'The mods you both have are in a different order.'
     end
@@ -1132,7 +1125,7 @@ local function mod_table_html(st)
     if #notes > 0 then
         html = html .. '<coop_help>' .. table.concat(notes, ' ') .. '</coop_help>'
     end
-    return html
+    return html, shown
 end
 
 -- the rules as rows (lobby): host's own settings, or the host's on a client (hostsettings "d|delay|at|gold|shop")
@@ -1286,11 +1279,14 @@ end
 -- v43: the mismatch dialog (dialog_coop_mismatch.rml): why, the mods that differ, and the one fix when there is one
 function coop.fill_mismatch(doc)
     local st = tfcoop.read_state() or {}
+    local tall = false
     local el = doc:GetElementById("coop_mm_text")
     if el ~= nil then
         local html = esc(st.msg or "")
         if st.peermods ~= nil and st.peermods ~= "" and st.peermods ~= st.mods then
-            html = html .. mod_table_html(st)
+            local t, rows = mod_table_html(st)
+            html = html .. t
+            tall = rows >= 2   -- one row fits the game's own box; more get the taller one
         end
         el.inner_rml = html
     end
@@ -1308,6 +1304,7 @@ function coop.fill_mismatch(doc)
     -- document's root here, not on the document itself
     local body = doc:QuerySelector("body") or doc
     body:SetClass("coop_one", label == "")
+    body:SetClass("coop_tall", tall)
 end
 
 -- The campaign in fms\<file> (or "workshop:<id>"), loaded as the game's Campaign list does it (dialog_campaigns.rml:

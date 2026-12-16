@@ -970,7 +970,30 @@ coop_mcell.first {
     width: 380dp;
 }
 
+/* v44: the rows that differ; past six they scroll (the tall box has room for six with the sentences around them) */
+coop_modrows {
+    display: block;
+    max-height: 192dp;
+    overflow-y: auto;
+}
+coop_modrows scrollbarvertical { width: 8dp; }
+coop_modrows slidertrack { width: 8dp; background-color: #1a1610; }
+coop_modrows sliderbar { width: 8dp; background-color: #6b5a33; }
+coop_modrows sliderbar:hover { background-color: var(--button-focus-color); }
+
 /* v38: a co-op message box with one link (Back): one wide frame (make_hud_art.py: coop_popup_one.png) */
 body.message.orange.coop_one dialog {
     decorator: image(/menu/assets/coop_popup_one.png);
 }
+
+/* v44: the mismatch box when two or more mods differ: 224dp taller (make_hud_art.py --popups: coop_popup_tall.png and
+   coop_popup_one_tall.png, TALL_EXTRA_DP); the message panel and the buttons follow (dialog.rcss: 440 / 179 / 344dp) */
+body.message.orange.coop_tall dialog {
+    height: 664dp;
+    decorator: image(/menu/assets/coop_popup_tall.png);
+}
+body.message.orange.coop_tall.coop_one dialog {
+    decorator: image(/menu/assets/coop_popup_one_tall.png);
+}
+body.message.coop_tall dialog_message { height: 403dp; }
+body.message.coop_tall dialog_links { top: 568dp; }
