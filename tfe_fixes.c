@@ -10,6 +10,8 @@
 //  - the shop icon fix (v48, EngineFeatures: always): rows scrolled in with the mouse wheel get their item pictures;
 //  - the shop sort (v49, EngineFeatures; setting shopSort): the shop's lists sorted by type;
 //  - the engine's menu files (v50, EngineFeatures): menu/ files are read from the mod kpf tfengine.kpf first, when it's on;
+//  - the shop page's row tags (v51, with the shop sort's list wrapper): Black Market rows and the info lines marked for
+//    tfengine.kpf's shop page (boxes beside Cash, a ribbon);
 //  - LogSplit (test runs): each copy's own engine log.
 // v46 (16 December 2026): split out of dxgi_proxy.c, the code moved as it was.
 
@@ -235,6 +237,7 @@ static void InstallShopIconFix(unsigned char *img)   // DllMain: no game threads
 // throwables, potions, tools, maps, other); shopItems = archetype names that come first, in that order (the rest keep
 // the list's order).
 #define SS_ROW 0x58
+static volatile long g_emShopPage;   // v51: the shop page in use is tfengine.kpf's (InstallMenuFiles) - rows get tagged
 #define SS_MAX 256
 enum { SS_ARROWS, SS_THROWABLES, SS_POTIONS, SS_TOOLS, SS_MAPS, SS_OTHER, SS_FAMILIES };
 static const char *const SS_FAMILY_NAME[SS_FAMILIES] = { "arrows", "throwables", "potions", "tools", "maps", "other" };
@@ -262,6 +265,7 @@ typedef void (*LoadoutListFn)(void *, int, int);
 static LoadoutListFn g_ssOrig;
 static int g_ssRank[SS_FAMILIES];   // family -> place in the order
 static volatile long g_ssLogged;
+static int g_ssOn;                  // v51: the sort (setting shopSort); the wrapper is in for the shop page's tags too
 
 typedef int *(*ObjNamedFn)(void *, int *, const char *);
 typedef int *(*ObjInheritsFn)(void *, int *, int, int);
@@ -378,15 +382,79 @@ static void ShopSort(int kind)
     memcpy(begin, tmp, (size_t)n * SS_ROW);   // whole rows moved; nothing points into them (see above)
     free(tmp);
 }
+// v51: rows tagged for the engine's shop page (tfengine.kpf menu/pre_shop.rml), only while that page is the one served.
+// A row's second string (+0x28) is the data model's "desc", which the game's page never shows (the description below the
+// lists is the selected object's own, looked up by id), so it carries a tag the page can test with ==:
+//   "tfe:bm" a Black Market row (its name has " (Black Market"): the page gives it a ribbon;
+//   "tfe:purse" / "tfe:fence" / "tfe:gear" the info lines of Taffer's Economy in the starting gear (label objects
+//   TP_PurseLabel "Saved gold: N", TP_FenceLabel "Fence's cut: Ng (N%)", TP_EquipLabel "Fence's cut of gear: N%"): the
+//   page shows each in a box beside Cash, with its own caption, so the name keeps only the part after ": ".
+// Strings are changed in place and only made shorter, or a tag written into a string with room for it (MSVC strings
+// have room for 15 characters at least), so nothing is allocated or freed.
+static const struct { const char *obj, *tag; } ST_INFO[] = {
+    { "TP_PurseLabel", "tfe:purse" }, { "TP_FenceLabel", "tfe:fence" }, { "TP_EquipLabel", "tfe:gear" },
+};
+static void StSet(unsigned char *s, const char *text, size_t n)   // an MSVC std::string at s, given text that fits
+{
+    size_t cap = *(size_t *)(s + 0x18);
+    if (n > cap) return;
+    char *d = cap >= 16 ? *(char **)s : (char *)s;
+    memmove(d, text, n); d[n] = 0;
+    *(size_t *)(s + 0x10) = n;
+}
+static void ShopTag(int kind)
+{
+    if (kind < 0 || kind > 2 || !g_ssOrig) return;   // the wrapper's checks passed (lists, rows, object service)
+    unsigned char **v = (unsigned char **)(g_exe + RVA_LOADOUT_LISTS + kind * 0x18);
+    unsigned char *begin = v[0], *end = v[1];
+    if (!begin || end <= begin || (size_t)(end - begin) % SS_ROW) return;
+    int n = (int)((end - begin) / SS_ROW), info[sizeof ST_INFO / sizeof ST_INFO[0]] = { 0 };
+    void **svc = *(void ***)(g_exe + RVA_OBJSRV_PTR);
+    if (kind == 0 && svc) for (int i = 0; i < (int)(sizeof ST_INFO / sizeof ST_INFO[0]); i++) info[i] = SsNamed(svc, ST_INFO[i].obj);
+    for (int r = 0; r < n; r++) {
+        unsigned char *row = begin + (size_t)r * SS_ROW;
+        size_t len; const char *name = SsName(row, &len);
+        int obj = *(const int *)(row + 0x48), done = 0;
+        for (int i = 0; kind == 0 && obj && i < (int)(sizeof ST_INFO / sizeof ST_INFO[0]); i++) {
+            if (info[i] != obj) continue;
+            StSet(row + 0x28, ST_INFO[i].tag, strlen(ST_INFO[i].tag));
+            for (size_t c = 0; c + 1 < len; c++)
+                if (name[c] == ':' && name[c + 1] == ' ') { StSet(row + 8, name + c + 2, len - c - 2); break; }
+            done = 1;
+        }
+        if (!done && SsBaseLen(name, len) < len) StSet(row + 0x28, "tfe:bm", 6);
+    }
+    // the info lines to the end of the starting gear, in ST_INFO's order: the page hides them there and shows them as
+    // boxes in list order, whatever order (or none) the sort gave them
+    if (kind != 0) return;
+    int at[SS_MAX], m = 0, ninfo = 0;
+    if (n > SS_MAX) return;
+    for (int r = 0; r < n; r++) {
+        int obj = *(const int *)(begin + (size_t)r * SS_ROW + 0x48), is = 0;
+        for (int i = 0; obj && i < (int)(sizeof ST_INFO / sizeof ST_INFO[0]); i++) if (info[i] == obj) is = 1;
+        if (!is) at[m++] = r; else ninfo++;
+    }
+    if (!ninfo) return;
+    for (int i = 0; i < (int)(sizeof ST_INFO / sizeof ST_INFO[0]); i++)
+        for (int r = 0; r < n && m < SS_MAX; r++) if (info[i] && *(const int *)(begin + (size_t)r * SS_ROW + 0x48) == info[i]) at[m++] = r;
+    if (m != n) return;
+    unsigned char *tmp = (unsigned char *)malloc((size_t)n * SS_ROW);
+    if (!tmp) return;
+    for (int r = 0; r < n; r++) memcpy(tmp + (size_t)r * SS_ROW, begin + (size_t)at[r] * SS_ROW, SS_ROW);
+    memcpy(begin, tmp, (size_t)n * SS_ROW);   // whole rows moved, as the sort does
+    free(tmp);
+}
 static void __cdecl ShopListWrap(void *a, int kind, int container)
 {
     g_ssOrig(a, kind, container);
-    __try { ShopSort(kind); } __except (EXCEPTION_EXECUTE_HANDLER) { Log("ERROR shop sort: faulted - list %d left as built", kind); }
+    if (g_ssOn) __try { ShopSort(kind); } __except (EXCEPTION_EXECUTE_HANDLER) { Log("ERROR shop sort: faulted - list %d left as built", kind); }
+    if (g_emShopPage) __try { ShopTag(kind); } __except (EXCEPTION_EXECUTE_HANDLER) { Log("ERROR shop page: tagging faulted - list %d", kind); }
 }
 static const unsigned char SS_LIST_BYTES[5] = { 0x48, 0x89, 0x5C, 0x24, 0x18 };   // mov [rsp+18h], rbx
 static void InstallShopSort(unsigned char *img)   // DllMain: no game threads yet
 {
-    if (!EngineSettingInt("shopSort", 1)) { Log("shop sort: off (tfengine.txt shopSort=0)"); return; }
+    g_ssOn = EngineSettingInt("shopSort", 1);
+    if (!g_ssOn) Log("shop sort: off (tfengine.txt shopSort=0)");
     if (!RVA_FN_LOADOUT_LIST || !RVA_FN_LOADOUT_ADD || !RVA_LOADOUT_LISTS || !RVA_OBJSRV_PTR || !RVA_SQ_INHERITS_CALL) {
         Log("shop sort: the shop's list code isn't where expected - left in the game's order");
         return;
@@ -429,7 +497,8 @@ static void InstallShopSort(unsigned char *img)   // DllMain: no game threads ye
     }
     if (own) Log("shop sort: %d items placed first by the setting shopItems", own);
     if (CoreWrap(img + RVA_FN_LOADOUT_LIST, SS_LIST_BYTES, sizeof SS_LIST_BYTES, (void *)ShopListWrap, (void *volatile *)&g_ssOrig, "shop sort (list builder)"))
-        Log("shop sort: the shop's lists are sorted by type (%d items in the order)", g_ssItems);
+        Log(g_ssOn ? "shop sort: the shop's lists are sorted by type (%d items in the order)" : "shop sort: the list builder is wrapped for the shop page's tags only (%d items)", g_ssItems);
+    else g_ssOn = 0;
 }
 
 // --- The engine's menu files (v50) ---------------------------------------------------------------------------------------
@@ -483,6 +552,12 @@ static uintptr_t EmOpenWrap(void *self, const void *str)   // game thread (RmlUi
         _snprintf_s(path, sizeof path, _TRUNCATE, EM_PREFIX "%.*s", (int)n, p);
         for (char *c = path; *c; c++) if (*c == '\\') *c = '/';
         uintptr_t h = EmOpenPath(self, path);
+        if (_stricmp(path + sizeof EM_PREFIX - 1, "menu/pre_shop.rml") == 0) {   // v51: the shop's rows tagged for this page, or not
+            // (review) the lists may be built before the page is read (co-op builds them first): tag them now too
+            if (h && !InterlockedExchange(&g_emShopPage, 1))
+                for (int k = 0; k < 3; k++) __try { ShopTag(k); } __except (EXCEPTION_EXECUTE_HANDLER) { }
+            if (!h) InterlockedExchange(&g_emShopPage, 0);   // the kpf switched off: the game's own page, untagged rows
+        }
         if (h) {
             if (g_emLogged < 40) { g_emLogged++; Log("menu files: %s served from tfengine.kpf", path + sizeof EM_PREFIX - 1); }
             return h;

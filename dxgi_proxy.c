@@ -4009,7 +4009,7 @@ static void CoopStart(int viaArg, int viaMod)
     OpenLog();
     g_verbose = viaArg || FlagFile("tfcoop_debug.txt");   // v19: before the first lines (the log limit reads it)
     unsigned char *img = (unsigned char *)GetModuleHandleW(NULL);
-    Log("tfcoop proxy v50 loaded (%s), image base %p", viaMod ? "tfcoop mod enabled" : "-multiplayer", img);
+    Log("tfcoop proxy v51 loaded (%s), image base %p", viaMod ? "tfcoop mod enabled" : "-multiplayer", img);
     Log("start-up: Saved Games folder %s", SaveDir());
     LogSplit(img);   // test runs: each copy's own engine log
     if (g_pathLossy) {   // v40
@@ -4090,7 +4090,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
         if (viaArg || viaMod) CoopStart(viaArg, viaMod);
         else if (FlagFile("tfcoop_debug.txt")) {   // v46: co-op off, the engine features' lines only on request
             OpenLog(); g_verbose = 1;
-            Log("tfcoop proxy v50 loaded (co-op off: engine features only, debug log), image base %p", g_exe);
+            Log("tfcoop proxy v51 loaded (co-op off: engine features only, debug log), image base %p", g_exe);
         }
         EngineFeatures();   // tfe_fixes.c: the Mods-page pictures, co-op on or off (v46: their own addresses only)
         // the worker can't start before the loader lock is free (end of this call); its later patches pause threads

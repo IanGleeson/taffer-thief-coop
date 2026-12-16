@@ -1,0 +1,100 @@
+/* Taffer's Engine: additions to the shop page (menu/pre_shop.rml), on top of the game's rcss/shop.rcss. */
+
+/* The Cash frame of the shop's own art, for the info boxes */
+@spritesheet {
+    src: "/menu/assets/menu_fg_shop_16-10.dds";
+    tfe_shop_frame: 1400px 0px 336px 90px;
+}
+
+@media (min-resolution: 1.2x) {
+    @spritesheet {
+        src: "/menu/assets/menu_fg_shop_16-10@2x.dds";
+        resolution: 2x;
+        tfe_shop_frame: 2789px 0px 669px 180px;
+    }
+}
+
+@spritesheet {
+    src: "/mods/tfengine/menu/assets/tfe_ribbon.png";
+    resolution: 2x;
+    tfe_ribbon: 0px 0px 34px 144px;
+}
+
+/* Info boxes: a row of them ending at the Cash frame; only the tagged rows show (tfe_on) */
+
+tfe_infos {
+    position: absolute;
+    left: 340dp;
+    top: 0dp;
+    width: 1050dp;
+    height: 90dp;
+
+    display: flex;
+    flex-direction: row;
+    justify-content: flex-end;
+}
+
+tfe_info {
+    display: none;
+}
+
+tfe_info.tfe_on {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    flex-shrink: 0;
+
+    width: 318dp;
+    height: 90dp;
+    margin-left: 12dp;
+
+    decorator: image(tfe_shop_frame fill);
+    text-align: center;
+}
+
+tfe_cap {
+    display: block;
+    margin-top: 4dp;
+
+    font-family: var(--alt-font-family);
+    font-size: 14pt;
+    color: #c9b49c;
+}
+
+tfe_val {
+    display: block;
+
+    font-size: 20pt;
+}
+
+@media (max-aspect-ratio: 16/11) {
+    tfe_infos {
+        left: 335dp;
+        width: 767dp;
+    }
+
+    tfe_info.tfe_on {
+        width: 245dp;
+        margin-left: 10dp;
+    }
+
+    tfe_cap {
+        font-size: 12pt;
+    }
+
+    tfe_val {
+        font-size: 18pt;
+    }
+}
+
+/* Starting gear: the info lines are in the boxes instead */
+
+shop_item.tfe_info {
+    display: none;
+}
+
+/* Black Market rows: a plum ribbon over the row's left edge */
+
+shop_item.tfe_bm {
+    decorator: image(tfe_ribbon scale-none left top);
+}
