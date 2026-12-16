@@ -437,10 +437,14 @@ static void InstallShopSort(unsigned char *img)   // DllMain: no game threads ye
 // the engine's file system: base.kpf, <game>\local with -local (co-op's), a campaign's root. Mod kpfs are mounted there
 // too, but nothing asks them for menu files. The engine's pages and its changes to the game's ship in the mod kpf
 // tfengine.kpf: for a path under menu/ the hook first opens it inside that kpf, and the path itself only when the kpf
-// hasn't got it. RmlUi keeps the path it asked for, so a page's own links (rcss/x.rcss, lua/x.lua) come here as well.
+// hasn't got it. RmlUi keeps the path it asked for, so a page's own links (rcss/x.rcss, lua/x.lua) come here as well
+// (only a replaced .rml tested so far). Pictures (menu/assets) most likely load through the render interface, not here.
 // The engine's file system names a mod kpf's files mods/<kpf name>/<path> (not kpf:/mods/..., nor with .kpf), and only
 // while the mod is on in Extras > Mods: switched off, it isn't mounted and the game's own pages load (runs m1, m2).
-// Co-op's hook on the same slot (MenuOpenHook, tfc_fmget.c, installed first) is the one called next.
+// Order: the kpf's file wins over co-op's local\ copy and over a campaign's own (as co-op's do over a campaign's). So the
+// kpf must never carry co-op's files: the hook passes them by (EmCoopFile), or the Co-op button would go.
+// Next in the chain: co-op's hook on the same slot when co-op put it in (MenuOpenHook, tfc_fmget.c, installed first),
+// else the game's Open.
 #define EM_PREFIX "mods/tfengine/"
 EXTERN_C IMAGE_DOS_HEADER __ImageBase;   // this DLL
 typedef uintptr_t (*EmOpenFn)(void *self, const void *path);
@@ -452,8 +456,16 @@ typedef struct { union { char buf[16]; const char *ptr; }; size_t size, cap; } E
 static uintptr_t EmOpenPath(void *self, const char *path)   // the next Open, for a path of ours
 {
     EmStr s; memset(&s, 0, sizeof s);
-    s.ptr = path; s.size = strlen(path); s.cap = s.size > 15 ? s.size : 15 + 1;   // over 15: the chars are behind the pointer
+    s.ptr = path; s.size = strlen(path); s.cap = s.size > 15 ? s.size : 15 + 1;   // always the pointer form: a capacity over 15 says so
     return g_emNext(self, &s);
+}
+
+static int EmCoopFile(const char *p, size_t n)   // co-op's menu files (local\menu): lua/modscript.lua, *coop*, skins/
+{
+    char low[208]; size_t i;
+    for (i = 0; i < n && i < sizeof low - 1; i++) low[i] = p[i] == '\\' ? '/' : (char)tolower((unsigned char)p[i]);
+    low[i] = 0;
+    return strcmp(low, "menu/lua/modscript.lua") == 0 || strstr(low, "coop") != NULL || strncmp(low, "menu/skins/", 11) == 0;
 }
 
 static uintptr_t EmOpenWrap(void *self, const void *str)   // game thread (RmlUi)
@@ -464,7 +476,7 @@ static uintptr_t EmOpenWrap(void *self, const void *str)   // game thread (RmlUi
         size_t cap = *(const size_t *)((const char *)str + 0x18);
         p = cap > 15 ? *(const char *const *)str : (const char *)str;
         while (n && (*p == '/' || *p == '\\')) { p++; n--; }
-        if (n < 6 || n > 200 || _strnicmp(p, "menu", 4) != 0 || (p[4] != '/' && p[4] != '\\')) p = NULL;
+        if (n < 6 || n > 200 || _strnicmp(p, "menu", 4) != 0 || (p[4] != '/' && p[4] != '\\') || EmCoopFile(p, n)) p = NULL;
     } __except (EXCEPTION_EXECUTE_HANDLER) { p = NULL; }
     if (p) {
         char path[sizeof EM_PREFIX + 208];
@@ -489,6 +501,7 @@ static void InstallMenuFiles(unsigned char *img)   // DllMain: no game threads y
     IMAGE_NT_HEADERS *dnt = (IMAGE_NT_HEADERS *)(dll + __ImageBase.e_lfanew);
     int inExe = (unsigned char *)fn >= img && (unsigned char *)fn < img + nt->OptionalHeader.SizeOfImage;
     int ours = (unsigned char *)fn >= dll && (unsigned char *)fn < dll + dnt->OptionalHeader.SizeOfImage;   // co-op's hook, already in
+    if (fn == (void *)EmOpenWrap) return;   // in already (it would call itself)
     if (!inExe && !ours) { Log("ERROR menu files: the RmlUi file interface isn't as expected - the engine's menu pages are off"); return; }
     DWORD old;
     if (!VirtualProtect(slot, sizeof *slot, PAGE_READWRITE, &old)) { Log("ERROR menu files: the RmlUi file interface can't be changed (%lu)", GetLastError()); return; }
