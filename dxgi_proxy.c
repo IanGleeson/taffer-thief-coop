@@ -1658,6 +1658,7 @@ static void KexFmGet(void) { CmdFmGet(); }   // fan mission downloads (tfc_fmget
 static void KexMenuReload(void) { CmdMenuReload(); }
 static void KexModScript(void) { CmdModScript(); }
 static void KexFmCur(void) { CmdFmCur(); }
+static void KexModPlan(void) { char a[64]; KexArgs(a, sizeof a); CmdModPlan(a); }   // the host's mods (tfc_modget.c)
 // tfcoop_note nosave|noload: the menu refused a save/load; the mission script shows why on the HUD
 static void KexNote(void)
 {
@@ -1748,7 +1749,7 @@ static void KexKitArm(void)
 }
 static KexCmd g_kexCmds[] = {   // v40: sized by its entries
     { "tfcoop_ui", NULL, KexUi, NULL }, { "tfcoop_host", NULL, KexHost, NULL }, { "tfcoop_join", NULL, KexJoin, NULL },
-    { "tfcoop_start", NULL, KexStart, NULL }, { "tfcoop_leave", NULL, KexLeave, NULL }, { "tfcoop_fmget", NULL, KexFmGet, NULL }, { "tfcoop_menureload", NULL, KexMenuReload, NULL }, { "tfcoop_modscript", NULL, KexModScript, NULL }, { "tfcoop_fmcur", NULL, KexFmCur, NULL }, { "tfcoop_note", NULL, KexNote, NULL },
+    { "tfcoop_start", NULL, KexStart, NULL }, { "tfcoop_leave", NULL, KexLeave, NULL }, { "tfcoop_fmget", NULL, KexFmGet, NULL }, { "tfcoop_menureload", NULL, KexMenuReload, NULL }, { "tfcoop_modscript", NULL, KexModScript, NULL }, { "tfcoop_fmcur", NULL, KexFmCur, NULL }, { "tfcoop_modplan", NULL, KexModPlan, NULL },{ "tfcoop_note", NULL, KexNote, NULL },
     { "tfcoop_log", NULL, KexLog, NULL }, { "tfcoop_page", NULL, KexPage, NULL }, { "tfcoop_info", NULL, KexInfo, NULL }, { "tfcoop_ready", NULL, KexReady, NULL },
     { "tfcoop_set", NULL, KexSet, NULL }, { "tfcoop_copy", NULL, KexCopy, NULL }, { "tfcoop_scan", NULL, KexScan, NULL },
     { "tfcoop_loadslot", NULL, KexLoadSlot, NULL },
@@ -4499,7 +4500,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
             OpenLog();
             g_verbose = viaArg || FlagFile("tfcoop_debug.txt");   // v19: before the first lines (the log limit reads it)
             unsigned char *img = (unsigned char *)GetModuleHandleW(NULL);
-            Log("tfcoop proxy v43 loaded (%s), image base %p", viaMod ? "tfcoop mod enabled" : "-multiplayer", img);
+            Log("tfcoop proxy v44 loaded (%s), image base %p", viaMod ? "tfcoop mod enabled" : "-multiplayer", img);
             Log("start-up: Saved Games folder %s", SaveDir());
             LogSplit(img);   // test runs: each copy's own engine log
             if (g_pathLossy) {   // v40

@@ -139,6 +139,12 @@ if ($campA) {
 # fmgetas=<file>: the client downloads the host's fan mission under this name (both copies share fms\); fmauto: the
 # client's page takes the download or load offer by itself
 $fmGetAs = @($args | Where-Object { $_ -like 'fmgetas=*' }); $fmGetAs = if ($fmGetAs.Count) { $fmGetAs[0].Substring(8) } else { '' }
+# the host's mods (tfc_modget.c): modmiss=<name>: once the host is up, cam_mod.ini loses that mod, so the client starts
+# without it and is offered the host's list; modget: the client also treats its file as missing and downloads it (into
+# Saved Games\tfcoop_mods - both copies share mods\); modleave: once in, the client leaves (its own list must come back).
+$modMiss = @($args | Where-Object { $_ -like 'modmiss=*' }); $modMiss = if ($modMiss.Count) { $modMiss[0].Substring(8) } else { '' }
+$MGD = "$SG\tfcoop_mods"; $mgdHad = @(Get-ChildItem $MGD -File -ErrorAction SilentlyContinue | ForEach-Object { $_.Name })
+function ModPathLine { ((Get-Content $CMI) | Where-Object { $_ -match '^\s*mod_path\s' } | Select-Object -First 1) }
 $QS = "$SG\saves\quick.sav"; $QSB = "$Q\quick.sav.$tag.bak"; $hadQs = Test-Path $QS; if ($hadQs) { Copy-Item $QS $QSB -Force; $qsHash = (Get-FileHash $QS).Hash }   # the user's own quick save: put back after the run
 # the tfcoop package (as build.py would put it in the kpf) + the co-op menu
 & python -I "$SRC\mods-src\build.py" stage _coop/tfcoop "$G\res" | Out-Null
@@ -245,11 +251,19 @@ try {
   if ($fmGetAs) { $env:TFCOOP_FMGET_AS = $fmGetAs }
   if ($args -contains 'fmauto') { $env:TFCOOP_FMGET_AUTO = '1' }
   if ($args -contains 'fmopen') { $env:TFCOOP_FMGET_OPEN = '1' }   # the client's page: as if joined from the open games list
+  if ($modMiss) {   # the client starts without that mod (the host already has its list mounted and in its hello)
+    $lines = [System.IO.File]::ReadAllLines($CMI)
+    for ($k = 0; $k -lt $lines.Count; $k++) {
+      if ($lines[$k] -match '^(\s*mod_path\s+)(.*)$') { $ents = @($Matches[2] -split '\+' | Where-Object { $_ -ne "kpf:/mods/$modMiss" }); $lines[$k] = $Matches[1] + ($ents -join '+') }
+    }
+    [System.IO.File]::WriteAllLines($CMI, $lines); "modmiss: the client starts without $modMiss`: $(ModPathLine)"
+    if ($args -contains 'modget') { $env:TFCOOP_MODGET_MISS = $modMiss; "modget: the client downloads $modMiss" }
+  }
   $env:TFCOOP_NAME = 'Player Two'   # both copies share one Steam account: give the 2nd its own name
   if ($args -contains 'nosynch') { $env:TFCOOP_NOSYNCH = '1' }   # v20: the client never calls StartSynch
   & powershell -NoProfile -File $M launchB | Out-Null
   $env:TFCOOP_NOSYNCH = $null
-  $env:TFCOOP_FAKEMODS = $null; $env:TFCOOP_NAME = $null; $env:TFCOOP_FAKEFM = $null; $env:TFCOOP_FM_ARG = $null; $env:TFCOOP_FMGET_AS = $null; $env:TFCOOP_FMGET_AUTO = $null; $env:TFCOOP_FMGET_OPEN = $null
+  $env:TFCOOP_FAKEMODS = $null; $env:TFCOOP_NAME = $null; $env:TFCOOP_FAKEFM = $null; $env:TFCOOP_FM_ARG = $null; $env:TFCOOP_FMGET_AS = $null; $env:TFCOOP_FMGET_AUTO = $null; $env:TFCOOP_FMGET_OPEN = $null; $env:TFCOOP_MODGET_MISS = $null
   $t0 = Get-Date; while (((Get-Date) - $t0).TotalSeconds -lt 40) { $ps = @(Get-Process -Name Thief1Remastered -ErrorAction SilentlyContinue | Sort-Object StartTime); if ($ps.Count -ge 2 -and $ps[-1].MainWindowHandle -ne 0) { break }; Start-Sleep -Milliseconds 200 }
   $B = (Get-Process -Name Thief1Remastered | Sort-Object StartTime | Select-Object -Last 1).Id; "client B pid $B"
   if ($B -eq $A) { throw "the second copy didn't start" }
@@ -295,10 +309,28 @@ try {
       WaitLog $B $markB 'unfinished download .* removed' 5 'the .part removed'
       "  .part files left in fms: $(@(Get-ChildItem "$G\fms" -Filter '*.part' -ErrorAction SilentlyContinue).Count)"
     }
-    WaitLog $B $markB 'session: ready - Connected' 15 'client connected'
+    if ($modMiss) {   # the host's mods: offer, (download,) switch, join again
+      WaitLog $B $markB 'modget: offer' 15 'client offered the host''s mods'
+      if ($args -contains 'modget') { WaitLog $B $markB 'modget: all \d+ mods downloaded' 60 'client downloaded'; WaitLog $A $markA 'has downloaded your mods' 10 'host saw the download' }
+      WaitLog $B $markB 'mods: the game.s list now' 30 'client switched'
+      "  cam_mod.ini now: $(ModPathLine)"
+      Start-Sleep -Milliseconds 300; Shot $B 'client_switched'
+    }
+    WaitLog $B $markB 'session: ready - Connected' 30 'client connected'
     WaitLog $A $markA 'session: ready - .* joined' 5 'host saw the join'
     Start-Sleep -Milliseconds 500           # the pages redraw their text
     Shot $B 'client_joined'; Shot $A 'host_joined'
+    if ($modMiss -and ($args -contains 'modleave')) {   # Esc asks (Stay focused, on the right), Left + Enter = Leave: the client's own mods come back
+      $mk = tgLogSize "tfcoop_$B.log"
+      KeyP $B esc; Start-Sleep -Milliseconds 900; Shot $B 'client_leave_asked'
+      KeyP $B left 1; KeyP $B enter
+      WaitLog $B $mk 'your own list goes back' 10 'client''s own mods back'
+      Start-Sleep -Milliseconds 800; Shot $B 'client_left'
+      "  cam_mod.ini now: $(ModPathLine)"
+      "  own.txt left: $(Test-Path "$MGD\own.txt")"
+      "modleave: the run ends here (the client has left; the lobby steps after this would press buttons on its hub)"
+      return   # (the finally block below still cleans up)
+    }
     if ($args -contains 'busy') {
       "--- third player: connects while Player Two is in"
       $tc = New-Object System.Net.Sockets.TcpClient; $tc.Connect('127.0.0.1', 5069); $ns = $tc.GetStream(); $ns.ReadTimeout = 3000
@@ -1330,6 +1362,14 @@ try {
   if ((Get-FileHash $CMI).Hash -ne $cmiHash) { "cam_mod.ini changed during the run:"; Get-Content $CMI | Where-Object { $_ -match '^\s*fm' }; Copy-Item $CMIB $CMI -Force; "cam_mod.ini put back" }
   if ($fmGetAs -and $fmHost -and (Test-Path "$G\fms\$fmGetAs")) {   # byte for byte the host's file?
     $same = (Get-FileHash "$G\fms\$fmGetAs").Hash -eq (Get-FileHash "$G\fms\$fmHost").Hash; "download identical to the host's $fmHost`: $same"
+  }
+  if ($modMiss) {   # the host's mods: what the run left in the cache (removed) and the client's own-list file
+    if (Test-Path "$MGD\own.txt") { "own.txt left by the run:"; Get-Content "$MGD\own.txt"; Remove-Item "$MGD\own.txt" -Force }
+    Get-ChildItem $MGD -File -ErrorAction SilentlyContinue | Where-Object { $mgdHad -notcontains $_.Name } | ForEach-Object {
+      $orig = "$G\mods\" + ($_.Name -replace '-\d+\.kpf(\.part)?$', '.kpf')
+      $same = if ((Test-Path $orig) -and $_.Name -notlike '*.part') { (Get-FileHash $_.FullName).Hash -eq (Get-FileHash $orig).Hash } else { 'n/a' }
+      "cache file made by the run: $($_.Name) $($_.Length) bytes (identical to mods\: $same)"; Remove-Item $_.FullName -Force
+    }
   }
   if ($fmGetAs) {   # the downloaded copy (and an unfinished one)
     foreach ($f in @("$G\fms\$fmGetAs", "$G\fms\$fmGetAs.part")) { if (Test-Path $f) { "download left: $f $((Get-Item $f).Length) bytes"; Remove-Item $f -Force } }

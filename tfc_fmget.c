@@ -18,6 +18,11 @@
 #define TFC_FM_MAX     0xFFFF0000ull         // the page's progress fields are 32-bit: under 4 GB
 
 static volatile LONG g_wsReq;     // a Workshop download asked by the page (game thread -> session thread, WsPump)
+// the host's mods (tfc_modget.c, included after this file): the same connection carries a list of files
+static int ModServeNext(void);
+static void ModInfo(const char *p, unsigned len);
+static void ModFileEnd(unsigned crc);
+static void ModReady(const char *msg);
 
 // test only (coop_run fmauto): the page acts on an offer by itself, once (no clicking on one PC)
 static int g_fmAuto = -1;
@@ -115,8 +120,10 @@ static void FmOfferSet(const char *mine, const char *theirs)
     char kind[8] = "", label[300] = "", file[128] = "", size[24] = "";
     unsigned long long bytes = 0;
     int same = 1, fmChecked = 0;   // fmChecked: the refusal is about the campaign (CompareHello's order: proto, exe, fm, mods)
-    static const char *const keys[] = { "proto", "exe", "mods" };
-    for (int i = 0; i < 3 && same; i++) { HelloField(mine, keys[i], a, sizeof a); HelloField(theirs, keys[i], b, sizeof b); same = !strcmp(a, b); if (i == 1) fmChecked = same; }
+    // (v44: the mods aren't compared: when they differ too, the campaign is fixed first and the next join offers the mods)
+    static const char *const keys[] = { "proto", "exe" };
+    for (int i = 0; i < 2 && same; i++) { HelloField(mine, keys[i], a, sizeof a); HelloField(theirs, keys[i], b, sizeof b); same = !strcmp(a, b); }
+    fmChecked = same;
     char fa[300], fb[300];
     HelloField(mine, "fm", fa, sizeof fa); HelloField(theirs, "fm", fb, sizeof fb);
     g_fmWhyUntil = 0;
@@ -151,7 +158,7 @@ static void FmOfferSet(const char *mine, const char *theirs)
     SesLock();
     strcpy_s(S.fmOffer, sizeof S.fmOffer, kind); strcpy_s(S.fmLabel, sizeof S.fmLabel, label);
     strcpy_s(S.fmFile, sizeof S.fmFile, file); strcpy_s(S.fmSize, sizeof S.fmSize, size);
-    S.fmBytes = bytes;
+    S.fmBytes = bytes; S.modFlow = 0;   // (ModOfferSet, next, may make it a mods offer)
     if (kind[0]) S.fmOfferSeq++;
     S.dirty = 1;
     SesUnlock();
@@ -165,15 +172,19 @@ static void FmPartPath(const char *file, char *out, size_t n) { _snprintf_s(out,
 static void FmPartsClean(void)
 {
     char pat[MAX_PATH]; WIN32_FIND_DATAA fd;
-    _snprintf_s(pat, sizeof pat, _TRUNCATE, "%s\\fms\\*.part", g_gameDir);
-    HANDLE h = FindFirstFileA(pat, &fd);
-    if (h == INVALID_HANDLE_VALUE) return;
-    do {
-        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
-        char path[MAX_PATH]; _snprintf_s(path, sizeof path, _TRUNCATE, "%s\\fms\\%s", g_gameDir, fd.cFileName);
-        if (DeleteFileA(path)) Log("fmget: an unfinished download from an earlier run removed (%s)", fd.cFileName);
-    } while (FindNextFileA(h, &fd));
-    FindClose(h);
+    for (int k = 0; k < 2; k++) {   // fms\ and the mod cache (tfc_modget.c)
+        char dir[MAX_PATH];
+        if (k) _snprintf_s(dir, sizeof dir, _TRUNCATE, "%s\\tfcoop_mods", g_savedGames); else _snprintf_s(dir, sizeof dir, _TRUNCATE, "%s\\fms", g_gameDir);
+        _snprintf_s(pat, sizeof pat, _TRUNCATE, "%s\\*.part", dir);
+        HANDLE h = FindFirstFileA(pat, &fd);
+        if (h == INVALID_HANDLE_VALUE) continue;
+        do {
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+            char path[MAX_PATH]; _snprintf_s(path, sizeof path, _TRUNCATE, "%s\\%s", dir, fd.cFileName);
+            if (DeleteFileA(path)) Log("fmget: an unfinished download from an earlier run removed (%s)", path);
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
 }
 
 // The current peer's download or upload ends (PeerClear): the file closed, an unfinished download's .part deleted
@@ -181,9 +192,9 @@ static void FmPeerEnd(Peer *p)
 {
     if (p->fmHandle && p->fmHandle != INVALID_HANDLE_VALUE) CloseHandle(p->fmHandle);
     p->fmHandle = NULL;
-    if (p->fm == 2 && p->fmName[0] && !p->fmDone) {
-        char part[MAX_PATH]; FmPartPath(p->fmName, part, sizeof part);
-        if (DeleteFileA(part)) Log("fmget: the unfinished download %s removed", part);
+    if (p->fm == 2 && p->fmPart[0]) {   // a file still being written (cleared once it has its place)
+        if (DeleteFileA(p->fmPart)) Log("fmget: the unfinished download %s removed", p->fmPart);
+        p->fmPart[0] = 0;
     }
 }
 
@@ -211,7 +222,7 @@ static void FmServeBegin(const char *who)
     }
     char field[300]; _snprintf_s(field, sizeof field, _TRUNCATE, "%s:%llu", name, bytes);
     FmLabel(field, label, sizeof label);
-    CUR.fm = 1; CUR.fmHandle = h; CUR.fmSize = bytes; CUR.fmPos = CUR.fmAck = 0; CUR.fmCrc = 0;
+    CUR.fm = 1; CUR.fmHandle = h; CUR.fmSize = CUR.fmFileEnd = bytes; CUR.fmPos = CUR.fmAck = 0; CUR.fmCrc = 0;
     strcpy_s(CUR.fmName, sizeof CUR.fmName, file);
     strcpy_s(CUR.name, sizeof CUR.name, who);
     char info[200]; _snprintf_s(info, sizeof info, _TRUNCATE, "%llu\n%s\n", bytes, file);
@@ -234,11 +245,11 @@ static void FmServePump(void)   // host, the current peer: pieces while the wind
 {
     static char buf[TFC_FM_CHUNK];   // session thread only
     ULONGLONG t0 = GetTickCount64();
-    while (!CUR.fmDone && CUR.fmPos < CUR.fmSize && CUR.fmPos - CUR.fmAck < TFC_FM_WINDOW && GetTickCount64() - t0 < 30) {
-        DWORD want = (DWORD)(CUR.fmSize - CUR.fmPos > TFC_FM_CHUNK ? TFC_FM_CHUNK : CUR.fmSize - CUR.fmPos), got = 0;
+    while (!CUR.fmDone && CUR.fmPos < CUR.fmFileEnd && CUR.fmPos - CUR.fmAck < TFC_FM_WINDOW && GetTickCount64() - t0 < 30) {
+        DWORD want = (DWORD)(CUR.fmFileEnd - CUR.fmPos > TFC_FM_CHUNK ? TFC_FM_CHUNK : CUR.fmFileEnd - CUR.fmPos), got = 0;
         if (!ReadFile(CUR.fmHandle, buf, want, &got, NULL) || got != want) {
             Log("fmget: ERROR reading %s at %llu (%lu)", CUR.fmName, CUR.fmPos, GetLastError());
-            const char *t = "The host's game couldn't read its fan mission.";
+            const char *t = CUR.fmKind ? "The host's game couldn't read one of its mods." : "The host's game couldn't read its fan mission.";
             SendMsg(M_BUSY, t, (unsigned)strlen(t));
             CloseConn();
             return;
@@ -247,8 +258,9 @@ static void FmServePump(void)   // host, the current peer: pieces while the wind
         if (!SendMsg(M_FMDATA, buf, got)) return;   // (the loop's sendFailed check closes it)
         CUR.fmPos += got;
     }
-    if (!CUR.fmDone && CUR.fmPos >= CUR.fmSize) {
+    if (!CUR.fmDone && CUR.fmPos >= CUR.fmFileEnd) {
         SendMsg(M_FMEND, &CUR.fmCrc, 4);
+        if (CUR.fmKind && CUR.fmQ[0]) { Log("modget: %s sent to %s (CRC %08X)", CUR.fmName, CUR.name, CUR.fmCrc); ModServeNext(); return; }   // the next mod
         CUR.fmDone = 1;
         Log("fmget: all of %s sent to %s (CRC %08X) - waiting for them to close", CUR.fmName, CUR.name, CUR.fmCrc);
     }
@@ -260,8 +272,9 @@ static void FmServeEnd(void)
     char who[64], file[128]; int done = CUR.fmDone && CUR.fmAck >= CUR.fmSize;
     strcpy_s(who, sizeof who, CUR.name[0] ? CUR.name : "The other player"); strcpy_s(file, sizeof file, CUR.fmName);
     Log("fmget: %s %s (%llu of %llu bytes acknowledged)", who, done ? "has the whole file" : "stopped downloading", CUR.fmAck, CUR.fmSize);
+    const char *what = CUR.fmKind ? "your mods" : "your fan mission";
     CloseConn();
-    SesLock(); SesSet(S.peer ? NULL : "listening", done ? "%s has downloaded your fan mission." : "%s stopped downloading your fan mission.", who); SesUnlock();
+    SesLock(); SesSet(S.peer ? NULL : "listening", done ? "%s has downloaded %s." : "%s stopped downloading %s.", who, what); SesUnlock();
 }
 
 // --- client ----------------------------------------------------------------------------------------------------------
@@ -275,6 +288,7 @@ static void FmFail(const char *why)   // client, the current (download) connecti
 
 static void FmInfo(const char *p, unsigned len)   // client: M_FMINFO
 {
+    if (CUR.fmKind) { ModInfo(p, len); return; }   // one of the host's mods (tfc_modget.c)
     char t[300]; unsigned m = len < sizeof t - 1 ? len : (unsigned)sizeof t - 1;
     memcpy(t, p, m); t[m] = 0;
     char *nl = strchr(t, '\n'), file[128] = "";
@@ -304,8 +318,8 @@ static void FmInfo(const char *p, unsigned len)   // client: M_FMINFO
         FmFail(why);
         return;
     }
-    CUR.fmHandle = h; CUR.fmSize = bytes; CUR.fmPos = CUR.fmAck = 0; CUR.fmCrc = 0;
-    strcpy_s(CUR.fmName, sizeof CUR.fmName, target);
+    CUR.fmHandle = h; CUR.fmSize = CUR.fmFileEnd = bytes; CUR.fmPos = CUR.fmAck = 0; CUR.fmCrc = 0;
+    strcpy_s(CUR.fmName, sizeof CUR.fmName, target); strcpy_s(CUR.fmPart, sizeof CUR.fmPart, part);
     Log("fmget: downloading %s (%llu bytes) to %s", file, bytes, part);
     char sz[24]; FmSizeText(bytes, sz, sizeof sz);
     SesLock(); S.xferDir = 2; S.xferDone = 0; S.xferTotal = (unsigned)bytes; SesSet("downloading", "Downloading %s (%s) from the host...", label, sz); SesUnlock();
@@ -313,10 +327,10 @@ static void FmInfo(const char *p, unsigned len)   // client: M_FMINFO
 
 static void FmData(const char *p, unsigned len)   // client: M_FMDATA
 {
-    if (!CUR.fmHandle || CUR.fmPos + len > CUR.fmSize) { FmFail("the host sent more than the file holds."); return; }
+    if (!CUR.fmHandle || CUR.fmPos + len > CUR.fmFileEnd) { FmFail("the host sent more than the file holds."); return; }
     DWORD put = 0;
     if (!WriteFile(CUR.fmHandle, p, len, &put, NULL) || put != len) {
-        char why[160]; _snprintf_s(why, sizeof why, _TRUNCATE, "writing it to the fms folder failed (Windows error %lu).", GetLastError());
+        char why[160]; _snprintf_s(why, sizeof why, _TRUNCATE, "writing it to the %s folder failed (Windows error %lu).", CUR.fmKind ? "tfcoop_mods" : "fms", GetLastError());
         FmFail(why);
         return;
     }
@@ -329,12 +343,13 @@ static void FmData(const char *p, unsigned len)   // client: M_FMDATA
 static void FmEnd(const char *p, unsigned len)   // client: M_FMEND
 {
     unsigned crc = 0; if (len >= 4) memcpy(&crc, p, 4);
-    if (!CUR.fmHandle || CUR.fmPos != CUR.fmSize || crc != CUR.fmCrc) {
-        Log("fmget: ERROR %llu of %llu bytes, CRC %08X here, %08X at the host", CUR.fmPos, CUR.fmSize, CUR.fmCrc, crc);
+    if (!CUR.fmHandle || CUR.fmPos != CUR.fmFileEnd || crc != CUR.fmCrc) {
+        Log("fmget: ERROR %llu of %llu bytes, CRC %08X here, %08X at the host", CUR.fmPos, CUR.fmFileEnd, CUR.fmCrc, crc);
         FmFail("the file didn't arrive whole.");
         return;
     }
     CloseHandle(CUR.fmHandle); CUR.fmHandle = NULL;
+    if (CUR.fmKind) { ModFileEnd(crc); return; }   // one of the host's mods (tfc_modget.c)
     char part[MAX_PATH], final[MAX_PATH];
     FmPartPath(CUR.fmName, part, sizeof part);
     _snprintf_s(final, sizeof final, _TRUNCATE, "%s\\fms\\%s", g_gameDir, CUR.fmName);
@@ -343,7 +358,7 @@ static void FmEnd(const char *p, unsigned len)   // client: M_FMEND
         FmFail(why);
         return;
     }
-    CUR.fmDone = 1;
+    CUR.fmDone = 1; CUR.fmPart[0] = 0;
     Log("fmget: %s downloaded (%llu bytes, CRC %08X) - loading it, then joining again", final, CUR.fmSize, crc);
     char label[300];
     SesLock();
@@ -368,12 +383,15 @@ static void __cdecl CmdFmGet(void)
 {
     SesLock();
     int ws = !strcmp(S.fmOffer, "wsget") || !strcmp(S.fmOffer, "wsupd");
-    int ok = ws || (!strcmp(S.fmOffer, "get") && S.joinAddr[0]);
-    if (ok && !ws) S.reqJoin = 1;
+    int mods = !strcmp(S.fmOffer, "mods");   // the host's mods (tfc_modget.c)
+    int cached = mods && !S.modGet[0];       // every file is here already: nothing to download
+    int ok = ws || ((!strcmp(S.fmOffer, "get") || mods) && S.joinAddr[0]);
     SesUnlock();
     if (ws) { InterlockedExchange(&g_wsReq, 1); SesWake(); return; }   // from Steam, not the host
     if (!ok) { Log("fmget: tfcoop_fmget without an offer - ignored"); return; }
-    InterlockedExchange(&g_fmWant, 1);
+    if (cached) { ModReady("Switching to the host's mods, then joining again..."); return; }
+    InterlockedExchange(&g_fmWant, mods ? 2 : 1);   // before the join is asked for: its hello says what it wants
+    SesLock(); S.reqJoin = 1; SesUnlock();
     SesWake();
 }
 

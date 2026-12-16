@@ -1133,7 +1133,7 @@ function TfcDeathApply(st, from)
             if (typeof v == "string") ::TfcAv[k] = v;
             else TfcNetLog("settings (" + from + "): " + k + " must be a name - ignored");
         }
-        else if (k == "gold" || k == "shop" || k == "upnp" || k == "shareSettings" || k == "confirmLoad" || k == "listing" || k == "lateJoin" || k == "maxPlayers") {}   // the proxy reads these (0.10.0: listing, written by the Co-op page)
+        else if (k == "gold" || k == "shop" || k == "upnp" || k == "shareSettings" || k == "confirmLoad" || k == "listing" || k == "lateJoin" || k == "maxPlayers" || k == "shareMods") {}   // the proxy reads these (0.10.0: listing, written by the Co-op page)
         else TfcNetLog("settings (" + from + "): unknown setting \"" + k + "\" - ignored");
     }
 }

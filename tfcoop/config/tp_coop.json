@@ -1,5 +1,5 @@
 {
-  "_about": "Co-op settings. To change them, put a file with this name in Saved Games/Nightdive Studios/Thief Remastered containing only what you want to change, e.g. { \"settings\": { \"onDeath\": \"watch\" } }. The host's onDeath, respawnDelay, respawnAt and shareSettings are used by every player; confirmLoad, lateJoin, maxPlayers and upnp are read on the host only; watchView, watchDistance, watchHeight, partnerMarker, partnerDistance, skin and colour are each player's own. Mistakes are reported in darkscript.log and skipped.",
+  "_about": "Co-op settings. To change them, put a file with this name in Saved Games/Nightdive Studios/Thief Remastered containing only what you want to change, e.g. { \"settings\": { \"onDeath\": \"watch\" } }. The host's onDeath, respawnDelay, respawnAt and shareSettings are used by every player; confirmLoad, lateJoin, maxPlayers, shareMods and upnp are read on the host only; watchView, watchDistance, watchHeight, partnerMarker, partnerDistance, skin and colour are each player's own. Mistakes are reported in darkscript.log and skipped.",
   "_help": {
     "onDeath": "What happens when a player dies. \"endMission\": the mission fails for everyone, as in the original game. \"watch\": the dead player follows another player's view (the nearest one still alive) until the mission ends; once every player is dead, the mission fails. \"respawn\": the dead player follows another player's view for respawnDelay seconds, then comes back at respawnAt; if every player is dead at once, the mission fails.",
     "respawnDelay": "Seconds before a dead player comes back (respawn only), 3 to 300.",
@@ -15,7 +15,8 @@
     "confirmLoad": "Host's choice. When the host loads a save or quick loads during a mission, the other players' games load it too. \"on\": the game asks first (for quick load, press it again within 3 seconds). \"off\": it loads straight away, as in the original game.",
     "upnp": "Host's choice (also on the Co-op page's Settings). \"on\": while hosting, the game asks the router to forward port 5069 to this PC, so players outside your network can join by address. \"off\": no forward. The code and Steam invites work either way.",
     "lateJoin": "Host's choice (also on the Co-op page's Settings). Whether a player can join a mission that is already running. \"ask\": you are asked first (Esc opens the question). \"yes\": straight in. \"no\": only between missions.",
-    "maxPlayers": "Host's choice (also on the Co-op page's Settings). How many players a game takes, you included: 2, 3 or 4. Once it is full, anyone else who tries is told so."
+    "maxPlayers": "Host's choice (also on the Co-op page's Settings). How many players a game takes, you included: 2, 3 or 4. Once it is full, anyone else who tries is told so.",
+    "shareMods": "Host's choice (also on the Co-op page's Settings). A player whose mods differ from yours can download the ones they are missing, or have in another version, from you; their own mods come back when they leave the game. \"on\": any mod that is one file in your mods folder. \"off\": only Taffer's packs. Mods that come with the game, and Taffer's Co-op itself, are never sent."
   },
   "settings": {
     "onDeath": "endMission",
@@ -32,6 +33,7 @@
     "confirmLoad": "off",
     "upnp": "off",
     "lateJoin": "ask",
+    "shareMods": "on",
     "maxPlayers": 4
   }
 }

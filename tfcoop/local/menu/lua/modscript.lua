@@ -50,6 +50,81 @@ function tfcoop.fm_same(a, b)
     return bare(a) == bare(b)
 end
 
+-- The host's mods (tfc_modget.c): one step of a switch. The proxy writes the console commands for it to
+-- local/tfcoop/modplan.lua (nonce: this call's, so a file left from before is never run); they run here, in order.
+-- Returns ok, plan (plan.active: there was something to do; plan.fail: why it stopped).
+tfcoop.mod_nonce = tfcoop.mod_nonce or 0
+function tfcoop.mod_run(step)
+    tfcoop.mod_nonce = tfcoop.mod_nonce + 1
+    local nonce = tostring(tfcoop.mod_nonce) .. "x" .. tostring(math.random(100000, 999999))
+    tfc_modplan = nil
+    pcall(kex.execute, "tfcoop_modplan " .. step .. " " .. nonce)
+    pcall(dofile, "local/tfcoop/modplan.lua")
+    local p = tfc_modplan
+    if type(p) ~= "table" or p.nonce ~= nonce then
+        return false, nil
+    end
+    if p.fail ~= nil and p.fail ~= "" then
+        return false, p
+    end
+    for _, c in ipairs(p.cmds or {}) do
+        kex.execute(c)
+    end
+    return true, p
+end
+
+-- Switch to the host's mods (the files are in place or in the cache): the files that change are let go, swapped, and the
+-- host's list is applied (mod_apply: the game remounts and writes cam_mod.ini). On a failure the player's own list goes
+-- back. Returns ok, why.
+function tfcoop.mods_use()
+    local ok, p = tfcoop.mod_run("use1")
+    if ok then
+        ok, p = tfcoop.mod_run("use2")
+    end
+    pcall(kex.execute, "tfcoop_modplan done")
+    if not ok then
+        local why = (p ~= nil and p.fail ~= nil and p.fail ~= "") and p.fail or "the co-op files didn't answer"
+        kex.execute("tfcoop_log menu: switching to the host's mods failed - " .. why)
+        tfcoop.mods_restore()
+        return false, "Your mods couldn't be switched to the host's: " .. why .. "."
+    end
+    return true, nil
+end
+
+-- Leaving co-op: the player's own mods back, if a switch changed them (Saved Games/tfcoop_mods/own.txt). back3 removes
+-- own.txt only once back2's commands have run (a crash before that leaves it for the next try). Returns true when
+-- something went back. tfcoop.mods_checked: the proxy has answered once (the start-up check is done).
+function tfcoop.mods_restore()
+    local ok, p = tfcoop.mod_run("back1")
+    if p ~= nil then
+        tfcoop.mods_checked = true
+    end
+    if not ok or p == nil or not p.active then
+        return false
+    end
+    ok, p = tfcoop.mod_run("back2")
+    if ok then
+        ok, p = tfcoop.mod_run("back3")
+    end
+    pcall(kex.execute, "tfcoop_modplan done")
+    if ok then
+        kex.execute("tfcoop_log menu: your own mods are back")
+        kex.execute("tfcoop_menureload")
+    end
+    return ok
+end
+
+-- The main menu outside a session (nothing joined or on its way): the player's own mods back
+local MODS_BUSY = { connecting = true, handshake = true, downloading = true, fmready = true, ready = true, loading = true,
+    waiting = true, playing = true, sending = true, listening = true }
+function tfcoop.mods_restore_idle()
+    local st = tfcoop.read_state()
+    if st ~= nil and (st.peer or MODS_BUSY[st.phase or ""]) then
+        return false
+    end
+    return tfcoop.mods_restore()
+end
+
 -- v19: what the proxy found at start-up (local/tfcoop/proxy.lua): { ok = true|false, why = text }, or nil.
 function tfcoop.read_proxy()
     tfc_proxy = nil
@@ -1153,6 +1228,9 @@ end
 
 function tfcoop.invite_tick(el)
     pcall(tfcoop.invite_check)
+    if not tfcoop.mods_checked then   -- after a crash or quit while switched: the proxy's commands come a moment after the menu
+        pcall(tfcoop.mods_restore_idle)
+    end
     pcall(tfcoop.test_campaign_tick)
     tfcoop.invite_flip = not tfcoop.invite_flip
     pcall(kex.animate, el, "opacity", tfcoop.invite_flip and "0.99" or "1", 1.0)
@@ -1216,6 +1294,8 @@ if main ~= nil and main.on_load ~= nil and main.tfcoop_wrapped == nil then
         if tfcoop.reopen_page then
             tfcoop.reopen_page = nil
             kex.push_menu("coop.rml")
+        else   -- the host's mods were only for co-op: the player's own back (also after a crash: no page key yet)
+            pcall(tfcoop.mods_restore_idle)
         end
     end
 end

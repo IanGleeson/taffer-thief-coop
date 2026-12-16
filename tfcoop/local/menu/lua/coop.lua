@@ -289,6 +289,7 @@ function coop.join_to(addr, open)
     coop.joined_net = false
     coop.join_addr = addr
     tfcoop.join_target = addr        -- campaign check: joined again after a campaign loads (coop.fm_switch)
+    tfcoop.mod_done_seen = (tfcoop.state or {}).moddone   -- the host's mods: only a download from this join switches
     tfcoop.join_open = open == true  -- a game anyone may join: a fan mission download asks first
     if string.sub(addr, 1, 6) ~= "steam:" then
         set_field("coop_addr", addr)
@@ -507,6 +508,7 @@ local CHOICES = {
     upnp = { { "on", "On" }, { "off", "Off" } },
     listing = { { "unlisted", "Private" }, { "listed", "Public" } },   -- v29
     lateJoin = { { "ask", "Ask me" }, { "yes", "Always" }, { "no", "Between missions" } },   -- v42
+    shareMods = { { "on", "Any mod" }, { "off", "Taffer's only" } },
     maxPlayers = { { "2", "2" }, { "3", "3" }, { "4", "4" } },   -- phase 2b
     partnerMarker = { { "both", "Name and arrow" }, { "tag", "Name" }, { "arrow", "Arrow" }, { "none", "Off" } },
     partnerDistance = { { "on", "On" }, { "off", "Off" } },
@@ -520,7 +522,7 @@ local CHOICES = {
 -- v43: Settings rows: the name shown, and what the help line says while the row has the focus
 local SETTING_NAME = {
     onDeath = "On death", respawnDelay = "Respawn delay", respawnAt = "Respawn at", gold = "Shop gold", shop = "Shop stock",
-    lateJoin = "Join in progress", maxPlayers = "Max players", listing = "Who can join", upnp = "UPnP port forwarding",
+    lateJoin = "Join in progress", maxPlayers = "Max players", listing = "Who can join", upnp = "UPnP port forwarding", shareMods = "Share mods",
     skin = "Outfit", colour = "Colour", watchView = "Spectate view", partnerMarker = "Player markers", partnerDistance = "Distance",
 }
 local SETTING_HELP = {
@@ -533,6 +535,7 @@ local SETTING_HELP = {
     maxPlayers = "How many players the lobby takes, you included. Players already in stay.",
     listing = '<coop_hk>Private:</coop_hk> players join with your lobby code or a Steam invite. <coop_hk>Public:</coop_hk> it is also listed under Public for players with the same game version and mods. Steam friends see it either way.',
     upnp = "Asks your router to forward the co-op port while you host. Only needed when players join by address (Direct Connect).",
+    shareMods = '<coop_hk>Any mod:</coop_hk> a player who is missing one of your mods, or has another version, can download it from you. <coop_hk>Taffer\'s only:</coop_hk> only Taffer\'s packs are sent. Mods that come with the game never are.',
     skin = "How the other players see you.",
     colour = "The outfit's colour. Some outfits come in one colour only.",
     watchView = "How you watch another player while you are dead.",
@@ -556,7 +559,7 @@ function coop.cycle(key, dir)
         return
     end
     if st.role == 2 and (key == "onDeath" or key == "respawnDelay" or key == "respawnAt" or key == "gold" or key == "shop"
-        or key == "lateJoin" or key == "maxPlayers" or key == "listing" or key == "upnp") then
+        or key == "lateJoin" or key == "maxPlayers" or key == "listing" or key == "upnp" or key == "shareMods") then
         return   -- the host's choice on a client's page
     end
     local list = CHOICES[key]
@@ -621,6 +624,7 @@ function coop.leave()
         kex.execute("tfcoop_leave")
         kex.execute("net_leave")
     end
+    pcall(tfcoop.mods_restore)   -- the host's mods were only for this game: the player's own back
     coop.mode = "choose"
     coop.joined_net = false
     coop.host_since = nil
@@ -1173,6 +1177,11 @@ local function fm_offer_label(st)
         return "Load It and Join"
     elseif st.fmoffer == "reset" then
         return "Load the Original Campaign"
+    elseif st.fmoffer == "mods" then   -- the host's mods (tfc_modget.c): download what's missing, or only switch
+        if st.fmsize ~= nil and st.fmsize ~= "" then
+            return "Get Host's Mods (" .. st.fmsize .. ")"
+        end
+        return "Use Host's Mods"
     end
     return ""
 end
@@ -1180,7 +1189,7 @@ end
 -- A game from the public list (or an open game on this network) is anyone's: ask first (dialog_coop_fmget.rml)
 function coop.fm_get_click()
     local st = tfcoop.read_state() or {}
-    if tfcoop.join_open and st.fmoffer == "get" then   -- (a Workshop item comes from Steam, not from the host)
+    if tfcoop.join_open and (st.fmoffer == "get" or (st.fmoffer == "mods" and (st.modget or "") ~= "")) then   -- (a Workshop item comes from Steam, not from the host)
         kex.open_dialog("dialog_coop_fmget.rml")
     else
         coop.fm_get()
@@ -1190,7 +1199,14 @@ end
 function coop.fill_fmget(doc)
     local st = tfcoop.read_state() or {}
     local el = doc:GetElementById("coop_fmget_text")
-    if el ~= nil then
+    if el ~= nil and st.fmoffer == "mods" then
+        local names = {}
+        for item in string.gmatch(st.modget or "", "[^,]+") do
+            names[#names + 1] = esc((string.match(item, "^(.-):%d+$")) or item)
+        end
+        el.inner_rml = "Download " .. (#names == 1 and "the mod " or "the mods ") .. table.concat(names, ", ") .. " (" .. esc(st.fmsize or "") .. ") from this host? "
+            .. "You found the game in the public list. Mods bring their own scripts, so only take them from someone you trust."
+    elseif el ~= nil then
         el.inner_rml = "Download " .. esc(st.fmlabel or "the fan mission") .. " (" .. esc(st.fmsize or "") .. ") from this host? "
             .. "You found the game in the public list. A fan mission brings its own scripts, so only take one from someone you trust."
     end
@@ -1198,11 +1214,11 @@ end
 
 function coop.fm_get()
     local st = tfcoop.read_state()
-    if st == nil or (st.fmoffer ~= "get" and st.fmoffer ~= "wsget" and st.fmoffer ~= "wsupd") then
+    if st == nil or (st.fmoffer ~= "get" and st.fmoffer ~= "wsget" and st.fmoffer ~= "wsupd" and st.fmoffer ~= "mods") then
         return
     end
     tfcoop.notice = nil
-    kex.execute("tfcoop_log page: downloading " .. tostring(st.fmlabel) .. (st.fmoffer == "get" and " from the host" or " from the Steam Workshop"))
+    kex.execute("tfcoop_log page: downloading " .. tostring(st.fmlabel) .. ((st.fmoffer == "get" or st.fmoffer == "mods") and " from the host" or " from the Steam Workshop"))
     kex.execute("tfcoop_fmget")
 end
 
@@ -1234,7 +1250,7 @@ end
 
 function coop.fm_act(st)
     st = st or tfcoop.read_state() or {}
-    if st.fmoffer == "get" or st.fmoffer == "wsget" or st.fmoffer == "wsupd" then
+    if st.fmoffer == "get" or st.fmoffer == "wsget" or st.fmoffer == "wsupd" or st.fmoffer == "mods" then
         coop.fm_get_click()
     elseif st.fmoffer == "load" or st.fmoffer == "reset" then
         coop.fm_load()
@@ -1315,6 +1331,28 @@ function coop.fm_try()
     else
         p.wait = 8   -- page ticks (about four a second) until the next try
     end
+end
+
+-- The host's mods are here (downloaded, or in the cache): switch to them (modscript.lua tfcoop.mods_use), then join the
+-- same game again; the menus reload on the next frame as after a campaign load. Leaving co-op puts the player's own
+-- mods back (tfcoop.mods_restore: coop.leave, and the main menu outside a session).
+function coop.mods_switch()
+    local target = tfcoop.join_target
+    kex.execute("tfcoop_log page: switching to the host's mods, then joining " .. tostring(target) .. " again")
+    local ok, why = tfcoop.mods_use()
+    if not ok then
+        kex.execute("tfcoop_leave")
+        coop.mode = "join"
+        tfcoop.notice = why
+        coop.refresh()
+        return
+    end
+    if target ~= nil and target ~= "" then
+        coop.mode = "join"
+        kex.execute("tfcoop_join " .. target)
+    end
+    tfcoop.fm_refill = target   -- the rebuilt page shows it in the code field (coop.on_load)
+    kex.execute("tfcoop_menureload")
 end
 
 -- Views ---------------------------------------------------------------------------------------------------
@@ -1523,7 +1561,8 @@ local function join_view(doc, st, busy)
         local label = st.fmlabel or ""
         set_html(doc, "coop_jnow_title", esc(label ~= "" and (string.upper(string.sub(label, 1, 1)) .. string.sub(label, 2)) or "The fan mission"))
         local size = (st.fmsize ~= nil and st.fmsize ~= "") and (" (" .. st.fmsize .. ")") or ""
-        set_html(doc, "coop_jnow_sub", esc(st.phase == "fmready" and "Downloaded. Loading it..." or ((st.fmws and "From the Steam Workshop" or "Downloading") .. size)))
+        local ready = st.modflow and "Switching to them..." or "Downloaded. Loading it..."
+        set_html(doc, "coop_jnow_sub", esc(st.phase == "fmready" and ready or ((st.fmws and "From the Steam Workshop" or "Downloading") .. size)))
         if st.xfer ~= 0 and (st.xtotal or 0) > 0 then
             set_attr(doc, "coop_jfill", "style", "width: " .. tostring(math.floor(st.xdone * 100 / st.xtotal)) .. "%;")
         end
@@ -1743,13 +1782,13 @@ local TAB_KEYS = {
     rules = { "onDeath", "respawnDelay", "respawnAt", "gold", "shop", "lateJoin", "maxPlayers", "listing" },
     thief = { "skin", "colour" },
     mission = { "watchView", "partnerMarker", "partnerDistance" },
-    net = { "upnp" },
+    net = { "shareMods", "upnp" },
 }
 local TAB_HEAD = {
     rules = "For everyone · the host decides",
     thief = "How the other players see you",
     mission = "During a mission",
-    net = "Hosting without Steam",
+    net = "When you host",
 }
 
 local function settings_view(doc, st)
@@ -1769,7 +1808,8 @@ local function settings_view(doc, st)
         local value = st[key]
         if key == "skin" then value = skin elseif key == "colour" then value = colour end
         if key == "lateJoin" then value = value or "ask" elseif key == "maxPlayers" then value = value or 4
-        elseif key == "upnp" then value = value or "off" elseif key == "listing" then value = value or "unlisted" end
+        elseif key == "upnp" then value = value or "off" elseif key == "listing" then value = value or "unlisted"
+        elseif key == "shareMods" then value = value or "on" end
         local fixed = client and coop.stab == "rules"
         if fixed then value = hs[key] end
         -- the respawn rows only with Respawn chosen (as before); a host's line a client doesn't have is left out
@@ -1881,6 +1921,14 @@ function coop.refresh()
             tfcoop.fm_pending.wait = tfcoop.fm_pending.wait - 1
             if tfcoop.fm_pending.wait <= 0 then
                 coop.fm_try()
+            end
+        end
+        -- the host's mods: downloaded (or all in the cache): switch to them and join again (once per download)
+        if (st.moddone or 0) > (tfcoop.mod_done_seen or 0) then
+            tfcoop.mod_done_seen = st.moddone
+            if st.phase == "fmready" and st.modflow then   -- (not one left over from an earlier join)
+                coop.mods_switch()
+                return
             end
         end
         -- campaign check: a downloaded fan mission is in fms\ now: load it and join again (once per download)
