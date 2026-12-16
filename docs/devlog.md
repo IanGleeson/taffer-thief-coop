@@ -4,6 +4,21 @@ The working notes behind the mod: what each version does, how it was tested and 
 
 ## Status by step
 
+### Engine feature: destroying an overlay item no longer blanks another (proxy v47; 16 December 2026)
+
+**Built and tested on one PC (runs ov2-ov5, es4); branch engine-split, not committed.** Script overlay items (`DarkOverlay.CreateTOverlayItem*`) live in a 64-slot table (current build: slots at 0xF7243E0, 0x48 each; +0 drawn-this-frame flag, +4 renderer handle, -1 = none). Destroy (cDarkOverlayScrSrv slot 14, 0x451FA0) releases the item's renderer entry and zeroes the whole slot, so the handle reads 0. A slot below the top stays in the table, and the per-frame pass releases the renderer entry of every undrawn slot whose handle isn't -1: entry 0, which belongs to a live item, usually another mod's. Mods that destroy and remake their items after every menu (TDS HUD, Visual Sound) do this to everyone else's HUD.
+
+Fix (`tfe_fixes.c`, `InstallOverlayDestroyFix`, every player, co-op on or off): the slot's last zero store (`mov [rdi+rsi+40h],rax`, sig `RVA_OVL_DESTROY_ZERO`, 0x450DAE in the old build, 0x45206E now) jumps to a trampoline that does it and writes -1 to the handle, as Create does. The other writers of the table were checked: release-all (0x433A39) sets -1, destroy-all (0x4A7940) sets the count to 0, Create sets -1 on both of its paths.
+
+Tests (scratch test mod `tfovtest`: layers A red, B1 green, B2 blue made in the first frame of play, the mod first in mod_path; B1 destroyed at 6 s; from 9 s a layer C made and the previous C destroyed 100 times, past the 64 slots; pixels counted in window shots):
+- ov2 (no proxy): A blank once B1 went (red 14191 -> 30), B2 fine. ov5 (no proxy, with the churn): A showed C's green picture (A's slot still pointed at renderer entry 0, which a new C had been given).
+- ov3, ov4 (v47, co-op off): A, B2 and the last C all right (red 14191, green 14161, blue 14161 at the end); the churn went up to slot 63 and then reused freed ones, no failed creates.
+- es4 (`modtest.ps1`, co-op on): fix in, 38 commands, File 6 loaded twice, no ERROR.
+
+Subagent review (disassembly of both builds, every reader of the table, the trampoline bytes, the pattern in both builds, install with co-op on / off / failed): no bugs. Corrections to my notes: the per-frame pass is 0x452CC0 (called from 0x4240B2), not vtable slot 29 (a destructor); Create is 0x451940 (called from slots 12 and 13), not slot 11; it reuses a hole only once the table is full, which is why a destroyed lower slot always stays in the count. Found by it: End (0x450E60) unlocks the current item's renderer entry with only a range check, so Begin, Destroy, End used to unlock entry 0 through a null pointer when entry 0 was free (crash); -1 now fails the range check. Added from it: the fix also needs Destroy's own read of the handle (`mov edx,[rdi+rsi+4]; cmp edx,-1`) within 0x80 bytes before the site, so a build that moved the handle but kept the zero-fill isn't patched.
+
+Not done: raising the 64-item limit. It means moving the table: about 50 references in about 14 functions, the 0x40 checks and the end constants, each needing its own pattern, and one missed reference corrupts memory. Our mods together use about 40-55 items at the most; with Visual Sound (21) the limit can be reached, and then a new item fails to appear (Create returns -1, which our mods handle). Worth it only if that is seen.
+
 ### The engine layer split out of the co-op code (proxy v46; 16 December 2026)
 
 **Built and tested on one PC (runs es1, es2 and an engine-only run); branch engine-split, not committed.** The general parts of `dxgi_proxy.c` moved, as they were, into two files that hold nothing of co-op, so engine features can grow without being tied to co-op being on:
@@ -12,7 +27,7 @@ The working notes behind the mod: what each version does, how it was tested and 
 - `tfe_fixes.c`: the Mods-page pictures, `MenuFolderMount` (the `-local` patch) and `LogSplit`. `EngineFeatures` runs after co-op's start-up whatever co-op did.
 - `DllMain` = `EngineInit`, then `CoopStart` (the old co-op block) when co-op is on, then `EngineFeatures`.
 
-What changed for players: the Mods-page pictures need only their own two addresses (`SigFeature` in `tfc_sigs.c`; a miss there is logged as "only the Mods-page pictures go off" and doesn't count against co-op). Before, they went off with co-op's: any co-op address a game update moved, or co-op's start-up failing its build check, took them too. With co-op off, `tfcoop_debug.txt` in Saved Games now opens the proxy log for the engine features' lines.
+What changed for players: the Mods-page pictures need only their own two addresses (`SigFeature` in `tfc_sigs.c`; a miss there is logged as "engine feature off: the Mods-page pictures" (v47 wording) and doesn't count against co-op). Before, they went off with co-op's: any co-op address a game update moved, or co-op's start-up failing its build check, took them too. With co-op off, `tfcoop_debug.txt` in Saved Games now opens the proxy log for the engine features' lines.
 
 Not changed: `<game>\local` is still mounted only with co-op on. Co-op's `local\menu\lua\modscript.lua` hides any other `modscript.lua` and only co-op brings the hidden one back (`tfcoop_modscript`), so mounting it with co-op off would cost fan missions their menu script; a menu folder for every mod would need a folder of its own. The per-frame hook (`LoopExtra`) stays co-op's: its detour is the loop message 0x400 sender, which is network work.
 

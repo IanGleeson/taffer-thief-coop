@@ -107,6 +107,7 @@ static const char *SigFeature(const char *name)
 {
     static const struct { const char *sig, *feature; } feat[] = {
         { "RVA_ZIP_LOAD", "the Mods-page pictures" }, { "RVA_RML_LOADTEX", "the Mods-page pictures" },
+        { "RVA_OVL_DESTROY_ZERO", "the overlay destroy fix" },   // v47
     };
     for (int i = 0; i < (int)(sizeof feat / sizeof feat[0]); i++) if (strcmp(name, feat[i].sig) == 0) return feat[i].feature;
     return NULL;
@@ -116,7 +117,7 @@ static const char *SigMissPre(const char *name) { return SigOptional(name) || Si
 static const char *SigMissPost(const char *name)
 {
     static char buf[96];
-    if (SigFeature(name)) { _snprintf_s(buf, sizeof buf, _TRUNCATE, " (only %s go off)", SigFeature(name)); return buf; }
+    if (SigFeature(name)) { _snprintf_s(buf, sizeof buf, _TRUNCATE, " (engine feature off: %s)", SigFeature(name)); return buf; }
     return SigOptional(name) ? " (optional: co-op goes on without it)" : "";
 }
 static int SigCounts(const char *name) { return !SigOptional(name) && !SigFeature(name); }   // in co-op's verdict

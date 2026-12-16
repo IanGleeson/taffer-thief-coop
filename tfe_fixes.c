@@ -6,6 +6,7 @@
 //    asks for it: co-op's local\menu\lua\modscript.lua hides any other modscript.lua (a fan mission's, another
 //    mod's) and only co-op brings the hidden one back (tfcoop_modscript), so with co-op off the mount would cost fan
 //    missions their menu script. A feature for every mod would need a folder of its own;
+//  - the overlay destroy fix (v47, EngineFeatures: always): destroying one script overlay item no longer blanks another;
 //  - LogSplit (test runs): each copy's own engine log.
 // v46 (16 December 2026): split out of dxgi_proxy.c, the code moved as it was.
 
@@ -119,6 +120,41 @@ static int MenuFolderMount(unsigned char *img)
     return EarlyPatch(img + RVA_LOCAL_CHECK, LOCAL_OLD, LOCAL_NEW, sizeof LOCAL_OLD, "-local mount") ? 1 : -1;
 }
 
+// --- overlay items: destroying one blanked another (v47) --------------------------------------------------------
+// Script overlay items (DarkOverlay.CreateTOverlayItem*, cDarkOverlayScrSrv) live in a 64-slot table; each slot holds a
+// "drawn this frame" flag (+0) and its renderer handle (+4, -1 = none). Destroy (vtable slot 14) releases the item's
+// renderer entry and then zeroes the whole slot, so the handle reads 0, not -1. A slot below the top stays in the
+// table, and the per-frame pass, seeing an undrawn slot with a handle that isn't -1, releases renderer entry 0: the
+// layer that owns it (often another mod's) goes blank for good. Destroying the top slot was safe (the count shrinks).
+// Run ov2 (16 December 2026, no proxy): layers A, B1, B2 made in that order, B1 destroyed -> A blank, B2 fine. Mods
+// that destroy and remake their items after every menu (TDS HUD, Visual Sound) blank other mods' HUD this way.
+// Fix: the slot's last zero store (mov [rdi+rsi+40h],rax; rsi = table, rdi = index * 0x48) jumps to a trampoline that
+// does it and then writes -1 to the handle, as Create does for a new slot. Nothing else changes: the next Create still
+// takes a slot the same way, and the per-frame pass skips a slot whose handle is -1. Review: it also ends a crash - a
+// script that destroyed the item it was filling (Begin, Destroy, End) had End unlock renderer entry 0 through a null
+// pointer when that entry was free; End's range check turns -1 away.
+static const unsigned char OVL_ZERO_BYTES[5] = { 0x48, 0x89, 0x44, 0x37, 0x40 };   // mov [rdi+rsi+40h], rax
+// Destroy's own read of the handle a little before the site (0x45201D, 0x51 bytes before it in this build): with it, +4
+// of the same slot (same registers) is still the renderer handle. A game update that kept the zero-fill but moved the
+// handle would lose it, and the fix stays out instead of writing -1 into another field (review, 16 December 2026).
+static const unsigned char OVL_HANDLE_READ[7] = { 0x8B, 0x54, 0x37, 0x04, 0x83, 0xFA, 0xFF };   // mov edx,[rdi+rsi+4] / cmp edx,-1
+static void InstallOverlayDestroyFix(unsigned char *img)   // DllMain: no game threads yet
+{
+    if (!RVA_OVL_DESTROY_ZERO) { Log("overlay: Destroy's code isn't where expected - destroying an item can still blank another"); return; }
+    unsigned char *at = img + RVA_OVL_DESTROY_ZERO;
+    if (memcmp(at, OVL_ZERO_BYTES, sizeof OVL_ZERO_BYTES) != 0) { Log("ERROR overlay: Destroy's bytes differ - not fixed"); return; }
+    if (!CodeHas(at - 0x80, 0x80, (const char *)OVL_HANDLE_READ, sizeof OVL_HANDLE_READ)) { Log("ERROR overlay: Destroy doesn't read the handle where expected - not fixed"); return; }
+    unsigned char *t = CaveOpen(at, 32);
+    if (!t) return;
+    unsigned char *p = t;
+    memcpy(p, OVL_ZERO_BYTES, sizeof OVL_ZERO_BYTES); p += sizeof OVL_ZERO_BYTES;       // the store it replaces
+    *p++ = 0xC7; *p++ = 0x44; *p++ = 0x37; *p++ = 0x04; *(int *)p = -1; p += 4;          // mov dword [rdi+rsi+4], -1
+    *p++ = 0xE9; *(int *)p = (int)((at + sizeof OVL_ZERO_BYTES) - (p + 4)); p += 4;       // jmp back
+    CaveClose(t, p);
+    if (WriteJump(at, t, sizeof OVL_ZERO_BYTES, "overlay (destroy)"))
+        Log("overlay: destroying an item no longer blanks another (trampoline %p)", t);
+}
+
 // DllMain, after co-op's start-up (if co-op is on): the features every player gets. No game threads yet.
 static void EngineFeatures(void)
 {
@@ -126,4 +162,5 @@ static void EngineFeatures(void)
     InitializeCriticalSection(&g_zipCs);
     SigsExe();   // resolves the addresses if co-op didn't; its answer is co-op's (the features check their own)
     if (g_gameDir[0]) InstallModPictures(img);
+    InstallOverlayDestroyFix(img);   // v47
 }

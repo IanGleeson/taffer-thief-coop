@@ -92,6 +92,7 @@ RVA_GHOST_REMOTE_HASH      0x19C61D0  exe
 RVA_ACK_COMPARE            0x010ED19  exe
 RVA_ZIP_LOAD               0x049CC40  exe
 RVA_RML_LOADTEX            0x05B0B20  exe
+RVA_OVL_DESTROY_ZERO       0x0450DAE  exe  # v47 engine: overlay Destroy (cDarkOverlayScrSrv slot 14) - mov [rdi+rsi+40h],rax, the last store of the slot zero-fill
 RVA_FX_DISPATCH            0x03A1350  exe  # (reaction table, effect index, event, params)
 RVA_DMG_FILTER             0x044A730  exe  # (victim, culprit, int *damage) -> 1 = handled
 RVA_DMG_NETRECV            0x044A690  exe  # "Damage By Local Object" handler (victim, culprit, damage)
