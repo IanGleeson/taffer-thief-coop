@@ -7,6 +7,7 @@
 //    mod's) and only co-op brings the hidden one back (tfcoop_modscript), so with co-op off the mount would cost fan
 //    missions their menu script. A feature for every mod would need a folder of its own;
 //  - the overlay destroy fix (v47, EngineFeatures: always): destroying one script overlay item no longer blanks another;
+//  - the shop icon fix (v48, EngineFeatures: always): rows scrolled in with the mouse wheel get their item pictures;
 //  - LogSplit (test runs): each copy's own engine log.
 // v46 (16 December 2026): split out of dxgi_proxy.c, the code moved as it was.
 
@@ -155,6 +156,64 @@ static void InstallOverlayDestroyFix(unsigned char *img)   // DllMain: no game t
         Log("overlay: destroying an item no longer blanks another (trampoline %p)", t);
 }
 
+// --- shop icons after a mouse-wheel scroll (v48) --------------------------------------------------------------
+// The shop draws each row's item picture into one of 30 icon slots (RVA_SHOP_ICON_SLOTS, 0x38 each, keyed by item +0x2C
+// and container +0x30). A row claims its slot every frame it is drawn on screen (RVA_FN_SHOP_ICON_CLAIM: the key search
+// runs first, then the screen test, so a row drawn off screen keeps a slot it has but takes no new one). Slots are only
+// ever given back all at once: by the shop's tick when the flag RVA_LOADOUT_DIRTY is set (its only reader; set by
+// selecting a row, buying, selling, clearing the cart, building the lists, a resize), and directly by a few other paths
+// (building the lists, the gamepad-disconnected screen). Every arrow-key press selects, so the keyboard empties the table
+// each time. The mouse wheel scrolls without selecting: rows that scrolled away keep their slots, and once 30 are taken
+// the newly shown rows have no picture (user's File 1, Undercover shop, 53 rows:
+// run wrun 16 December 2026 - 30/30 taken, 19 held by rows off screen, ~1400 claims a second refused, the bottom rows
+// blank; one Down press brought them back).
+// Fix: in front of the claim, when the row has no slot and all 30 are taken, set the rebuild flag (what a selection does):
+// the next tick frees them and the ~20 rows on screen claim again. Every row of the lists calls the claim each frame,
+// on screen or not (53 rows -> ~3200 calls a second at 60 fps), but after a reset only the rows on screen take slots and
+// the rest find free ones, so it doesn't repeat; only a restyled shop with more than 30 rows on screen at once could, and
+// the 250 ms limit keeps that to 4 resets a second (vanilla would leave rows blank there). Review 16 December 2026.
+static const unsigned char SHOPICON_BYTES[5] = { 0x48, 0x89, 0x5C, 0x24, 0x18 };   // mov [rsp+18h], rbx
+static ULONGLONG g_shopIconReset;
+static volatile long g_shopIconResets;
+static void __cdecl ShopIconClaim(const unsigned char *info)   // the claim's first argument (the row's info record)
+{
+    __try {
+        const unsigned char *s = g_exe + RVA_SHOP_ICON_SLOTS;
+        int item = *(const int *)(info + 0x24), cont = *(const int *)(info + 0x28);
+        for (int i = 0; i < 30; i++, s += 0x38) {
+            int o = *(const int *)(s + 0x2C);
+            if (o == 0 || (o == item && *(const int *)(s + 0x30) == cont)) return;   // it has one, or one is free
+        }
+        volatile int *dirty = (volatile int *)(g_exe + RVA_LOADOUT_DIRTY);
+        ULONGLONG now = GetTickCount64();
+        if (*dirty || now - g_shopIconReset < 250) return;
+        *dirty = 1;
+        g_shopIconReset = now;
+        if (InterlockedIncrement(&g_shopIconResets) <= 3) Log("shop icons: all 30 slots taken - the icons are drawn again");
+    } __except (EXCEPTION_EXECUTE_HANDLER) { }
+}
+static void InstallShopIconFix(unsigned char *img)   // DllMain: no game threads yet
+{
+    if (!RVA_FN_SHOP_ICON_CLAIM || !RVA_SHOP_ICON_SLOTS || !RVA_LOADOUT_DIRTY) { Log("shop icons: the icon code isn't where expected - not fixed"); return; }
+    unsigned char *f = img + RVA_FN_SHOP_ICON_CLAIM;
+    // the claim's own search must be the one this copies: 30 slots (cmp edi,1Eh), 0x38 apart (add rcx,38h), from the
+    // container key of slot 0 (lea rcx,[rip+d] -> slots + 0x30)
+    int lea = 0;
+    __try {
+        for (int i = 0; i + 7 <= 0x100 && !lea; i++)
+            if (f[i] == 0x48 && f[i + 1] == 0x8D && f[i + 2] == 0x0D && f + i + 7 + *(int *)(f + i + 3) == img + RVA_SHOP_ICON_SLOTS + 0x30) lea = 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { lea = 0; }
+    // and the offsets ShopIconClaim reads: slot key at +0x2C (mov eax,[rcx-4]), the row's item +0x24 (cmp eax,[rsi+24h])
+    // and container +0x28 (mov eax,[rsi+28h])
+    if (!lea || !CodeHas(f, 0x100, "\x48\x83\xC1\x38", 4) || !CodeHas(f, 0x100, "\x83\xFF\x1E", 3)
+        || !CodeHas(f, 0x100, "\x8B\x41\xFC", 3) || !CodeHas(f, 0x100, "\x3B\x46\x24", 3) || !CodeHas(f, 0x100, "\x8B\x46\x28", 3)) {
+        Log("ERROR shop icons: the claim's slot search isn't the expected one - not fixed");
+        return;
+    }
+    if (EntryDetour(f, SHOPICON_BYTES, (void *)ShopIconClaim, 0, 0, "shop icons (claim)"))
+        Log("shop icons: rows scrolled in with the mouse wheel get their pictures");
+}
+
 // DllMain, after co-op's start-up (if co-op is on): the features every player gets. No game threads yet.
 static void EngineFeatures(void)
 {
@@ -163,4 +222,5 @@ static void EngineFeatures(void)
     SigsExe();   // resolves the addresses if co-op didn't; its answer is co-op's (the features check their own)
     if (g_gameDir[0]) InstallModPictures(img);
     InstallOverlayDestroyFix(img);   // v47
+    InstallShopIconFix(img);         // v48
 }
