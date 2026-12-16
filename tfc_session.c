@@ -203,7 +203,8 @@ static struct {
 } S;
 
 static char g_savedGames[MAX_PATH];   // ...\Saved Games\Nightdive Studios\Thief Remastered
-static char g_gameDir[MAX_PATH];
+// (the game folder is the engine layer's g_gameDir, set by EngineInit in DllMain before any co-op thread starts; v46: co-op
+// had a second definition here, the same object in this one-file build, and rewrote it from the session thread)
 
 static void SesLock(void) { EnterCriticalSection(&g_sesCs); }
 static void SesUnlock(void) { LeaveCriticalSection(&g_sesCs); }
@@ -468,10 +469,7 @@ static void BmSeedWrite(unsigned seed)
 // --- paths and files ---------------------------------------------------------------------------------
 static void SesPaths(void)
 {
-    strcpy_s(g_savedGames, sizeof g_savedGames, SaveDir());   // v21: the folder Windows reports (dxgi_proxy.c)
-    GetModuleFileNameA(NULL, g_gameDir, sizeof g_gameDir);
-    char *slash = strrchr(g_gameDir, '\\');
-    if (slash) *slash = 0;
+    strcpy_s(g_savedGames, sizeof g_savedGames, SaveDir());   // v21: the folder Windows reports (tfe_core.c)
 }
 
 static int ReadWholeFile(const char *path, char **data, DWORD *size)

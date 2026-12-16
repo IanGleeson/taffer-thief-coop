@@ -1,0 +1,129 @@
+// tfe_fixes.c: engine features on tfe_core.c that aren't co-op's (#included by dxgi_proxy.c after tfe_core.c).
+// Each one checks the addresses it needs (one not found switches that feature off, logged) and none depends on co-op
+// being on or on co-op's addresses being found:
+//  - the Mods page's pictures of mods in the mods folder (EngineFeatures: always, co-op on or off);
+//  - MenuFolderMount: <game>\local mounted as with the -local launch option (menu .rml / Lua overrides). Only co-op
+//    asks for it: co-op's local\menu\lua\modscript.lua hides any other modscript.lua (a fan mission's, another
+//    mod's) and only co-op brings the hidden one back (tfcoop_modscript), so with co-op off the mount would cost fan
+//    missions their menu script. A feature for every mod would need a folder of its own;
+//  - LogSplit (test runs): each copy's own engine log.
+// v46 (16 December 2026): split out of dxgi_proxy.c, the code moved as it was.
+
+// Test runs only (TFCOOP_LOGSPLIT, set by coop_run.ps1): two copies on one PC share Saved Games\...\kexengine.log, and
+// the second one's start wiped the first one's. The name is a fixed string in the exe's .rdata; each copy gets its own
+// name of the same length, kex_<pid % 100000>.log, before the engine opens it (DllMain runs before the game's code).
+static void LogSplit(unsigned char *img)
+{
+    char v[8];
+    if (!GetEnvironmentVariableA("TFCOOP_LOGSPLIT", v, sizeof v)) return;
+    static const char want[] = "kexengine.log";
+    __try {
+        IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(img + ((IMAGE_DOS_HEADER *)img)->e_lfanew);
+        IMAGE_SECTION_HEADER *sec = IMAGE_FIRST_SECTION(nt);
+        for (int i = 0; i < nt->FileHeader.NumberOfSections; i++) {
+            if (memcmp(sec[i].Name, ".rdata", 6) != 0) continue;
+            unsigned char *p = img + sec[i].VirtualAddress + 1, *end = img + sec[i].VirtualAddress + sec[i].Misc.VirtualSize - sizeof want;
+            for (; p < end; p++) {
+                if (p[-1] != 0 || memcmp(p, want, sizeof want) != 0) continue;
+                char name[sizeof want]; DWORD old;
+                _snprintf_s(name, sizeof name, _TRUNCATE, "kex_%05lu.log", GetCurrentProcessId() % 100000);
+                if (VirtualProtect(p, sizeof want, PAGE_READWRITE, &old)) {
+                    memcpy(p, name, sizeof want);
+                    VirtualProtect(p, sizeof want, old, &old);
+                    Log("start-up: test run - this copy's engine log is %s", name);
+                }
+                return;
+            }
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) { }
+    Log("start-up: test run - the engine log's name wasn't found: the copies share kexengine.log");
+}
+
+// --- Mods menu pictures (v14) -------------------------------------------------------------------------
+// Extras > Mods shows a mod's modimage.png through the address mod://<mod name>. For a mod in the game's
+// mods folder that name is "kpf:/mods/<file>", and the menu's texture loader (kexShock2RmlContainer::
+// LoadTexture) loses it while taking the address apart: its zip reader LoadBinaryFromZip_Internal(zipPath,
+// name, &data, &size) is asked for "<game>\.kpf" and "<game>\.zip" (seen in a probe run), so every local mod
+// got the default picture. Two detours fix it: LoadTexture's entry notes the mod file name of a
+// "mod://kpf:/mods/<file>" address (for that thread), and the zip reader, given "<game>\.kpf" right after,
+// is pointed at <game>\mods\<file>.kpf when that file exists. Everything else passes through untouched.
+// This is installed even while the co-op mod is switched off (it only reads, and only for the Mods page), so
+// the picture is there before the mod is enabled; every mod in the mods folder with a modimage.png gets its own.
+static const unsigned char ZIPLOAD_BYTES[5] = { 0x48, 0x89, 0x4C, 0x24, 0x08 };   // mov [rsp+8],rcx
+static const unsigned char LOADTEX_BYTES[5] = { 0x48, 0x89, 0x5C, 0x24, 0x08 };   // mov [rsp+8],rbx
+static CRITICAL_SECTION g_zipCs;
+static DWORD g_picThread;            // the thread that last asked LoadTexture for a mod:// picture
+static char g_picName[64];           // its mod file name ("tfcoop"), "" for any other address
+static char g_picPath[MAX_PATH];     // <game>\mods\<name>.kpf for the zip reader
+
+// LoadTexture(this, out, const std::string &url): note which mod a mod://kpf:/mods/<file> address is for
+static void __cdecl NoteModPicture(const unsigned long long *url)
+{
+    char name[64] = "";
+    __try {
+        const char *s = (url[3] > 15) ? (const char *)url[0] : (const char *)url;   // MSVC std::string
+        size_t n = (size_t)url[2];
+        if (n > 16 && n < 16 + sizeof name && _strnicmp(s, "mod://kpf:/mods/", 16) == 0) {
+            memcpy(name, s + 16, n - 16); name[n - 16] = 0;
+            if (strpbrk(name, "\\/:.")) name[0] = 0;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) { name[0] = 0; }
+    EnterCriticalSection(&g_zipCs);
+    g_picThread = GetCurrentThreadId();
+    strcpy_s(g_picName, sizeof g_picName, name);
+    LeaveCriticalSection(&g_zipCs);
+}
+
+static const char *__cdecl ZipPathFix(const char *path)
+{
+    size_t n = 0;
+    __try { n = path ? strlen(path) : 0; } __except (EXCEPTION_EXECUTE_HANDLER) { return path; }
+    if (n < 5 || _stricmp(path + n - 5, "\\.kpf") != 0) return path;
+    const char *out = path;
+    EnterCriticalSection(&g_zipCs);
+    if (g_picName[0] && g_picThread == GetCurrentThreadId()) {
+        _snprintf_s(g_picPath, sizeof g_picPath, _TRUNCATE, "%s\\mods\\%s.kpf", g_gameDir, g_picName);
+        DWORD a = GetFileAttributesA(g_picPath);
+        if (a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY)) out = g_picPath;
+        Log("mods page: picture of %s %s", g_picName, (out == path) ? "- no such file in mods" : "read from the mods folder");
+        g_picName[0] = 0;
+    }
+    LeaveCriticalSection(&g_zipCs);
+    return out;
+}
+
+static void InstallModPictures(unsigned char *img)   // DllMain: no game threads yet
+{
+    if (!RVA_ZIP_LOAD || !RVA_RML_LOADTEX) { Log("mods page: the picture code isn't where expected - the default pictures stay"); return; }   // v40: optional
+    // the zip reader first: if only the note got in, nothing would read it
+    if (!EntryDetour(img + RVA_ZIP_LOAD, ZIPLOAD_BYTES, (void *)ZipPathFix, 0, 1, "mods page (zip reader)")) return;
+    if (EntryDetour(img + RVA_RML_LOADTEX, LOADTEX_BYTES, (void *)NoteModPicture, 2, 0, "mods page (texture loader)"))
+        Log("mods page: pictures of mods in the mods folder enabled");
+}
+
+// --- the menu folder (v9, v46: out of co-op's start-up) ---------------------------------------------------------
+// The engine mounts <game>\local only with -local; the jump past the mount (RVA_LOCAL_CHECK) becomes a nop. Only when
+// the folder is there: the engine stops at start-up with an error dialog when it mounts a <game>\local that isn't
+// (seen 2026-12-09 in a one-copy test without the menu files). DllMain only.
+// Returns 1 mounted, 0 no folder (nothing patched), -1 not patched (address not found, or the bytes differ).
+// RVA_LOCAL_CHECK: mount: je past the <game>\local mount when -local is absent
+static const unsigned char LOCAL_OLD[6] = { 0x0F, 0x84, 0x7D, 0x01, 0x00, 0x00 }, LOCAL_NEW[6] = { 0x66, 0x0F, 0x1F, 0x44, 0x00, 0x00 };
+static int MenuFolderMount(unsigned char *img)
+{
+    char dir[MAX_PATH];
+    if (!g_gameDir[0]) return 0;
+    _snprintf_s(dir, sizeof dir, _TRUNCATE, "%s\\local", g_gameDir);
+    DWORD a = GetFileAttributesA(dir);
+    if (a == INVALID_FILE_ATTRIBUTES || !(a & FILE_ATTRIBUTE_DIRECTORY)) return 0;
+    if (!RVA_LOCAL_CHECK) { Log("ERROR start-up: the -local mount check wasn't found - the menu folder isn't mounted"); return -1; }
+    return EarlyPatch(img + RVA_LOCAL_CHECK, LOCAL_OLD, LOCAL_NEW, sizeof LOCAL_OLD, "-local mount") ? 1 : -1;
+}
+
+// DllMain, after co-op's start-up (if co-op is on): the features every player gets. No game threads yet.
+static void EngineFeatures(void)
+{
+    unsigned char *img = (unsigned char *)GetModuleHandleW(NULL);
+    InitializeCriticalSection(&g_zipCs);
+    SigsExe();   // resolves the addresses if co-op didn't; its answer is co-op's (the features check their own)
+    if (g_gameDir[0]) InstallModPictures(img);
+}

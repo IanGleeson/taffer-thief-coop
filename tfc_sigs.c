@@ -1,16 +1,17 @@
-// tfc_sigs.c: finds the game addresses the proxy uses by byte pattern (v24). #included by dxgi_proxy.c.
+// tfc_sigs.c: finds the game addresses the proxy uses by byte pattern (v24).
 // The patterns come from sigs/make_sigs.py (tfc_sigs.h). Each entry carries where it was in the build it was
 // checked against; that place is tried first, and only patterns that don't match there are looked for in the
 // module's code (one pass over .text for all of them). A pattern has to occur exactly once. The exe's entries are
-// resolved in DllMain; co-op stays off unless every one of them is found. Mission DLL entries (mod 1 = miss05) are
-// resolved when that DLL is loaded.
+// resolved in DllMain; co-op stays off unless every one of its own is found (v46: the engine features' entries, tfe_fixes.c,
+// only switch their feature off). Mission DLL entries (mod 1 = miss05) are resolved when that DLL is loaded.
+// v46: #included by tfe_core.c (the engine layer); sigs/test_sigs.c includes it alone (it needs Log and tfc_sigs.h).
 // v41: kind 3 entries (OFF_*) are structure offsets read out of the game's own code: an instruction that uses the field
 // (mov eax,[rcx+1CCh]) is found by pattern with the offset's bytes as wildcards, and the value there is what the proxy
 // uses. A game update that changes such a structure moves the value with it, or breaks the pattern: then the offset is
 // missing like an address (co-op off, or only its feature when it is optional), instead of the proxy reading the wrong
 // field.
 
-// (tfc_sigs.h is included at the top of dxgi_proxy.c)
+// (tfc_sigs.h is included at the top of dxgi_proxy.c, before tfe_core.c)
 
 typedef struct { unsigned char b[128], m[128]; int n, q; } SigPat;   // m: 1 = fixed byte; q: anchor (2 fixed bytes)
 
@@ -72,12 +73,12 @@ static unsigned SigData(unsigned char *base, int kind, unsigned at, int dispOff,
     return kind == 2 ? (unsigned)disp + (unsigned)addend : (unsigned)((long long)at + end + disp + addend);
 }
 
-static int g_sigsOk;   // 1 when every exe entry was found (optional ones aside)
+static int g_sigsOk;   // 1 when every exe entry of co-op's own was found (optional ones and the engine features' aside)
 
 // v36 (review): entries co-op works without (cosmetic): when one isn't found it stays 0 and is logged, but co-op isn't
 // switched off for it; the code using it checks for 0. v40 (audit 1.9): test commands, achievement logging and checks,
 // the verbose ghost table, the partner avatar's motions and poses, the Mods-page pictures - a game update that moves
-// one of them no longer switches co-op off.
+// one of them no longer switches co-op off. v46: the Mods-page pictures are an engine feature now (SigFeature below).
 static int SigOptional(const char *name)
 {
     static const char *const opt[] = {
@@ -89,7 +90,6 @@ static int SigOptional(const char *name)
         "RVA_MOTION_SET", "RVA_MOTION_DB", "RVA_TAG_TYPE", "RVA_MP_REGISTER", "RVA_MP_USED", "RVA_MP_CAP",
         "RVA_INTARRAY_SIZE", "RVA_MOTSET_SETUP", "RVA_MOTSET_BUILDMAP",       // the partner avatar's own motions
         "RVA_CREATURE_MGR", "RVA_NEW_COORD", "RVA_CREATURE_MODE", "RVA_GHOST_PLAY", "RVA_CREATURE_ATTACH_REL",   // carried-body pose
-        "RVA_ZIP_LOAD", "RVA_RML_LOADTEX",                                    // Mods-page pictures
         // v41: structure offsets of the same features
         "OFF_GSTATE_TURN", "OFF_GSTATE_HEAD",                                 // a climbing avatar faces the ladder
         "OFF_GHOST_COORD", "OFF_GHOST_MOTION", "OFF_GHOST_SIZE",              // carried-body pose (the stand-in's ghost record)
@@ -101,7 +101,28 @@ static int SigOptional(const char *name)
     return 0;
 }
 
-// Resolves every entry of module mod (0 exe, 1 miss05) loaded at base. Returns the number not found.
+// v46: entries of the engine features (tfe_fixes.c), which co-op doesn't use: the feature's name, NULL for any other
+// entry. One not found switches that feature off and nothing else; co-op's verdict doesn't count it.
+static const char *SigFeature(const char *name)
+{
+    static const struct { const char *sig, *feature; } feat[] = {
+        { "RVA_ZIP_LOAD", "the Mods-page pictures" }, { "RVA_RML_LOADTEX", "the Mods-page pictures" },
+    };
+    for (int i = 0; i < (int)(sizeof feat / sizeof feat[0]); i++) if (strcmp(name, feat[i].sig) == 0) return feat[i].feature;
+    return NULL;
+}
+// how a missing entry is logged: "ERROR " in front of co-op's own, and what goes off after it
+static const char *SigMissPre(const char *name) { return SigOptional(name) || SigFeature(name) ? "" : "ERROR "; }
+static const char *SigMissPost(const char *name)
+{
+    static char buf[96];
+    if (SigFeature(name)) { _snprintf_s(buf, sizeof buf, _TRUNCATE, " (only %s go off)", SigFeature(name)); return buf; }
+    return SigOptional(name) ? " (optional: co-op goes on without it)" : "";
+}
+static int SigCounts(const char *name) { return !SigOptional(name) && !SigFeature(name); }   // in co-op's verdict
+
+// Resolves every entry of module mod (0 exe, 1 miss05) loaded at base. Returns the number of co-op's own entries not
+// found (optional ones and the engine features' aside: each of those is 0 when missing, and its user checks).
 static int SigResolve(unsigned char *base, int mod)
 {
     unsigned tva, tsize;
@@ -156,16 +177,16 @@ static int SigResolve(unsigned char *base, int mod)
     for (int i = 0; i < SIG_COUNT; i++) {
         const TfcSig *d = &g_sigDefs[i];
         if (d->mod != mod) continue;
-        if (count[i][0] != 1) { Log("%ssigs: %s: found %d times%s", SigOptional(d->name) ? "" : "ERROR ", d->name, count[i][0], SigOptional(d->name) ? " (optional: co-op goes on without it)" : ""); if (!SigOptional(d->name)) missing++; continue; }
+        if (count[i][0] != 1) { Log("%ssigs: %s: found %d times%s", SigMissPre(d->name), d->name, count[i][0], SigMissPost(d->name)); if (SigCounts(d->name)) missing++; continue; }
         unsigned v = d->kind == 0 ? found[i][0] + d->off : SigData(base, d->kind, found[i][0], d->dispOff, d->end, d->addend);
         if (d->kind == 3 ? (v == 0 || v >= 0x100000) : v >= isize) {   // v41: an offset is never 0 or negative here
-            Log("%ssigs: %s: %X is %s", SigOptional(d->name) ? "" : "ERROR ", d->name, v, d->kind == 3 ? "no plausible structure offset" : "outside the module");
-            if (!SigOptional(d->name)) missing++;
+            Log("%ssigs: %s: %X is %s%s", SigMissPre(d->name), d->name, v, d->kind == 3 ? "no plausible structure offset" : "outside the module", SigMissPost(d->name));
+            if (SigCounts(d->name)) missing++;
             continue;
         }
         if (d->pat2 && count[i][1] == 1) {   // a second reference, if it is still there, has to agree
             unsigned v2 = SigData(base, d->kind, found[i][1], d->dispOff2, d->end2, d->addend);
-            if (v2 != v) { Log("%ssigs: %s: references disagree (%X / %X)", SigOptional(d->name) ? "" : "ERROR ", d->name, v, v2); if (!SigOptional(d->name)) missing++; continue; }
+            if (v2 != v) { Log("%ssigs: %s: references disagree (%X / %X)%s", SigMissPre(d->name), d->name, v, v2, SigMissPost(d->name)); if (SigCounts(d->name)) missing++; continue; }
         }
         g_rva[i] = v;
         if (v != d->hint) Log("sigs: %s %s %X (was %X in the checked build)", d->name, d->kind == 3 ? "is" : "at", v, d->hint);

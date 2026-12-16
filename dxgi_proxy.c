@@ -7,8 +7,17 @@
 // its player limit (one byte, session object +0x54: RVA_LIMIT_BYTE) is never set in Thief and stays 0 (System
 // Shock 2's multiplayer menu writes 4 there). The join check itself is patched to a constant (MAX_PLAYERS).
 //
+// Layout (v46): one dxgi.dll, built from this file, which #includes the rest:
+//  - tfe_core.c: the engine layer, nothing of co-op in it (dxgi exports, log, addresses by pattern, code patches and
+//    detours, the game's services, console commands); tfe_fixes.c: engine features on it that every player gets
+//    (the Mods page's pictures) or that co-op asks for (the menu folder mount);
+//  - the rest is co-op: this file (start-up CoopStart, the game-thread hooks, the mission side) and tfc_session.c
+//    with what it includes (the session, the menu's commands, Steam, downloads).
+// DllMain: EngineInit, then CoopStart when co-op is on, then EngineFeatures whatever co-op did.
+//
 // Safety:
-//  - does nothing unless the tfcoop mod is enabled or the command line contains "-multiplayer";
+//  - co-op does nothing unless the tfcoop mod is enabled or the command line contains "-multiplayer"; the engine
+//    features check their own addresses and the bytes they replace, and run with co-op on or off;
 //  - every game address is found by byte pattern first (tfc_sigs.c), and each patch checks the bytes it replaces;
 //  - logs to Saved Games\Nightdive Studios\Thief Remastered\tfcoop_<pid>.log.
 //
@@ -22,6 +31,8 @@
 // v41: the structure offsets the proxy reads and writes (netman, player mode, physics model, ghosts, motion database...)
 // are read out of the game's own code at start-up (OFF_* in tfc_sigs.h), so a game update that changes one switches
 // co-op (or only the feature using it) off with a log line instead of the proxy using the wrong field.
+// v46: the engine layer split out (tfe_core.c, tfe_fixes.c); the Mods-page pictures need only their own two addresses
+// (they went off with co-op's: any co-op address a game update moved, or co-op's start-up failing its build check).
 // v6 sends loop message 0x400 from the main loop like System Shock 2 (see LoopExtra).
 // v3 adds a detour (see TfcHook below and tfc_stub.asm) that calls the game's own netman StartSynch
 // once per mission load on the game thread, because Thief never calls it, and logs the synch state.
@@ -43,27 +54,8 @@
 #include "tfc_sigs.h"   // v26: game addresses by byte pattern (sigs/make_sigs.py)
 #pragma comment(lib, "advapi32.lib")
 
-#define FWD(name) __pragma(comment(linker, "/export:" #name "=C:\\Windows\\System32\\dxgi." #name))
-FWD(ApplyCompatResolutionQuirking)
-FWD(CompatString)
-FWD(CompatValue)
-FWD(CreateDXGIFactory)
-FWD(CreateDXGIFactory1)
-FWD(CreateDXGIFactory2)
-FWD(DXGID3D10CreateDevice)
-FWD(DXGID3D10CreateLayeredDevice)
-FWD(DXGID3D10GetLayeredDeviceSize)
-FWD(DXGID3D10RegisterLayers)
-FWD(DXGIDeclareAdapterRemovalSupport)
-FWD(DXGIDisableVBlankVirtualization)
-FWD(DXGIDumpJournal)
-FWD(DXGIGetDebugInterface1)
-FWD(DXGIReportAdapterConfiguration)
-FWD(PIXBeginCapture)
-FWD(PIXEndCapture)
-FWD(PIXGetCaptureState)
-FWD(SetAppCompatStringPointer)
-FWD(UpdateHMDEmulationStatus)
+#include "tfe_core.c"    // v46: the engine layer (log, addresses, code patches, services, commands)
+#include "tfe_fixes.c"   // v46: engine features that aren't co-op's (Mods-page pictures, menu folder)
 
 // v40: the join check is "players < limit" with the host counted (decompiled, devlog v21); System Shock 2 writes its 4
 // for four players in all. 4-player research (phase 0, 15 December 2026): 4 players plus one slot of slack (a player
@@ -81,132 +73,6 @@ FWD(UpdateHMDEmulationStatus)
 // RVA_PLAYER_OBJ: player object id
 static const unsigned char CHECK_BYTES[7] = {   // v26: the displacement is filled in at run time (SigRip)
     0x0F, 0xB6, 0x0D, 0xAA, 0x16, 0x34, 0x01 };
-
-static FILE *g_log;
-
-static int g_verbose;   // v9: periodic diagnostics in the log (test runs: -multiplayer or tfcoop_debug.txt)
-
-// v19: one write per line under a lock (lines from several threads no longer interleave), the file stops at
-// 32 MB, and outside test runs one call site logs at most 20 lines per 10 s (per-frame callers can't
-// flood it). Test runs keep every line: the harness reads them.
-// v40: the budget is per call site (file + line), not per format string: every Log("%s", ...) shared one budget,
-// and net-state lines were dropped with the rest. LogNet lines (state changes) are never limited.
-#define LOG_CAP_BYTES (32ull << 20)
-#define LOG_SITES 512
-static SRWLOCK g_logLock = SRWLOCK_INIT;
-static unsigned long long g_logBytes;
-static int g_logFull;
-static ULONGLONG g_logStart;   // the first minute (start-up: many hook lines) is never limited
-static struct { const char *file; int line; ULONGLONG since; unsigned n, dropped; } g_logRate[LOG_SITES];
-#define Log(...) LogAt(__FILE__, __LINE__, __VA_ARGS__)
-#define LogNet(...) LogAt(NULL, 0, __VA_ARGS__)
-static void LogAt(const char *file, int lineNo, const char *fmt, ...)
-{
-    if (!g_log) return;
-    char line[4096]; SYSTEMTIME t; GetLocalTime(&t);
-    int o = _snprintf_s(line, sizeof line, _TRUNCATE, "%02d:%02d:%02d.%03d ", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
-    if (o < 0) o = 0;
-    AcquireSRWLockExclusive(&g_logLock);
-    if (file && !g_verbose && GetTickCount64() - g_logStart > 60000) {
-        ULONGLONG now = GetTickCount64();
-        unsigned h = (unsigned)((((ULONG_PTR)file >> 3) * 31u + (unsigned)lineNo) % LOG_SITES);
-        for (int i = 0; i < 8; i++, h = (h + 1) % LOG_SITES) {
-            if (g_logRate[h].file && (g_logRate[h].file != file || g_logRate[h].line != lineNo)) continue;
-            if (!g_logRate[h].file) { g_logRate[h].file = file; g_logRate[h].line = lineNo; g_logRate[h].since = now; }
-            if (now - g_logRate[h].since > 10000) {
-                if (g_logRate[h].dropped) {
-                    int k = _snprintf_s(line + o, sizeof line - o, _TRUNCATE, "(%u more lines like the next were skipped) ", g_logRate[h].dropped);
-                    if (k > 0) o += k;
-                }
-                g_logRate[h].since = now; g_logRate[h].n = 0; g_logRate[h].dropped = 0;
-            }
-            if (++g_logRate[h].n > 20) { g_logRate[h].dropped++; ReleaseSRWLockExclusive(&g_logLock); return; }
-            break;
-        }
-    }
-    va_list ap; va_start(ap, fmt); _vsnprintf_s(line + o, sizeof line - o - 1, _TRUNCATE, fmt, ap); va_end(ap);
-    size_t len = strlen(line);
-    line[len++] = '\n'; line[len] = 0;
-    if (g_logBytes + len > LOG_CAP_BYTES) {
-        if (!g_logFull) { g_logFull = 1; fputs("log full (32 MB) - nothing more is written\n", g_log); fflush(g_log); }
-    } else {
-        fwrite(line, 1, len, g_log); fflush(g_log);
-        g_logBytes += len;
-    }
-    ReleaseSRWLockExclusive(&g_logLock);
-}
-
-// v21: the game's Saved Games folder. Windows lets the user move Saved Games (another drive, OneDrive), and the
-// game follows the move, so %USERPROFILE%\Saved Games could be the wrong folder: cam_mod.ini wasn't found there
-// and co-op stayed off without a word. The folder comes from the shell's own setting (User Shell Folders,
-// expanded); registry only, because this runs inside DllMain.
-static char g_saveDir[MAX_PATH];   // ...\Nightdive Studios\Thief Remastered
-// v40: the proxy's paths come from ANSI APIs; a character outside the system code page (a user name in another
-// script) comes back as '?', which no Windows file name can hold. Noted here, said in the log and on the Co-op page.
-static int g_pathLossy;
-static void PathCheck(const char *p) { if (strchr(p, '?')) g_pathLossy = 1; }
-static const char *SaveDir(void)
-{
-    if (g_saveDir[0]) return g_saveDir;
-    char sg[MAX_PATH] = ""; DWORD n = sizeof sg;
-    if (RegGetValueA(HKEY_CURRENT_USER, "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders",
-                     "{4C5C32FF-BB9D-43b0-B5B4-2D72E54EAAA4}", RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ, NULL, sg, &n) != ERROR_SUCCESS || !sg[0]) {
-        char up[MAX_PATH];
-        if (!GetEnvironmentVariableA("USERPROFILE", up, sizeof up)) return "";
-        _snprintf_s(sg, sizeof sg, _TRUNCATE, "%s\\Saved Games", up);
-    }
-    _snprintf_s(g_saveDir, sizeof g_saveDir, _TRUNCATE, "%s\\Nightdive Studios\\Thief Remastered", sg);
-    PathCheck(g_saveDir);
-    return g_saveDir;
-}
-
-static void OpenLog(void)
-{
-    const char *dir = SaveDir();
-    char path[MAX_PATH];
-    if (!dir[0]) return;
-    _snprintf_s(path, sizeof path, _TRUNCATE, "%s\\tfcoop_%lu.log", dir, GetCurrentProcessId());
-    g_log = _fsopen(path, "w", _SH_DENYNO);   // readable while the game runs
-    g_logStart = GetTickCount64();
-    // v9: one log per game start; remove this proxy's logs older than three days.
-    // v23: and keep only the newest few, so a day of many starts doesn't pile them up.
-    #define LOG_KEEP 5
-    char pat[MAX_PATH]; WIN32_FIND_DATAA fd;
-    char mine[64]; _snprintf_s(mine, sizeof mine, _TRUNCATE, "tfcoop_%lu.log", GetCurrentProcessId());
-    struct { ULONGLONG t; char name[MAX_PATH]; } keep[LOG_KEEP - 1];   // the newest others, newest first
-    int kept = 0;
-    _snprintf_s(pat, sizeof pat, _TRUNCATE, "%s\\tfcoop_*.log", dir);
-    HANDLE h = FindFirstFileA(pat, &fd);
-    if (h != INVALID_HANDLE_VALUE) {
-        FILETIME now; GetSystemTimeAsFileTime(&now);
-        ULONGLONG n = ((ULONGLONG)now.dwHighDateTime << 32) | now.dwLowDateTime;
-        do {
-            if (!_stricmp(fd.cFileName, mine)) continue;
-            ULONGLONG t = ((ULONGLONG)fd.ftLastWriteTime.dwHighDateTime << 32) | fd.ftLastWriteTime.dwLowDateTime;
-            char drop[MAX_PATH] = "";
-            if (n > t && n - t > 3ull * 24 * 3600 * 10000000) {
-                strcpy_s(drop, sizeof drop, fd.cFileName);
-            } else {
-                int i = kept;                                    // insert by age; whatever falls off the end goes
-                while (i > 0 && keep[i - 1].t < t) i--;
-                if (i < LOG_KEEP - 1) {
-                    if (kept == LOG_KEEP - 1) strcpy_s(drop, sizeof drop, keep[kept - 1].name);
-                    else kept++;
-                    memmove(&keep[i + 1], &keep[i], (kept - 1 - i) * sizeof keep[0]);
-                    keep[i].t = t; strcpy_s(keep[i].name, sizeof keep[i].name, fd.cFileName);
-                } else {
-                    strcpy_s(drop, sizeof drop, fd.cFileName);
-                }
-            }
-            if (drop[0]) {
-                char old[MAX_PATH];
-                _snprintf_s(old, sizeof old, _TRUNCATE, "%s\\%s", dir, drop);
-                DeleteFileA(old);
-            }
-        } while (FindNextFileA(h, &fd));
-        FindClose(h);
-    }
-}
 
 // --- StartSynch detour (v3) ----------------------------------------------------------------------
 // Thief never calls netman StartSynch (System Shock 2 calls it from its loading screen), so the
@@ -227,6 +93,8 @@ extern void TfcStub(void);
 extern unsigned char g_synch;
 extern unsigned long long g_jmpZero, g_jmpNonZero;
 
+// co-op's image pointer: set in CoopStart only once every co-op address was found (v19), and tested by co-op code before
+// it touches game memory (tfc_session.c, tfc_fmget.c). The engine layer has its own (g_exe, tfe_core.c).
 static unsigned char *g_img;
 static volatile int g_armed = 1, g_nudged = 0;
 // v20: the time between our StartSynch and the synch's end (both copies loading): a partner lost there left
@@ -332,15 +200,7 @@ static volatile unsigned long g_hookCalls;
 // RVA_FN_FLUSHPLAYER: void Flush(netman, playerQueueNode, guaranteed)
 // RVA_OBJNET: ObjNet interface*: vtable +0x38 IsProxy(obj), +0x40 HostedHere(obj)
 
-#include "tfc_sigs.c"   // v26: resolves tfc_sigs.h
 
-static int FlagFile(const char *name)
-{
-    char path[MAX_PATH];
-    if (!SaveDir()[0]) return 0;
-    _snprintf_s(path, sizeof path, _TRUNCATE, "%s\\%s", SaveDir(), name);
-    return GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES;
-}
 
 // v11: each player's own shop (defined further down)
 static volatile int g_kit;
@@ -733,17 +593,6 @@ static void CombatTick(void);   // v16
 static void VoTick(void);       // v45
 static void ResendTune(void);   // v22
 static void QuestSendHookInstall(void);   // v40
-static int EarlyPatch(unsigned char *at, const unsigned char *expect, const unsigned char *repl, size_t n, const char *what);
-// v40: the precise clock in microseconds. Was count / (freq / 1000000) in whole numbers: 19% fast on a 3.58 MHz timer.
-static ULONGLONG NowUs(void)
-{
-    static LARGE_INTEGER qpf;
-    LARGE_INTEGER qn;
-    if (!qpf.QuadPart) QueryPerformanceFrequency(&qpf);
-    QueryPerformanceCounter(&qn);
-    ULONGLONG q = (ULONGLONG)qn.QuadPart, f = (ULONGLONG)qpf.QuadPart;
-    return q / f * 1000000ull + q % f * 1000000ull / f;
-}
 static void __cdecl LoopExtra(unsigned char *loop, unsigned char *frameInfo)
 {
     GameReqRun();   // v40: what the session thread asked for
@@ -961,26 +810,6 @@ static int MissionComplete(void)   // the quest var the metagame reads to choose
     return v;
 }
 
-// --- quest data from the proxy (v11) ---------------------------------------------------------------------
-// IQuestData (service manager QueryInterface): +0x10 Release, +0x18 Create(name, value, type 0 mission /
-// 1 campaign), +0x20 Set(name, value), +0x28 Get(name), +0x30 Exists(name), +0x40 Iter(type) -> iterator with
-// +0x18 Done() (0 = more), +0x20 Next(), +0x28 Name(), +0x30 Value() (quest_data_list 0x46C2E0, shop setup 0x2B0070).
-static void **QuestIface(void)
-{
-    void **mgr = *(void ** volatile *)(g_img + RVA_SERVICE_MGR), **q = NULL;
-    if (!mgr) return NULL;
-    typedef int (*QIFn)(void *, const void *, void ***);
-    if ((*(QIFn **)mgr)[0](mgr, g_img + RVA_IID_QUESTDATA, &q) != 0) return NULL;
-    return q;
-}
-static void QuestRelease(void **q) { if (q) (*(unsigned long (***)(void *))q)[0x10 / 8](q); }
-static int QuestGet(void **q, const char *n) { return (*(int (***)(void *, const char *))q)[0x28 / 8](q, n); }
-static int QuestExists(void **q, const char *n) { return (*(int (***)(void *, const char *))q)[0x30 / 8](q, n); }
-static void QuestPut(void **q, const char *n, int v, int type)   // set, or create with that type
-{
-    if (QuestExists(q, n)) (*(int (***)(void *, const char *, int))q)[0x20 / 8](q, n, v);
-    else (*(int (***)(void *, const char *, int, int))q)[0x18 / 8](q, n, v, type);
-}
 
 // --- per-player quest data stays on each machine (v11) -------------------------------------------------
 // Dark sends every quest variable change to the other machine ("Set Quest Data" / "Create Quest Data" net
@@ -1064,14 +893,6 @@ static int __cdecl QuestCreateSend(void *q, const char *n, int v, int type)
     if (PerPlayerQuest(n, QP_NET)) return ((QCreateFn)(*(void ***)q)[0xA0 / 8])(q, n, v, type);
     return g_qCreateOrig(q, n, v, type);
 }
-static int CodeHas(const unsigned char *f, size_t within, const char *bytes, size_t n)
-{
-    for (size_t i = 0; i + n <= within; i++) if (memcmp(f + i, bytes, n) == 0) return 1;
-    return 0;
-}
-static int WriteCode(unsigned char *at, const void *bytes, size_t n, const char *what);
-static void **QuestIface(void);
-static void QuestRelease(void **q);
 static void QuestSendHookInstall(void)   // game thread, each frame until the quest service answers
 {
     if (g_qSendHook) return;
@@ -1372,14 +1193,6 @@ static void __cdecl CmdGear(const char *arg)
 // tfcoop_shopsub <objid> <n> (menu): the partner bought n of this storefront item - take them off our shop.
 // RVA_IID_OBJSYS: object system: vt+0x30 Destroy(obj)
 // RVA_IID_CONTAINSYS: contain system: vt+0xC0 iterate(container) -> int[] { done, ?, ?, obj }, +0xE0 next, +0xE8 end
-static void **ServiceIface(unsigned rvaIid)
-{
-    void **mgr = *(void ** volatile *)(g_img + RVA_SERVICE_MGR), **i = NULL;
-    if (!mgr) return NULL;
-    typedef int (*QIFn)(void *, const void *, void ***);
-    if ((*(QIFn **)mgr)[0](mgr, g_img + rvaIid, &i) != 0) return NULL;
-    return i;
-}
 // Batch D: the partner bought the last of an item. It leaves our storefront but is kept here ("parked", with
 // the row's name|price key), so a sell-back by the partner can return it: before, a sold-out item was destroyed
 // and never came back (stacks), and a single item (no StackCount) never returned at all. Contain system vt+0x28
@@ -1568,9 +1381,6 @@ static void __cdecl CmdUnfade(void)   // a dead player who watches the other one
     Log("death: tfcoop_unfade (player mode %d)", PlayerMode());
 }
 
-// Dark console command descriptor (0x28 bytes): name, type (0 = no argument, 5 = string argument),
-// function, help text, flags (ANDed with a global mask at dispatch: 0 = never runs; the engine uses -1).
-typedef struct { const char *name; int type; int pad; void *fn; const char *help; unsigned long long flags; } DarkCmd;
 
 #include "tfc_session.c"   // v9/v10: session control channel + the menu's commands
 
@@ -1635,22 +1445,6 @@ static DarkCmd g_cmds[] = {   // v40: sized by its entries
     { "tfcoop_avforget",   5, 0, (void *)CmdAvForget,  "Co-op (mission script): <avatar> - its player left: its motion state goes", 0xFFFFFFFFull },
 };
 
-// The Kex console (kex.execute from the menu's Lua, the ~ console) has its own command list and doesn't
-// see Dark's command tables: "Unknown command: tfcoop_ui" (run c1). Its commands are nodes
-// { name, next, fn(void), 0 } appended by static initialisers (e.g. 0x11A60 for net_host) to the list at
-// console+0x10040 (head) / +0x10048 (tail); console = 0x13E0F0(). A command reads its argument text from
-// the args object [0x19C4E40]: +0x10 char*, +0x18 length (net_client's wrapper 0x3366D0 via 0x214E0).
-typedef struct KexCmd { const char *name; struct KexCmd *next; void (*fn)(void); void *extra; } KexCmd;
-static void KexArgs(char *out, size_t n)
-{
-    out[0] = 0;
-    __try {
-        unsigned char *a = *(unsigned char **)(g_img + RVA_KEX_ARGS_PTR);
-        const char *s = a ? *(const char **)(a + 0x10) : NULL;
-        size_t len = a ? *(size_t *)(a + 0x18) : 0;
-        if (s && len) { if (len >= n) len = n - 1; memcpy(out, s, len); out[len] = 0; }
-    } __except (EXCEPTION_EXECUTE_HANDLER) { out[0] = 0; }
-}
 static void KexUi(void)    { char a[256]; KexArgs(a, sizeof a); CmdUi(a); }
 static void KexHost(void)  { CmdHost(); }
 static void KexJoin(void)  { char a[256]; KexArgs(a, sizeof a); CmdJoin(a); }
@@ -1766,18 +1560,8 @@ static KexCmd g_kexCmds[] = {   // v40: sized by its entries
 #define KEX_CMDS ((int)(sizeof g_kexCmds / sizeof g_kexCmds[0]))
 static void RegisterKexCommands(void)   // game thread only, once
 {
-    __try {
-        unsigned char *con = ((unsigned char *(*)(void))(g_img + RVA_KEX_CONSOLE_FN))();
-        KexCmd **head = (KexCmd **)(con + OFF_KEX_HEAD), **tail = (KexCmd **)(con + OFF_KEX_TAIL);
-        for (int i = 0; i < KEX_CMDS; i++) {
-            KexCmd *c = &g_kexCmds[i];
-            c->next = NULL;
-            if (!*head) *head = c;
-            if (*tail) (*tail)->next = c;
-            *tail = c;
-        }
-        Log("commands: %d menu commands added to the Kex console", KEX_CMDS);
-    } __except (EXCEPTION_EXECUTE_HANDLER) { Log("commands: Kex console not reachable - the co-op menu can't talk to the proxy"); }
+    if (CoreAddKexCmds(g_kexCmds, KEX_CMDS)) Log("commands: %d menu commands added to the Kex console", KEX_CMDS);
+    else Log("commands: Kex console not reachable - the co-op menu can't talk to the proxy");
 }
 
 // v9: in a co-op session only the host saves (the client's mission is a copy of the host's save), and nobody
@@ -1817,17 +1601,9 @@ static void __cdecl WrapQuickLoad(void *arg)
 }
 static void WrapSaveCommands(void)   // game thread, once
 {
-    int sets = *(int *)(g_img + RVA_CMD_SETS);
-    void **table = (void **)(g_img + RVA_CMD_TABLE);
-    int *counts = (int *)(g_img + RVA_CMD_COUNTS);
-    for (int i = 0; i < sets && i < 0x100; i++) {
-        DarkCmd *c = (DarkCmd *)table[i];
-        for (int j = 0; c && j < counts[i]; j++) {
-            if (!c[j].name) continue;
-            if (!g_origQuickSave && strcmp(c[j].name, "quick_save") == 0) { g_origQuickSave = c[j].fn; c[j].fn = (void *)WrapQuickSave; Log("commands: quick_save wrapped (type %d)", c[j].type); }
-            else if (!g_origQuickLoad && strcmp(c[j].name, "quick_load") == 0) { g_origQuickLoad = c[j].fn; c[j].fn = (void *)WrapQuickLoad; Log("commands: quick_load wrapped (type %d)", c[j].type); }
-        }
-    }
+    DarkCmd *qs = CoreDarkCmdFind("quick_save"), *ql = CoreDarkCmdFind("quick_load");
+    if (qs && !g_origQuickSave) { g_origQuickSave = qs->fn; qs->fn = (void *)WrapQuickSave; Log("commands: quick_save wrapped (type %d)", qs->type); }
+    if (ql && !g_origQuickLoad) { g_origQuickLoad = ql->fn; ql->fn = (void *)WrapQuickLoad; Log("commands: quick_load wrapped (type %d)", ql->type); }
     if (!g_origQuickSave || !g_origQuickLoad) Log("commands: quick_save/quick_load not found (save=%p load=%p)", g_origQuickSave, g_origQuickLoad);
 }
 
@@ -1837,16 +1613,9 @@ static void RegisterCommands(void)   // game thread only
     ModScriptAtStart();       // the menu script ours hides, if the menus loaded before the commands existed (tfc_fmget.c)
     TunRegisterCallbacks();   // v18: Steam invites, "Join Game", networking session requests
     __try { WrapSaveCommands(); } __except (EXCEPTION_EXECUTE_HANDLER) { Log("commands: wrapping quick save/load faulted"); }
-    int *sets = (int *)(g_img + RVA_CMD_SETS);
-    void **table = (void **)(g_img + RVA_CMD_TABLE);
-    int *counts = (int *)(g_img + RVA_CMD_COUNTS);
     g_cmdsRegistered = 1;
-    if (*sets < 0 || *sets >= 0x100) { Log("commands: table full or unknown (%d) - not registering", *sets); return; }
-    for (int i = 0; i < *sets; i++) if (table[i] == (void *)g_cmds) return;
-    table[*sets] = g_cmds;
-    counts[*sets] = (int)(sizeof g_cmds / sizeof g_cmds[0]);
-    (*sets)++;
-    Log("commands: %d tfcoop_* commands registered (command set %d)", (int)(sizeof g_cmds / sizeof g_cmds[0]), *sets - 1);
+    int set = CoreAddDarkCmds(g_cmds, (int)(sizeof g_cmds / sizeof g_cmds[0]));
+    if (set >= 0) Log("commands: %d tfcoop_* commands registered (command set %d)", (int)(sizeof g_cmds / sizeof g_cmds[0]), set);
 }
 
 // Achievement log: every achievement call that would go to Steam (kexSocialAchievementsSteam Unlock, SetProgress,
@@ -2772,164 +2541,6 @@ static int __cdecl ConvAllowed(int convObj)
     return 1;
 }
 
-// --- code patches (v40) ----------------------------------------------------------------------------------------
-// Every trampoline lives in a shared code cave: 64 KB within reach (rel32) of the code it serves, searched below and
-// above it, execute-read-write only while one trampoline is written (CaveOpen .. CaveClose, under a lock), execute-read
-// otherwise. Before, each trampoline had a 64 KB read-write-execute block of its own for the whole session, searched
-// upward only, and the reach was checked after it was written (and the block leaked when it failed). A cave serves
-// every site within reach; a site out of reach of all of them (a mission DLL far away) gets another.
-#define CAVE_SIZE 0x10000
-#define CAVE_MAX 4
-static struct { unsigned char *base; size_t used; } g_cave[CAVE_MAX];
-static int g_caves, g_caveCur = -1;
-static SRWLOCK g_caveLock = SRWLOCK_INIT;
-static int Rel32Ok(const unsigned char *from, const unsigned char *to)
-{
-    long long d = (long long)(to - from);
-    return d > -0x7FF00000LL && d < 0x7FF00000LL;   // a margin for the few bytes around a site
-}
-// free memory within rel32 reach of target, the nearest first, below or above it
-static unsigned char *NearFree(unsigned char *target, size_t size, DWORD prot)
-{
-    SYSTEM_INFO si; GetSystemInfo(&si);
-    ULONG_PTR gran = si.dwAllocationGranularity, t = (ULONG_PTR)target;
-    for (ULONG_PTR off = gran; off < 0x7FE00000; off += gran)
-        for (int up = 0; up < 2; up++) {
-            if (!up && t < off + gran) continue;
-            ULONG_PTR a = (up ? t + off : t - off) & ~(gran - 1);
-            unsigned char *p = (unsigned char *)VirtualAlloc((void *)a, size, MEM_RESERVE | MEM_COMMIT, prot);
-            if (!p) continue;
-            if (Rel32Ok(target, p) && Rel32Ok(target, p + size)) return p;
-            VirtualFree(p, 0, MEM_RELEASE);
-        }
-    return NULL;
-}
-// room for a trampoline of up to max bytes within reach of at: the cave is writable and locked until CaveClose
-static unsigned char *CaveOpen(unsigned char *at, size_t max)
-{
-    AcquireSRWLockExclusive(&g_caveLock);
-    int k = -1;
-    for (int i = 0; i < g_caves && k < 0; i++) {
-        unsigned char *p = g_cave[i].base + g_cave[i].used;
-        if (g_cave[i].used + max <= CAVE_SIZE && Rel32Ok(at, p) && Rel32Ok(at, p + max)) k = i;
-    }
-    if (k < 0 && g_caves < CAVE_MAX) {
-        unsigned char *b = NearFree(at, CAVE_SIZE, PAGE_EXECUTE_READ);
-        if (b) { k = g_caves++; g_cave[k].base = b; g_cave[k].used = 0; }
-    }
-    DWORD old;
-    if (k < 0 || !VirtualProtect(g_cave[k].base, CAVE_SIZE, PAGE_EXECUTE_READWRITE, &old)) {
-        DWORD e = GetLastError();
-        ReleaseSRWLockExclusive(&g_caveLock);
-        Log("ERROR patch: no code cave within reach of %p (%d caves, error %lu)", at, g_caves, k < 0 ? 0 : e);
-        return NULL;
-    }
-    g_caveCur = k;
-    return g_cave[k].base + g_cave[k].used;
-}
-// the trampoline from t up to end is written: the cave goes back to execute-read and the lock is released
-static void CaveClose(unsigned char *t, unsigned char *end)
-{
-    int k = g_caveCur;
-    g_cave[k].used = ((size_t)(end - g_cave[k].base) + 15) & ~(size_t)15;
-    DWORD old;
-    int ok = VirtualProtect(g_cave[k].base, CAVE_SIZE, PAGE_EXECUTE_READ, &old);
-    FlushInstructionCache(GetCurrentProcess(), t, (SIZE_T)(end - t));
-    g_caveCur = -1;
-    ReleaseSRWLockExclusive(&g_caveLock);
-    if (!ok) Log("ERROR patch: the code cave stays writable (error %lu)", GetLastError());
-}
-static unsigned char *DataNear(unsigned char *at, size_t n)   // read-write data within rel32 reach (the resend timer)
-{
-    unsigned char *d = NearFree(at, n, PAGE_READWRITE);
-    if (!d) Log("ERROR patch: no memory within reach of %p for data", at);
-    return d;
-}
-
-// Suspend every other thread of the game, making sure none is executing inside the bytes we patch. v40: a thread of
-// this process that can't be opened or paused fails it (it was counted as safe); one that ended since the snapshot is
-// fine. Nothing here may log or allocate while threads are paused (one of them may hold the lock).
-// v41 (review): on failure *why / *tid / *err say what failed (the caller logs it once the threads run again).
-static int SuspendOthers(HANDLE *hs, int max, unsigned char *lo, unsigned char *hi, const char **why, DWORD *tid, DWORD *err)
-{
-    *why = "?"; *tid = 0; *err = 0;
-    for (int attempt = 0; attempt < 50; attempt++) {
-        int n = 0, bad = 0, fail = 0;
-        HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
-        if (snap == INVALID_HANDLE_VALUE) { *why = "CreateToolhelp32Snapshot"; *err = GetLastError(); return -1; }
-        THREADENTRY32 te; te.dwSize = sizeof te;
-        DWORD me = GetCurrentThreadId(), pid = GetCurrentProcessId();
-        if (Thread32First(snap, &te)) do {
-            if (te.th32OwnerProcessID != pid || te.th32ThreadID == me) continue;
-            if (n >= max) { fail = 1; *why = "too many threads"; *tid = te.th32ThreadID; *err = (DWORD)max; break; }
-            HANDLE h = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | SYNCHRONIZE, FALSE, te.th32ThreadID);
-            if (!h) {
-                DWORD e = GetLastError();
-                if (e != ERROR_INVALID_PARAMETER) { fail = 1; *why = "OpenThread"; *tid = te.th32ThreadID; *err = e; break; }
-                continue;   // invalid: it ended
-            }
-            if (SuspendThread(h) == (DWORD)-1) {
-                DWORD e = GetLastError();
-                int ended = WaitForSingleObject(h, 0) == WAIT_OBJECT_0;
-                CloseHandle(h);
-                if (!ended) { fail = 1; *why = "SuspendThread"; *tid = te.th32ThreadID; *err = e; break; }
-                continue;
-            }
-            CONTEXT c; c.ContextFlags = CONTEXT_CONTROL;
-            if (GetThreadContext(h, &c) && (unsigned char *)c.Rip >= lo && (unsigned char *)c.Rip < hi) bad = 1;
-            hs[n++] = h;
-        } while (Thread32Next(snap, &te));
-        CloseHandle(snap);
-        if (!bad && !fail) return n;
-        for (int i = 0; i < n; i++) { ResumeThread(hs[i]); CloseHandle(hs[i]); }
-        if (fail) return -1;
-        Sleep(1);
-    }
-    *why = "a thread stayed inside the patched bytes (50 tries)";
-    return -1;
-}
-
-// v40: the one way code (or a vtable) is changed: every other thread paused (none inside the bytes), the protection
-// checked and put back, the threads resumed whatever happened. 1 = written. Was copied about nine times, and none
-// checked VirtualProtect (a failure faulted with every other thread suspended).
-// v41: set while DllMain's attach runs: the exe hasn't reached its entry point, so no other thread can be inside
-// game code and the pause is skipped (each thread snapshot cost ~45 ms: ~1.3 s of start-up for ~30 patches)
-static volatile LONG g_loaderPhase;
-// v41 (review): one writer at a time. The game thread (QuestSendHookInstall, M05Watch) and the Worker both patch;
-// two pausing each other at once would leave both suspended. Initialised first thing in DllMain.
-static CRITICAL_SECTION g_codeCs;
-static int WriteCode(unsigned char *at, const void *bytes, size_t n, const char *what)
-{
-    static HANDLE hs[1024];   // under g_codeCs
-    const char *why = ""; DWORD ftid = 0, ferr = 0;
-    EnterCriticalSection(&g_codeCs);
-    int cnt = g_loaderPhase ? 0 : SuspendOthers(hs, 1024, at, at + n, &why, &ftid, &ferr);
-    if (cnt < 0) {
-        LeaveCriticalSection(&g_codeCs);
-        Log("ERROR %s: could not pause the other threads (%s, thread %lu, error %lu) - not patched", what, why, ftid, ferr);
-        return 0;
-    }
-    DWORD old, err = 0;
-    int ok = VirtualProtect(at, n, PAGE_EXECUTE_READWRITE, &old);
-    if (ok) {
-        memcpy(at, bytes, n);
-        DWORD tmp; VirtualProtect(at, n, old, &tmp);
-        FlushInstructionCache(GetCurrentProcess(), at, n);
-    } else err = GetLastError();
-    for (int i = 0; i < cnt; i++) { ResumeThread(hs[i]); CloseHandle(hs[i]); }
-    LeaveCriticalSection(&g_codeCs);
-    if (!ok) Log("ERROR %s: VirtualProtect failed (%lu) - not patched", what, err);
-    return ok;
-}
-// a 5-byte jmp at at to t, then nops up to n bytes (the rest of the instructions it replaces)
-static int WriteJump(unsigned char *at, unsigned char *t, size_t n, const char *what)
-{
-    unsigned char patch[16];
-    if (n < 5 || n > sizeof patch) return 0;
-    memset(patch, 0x90, sizeof patch);
-    patch[0] = 0xE9; *(int *)(patch + 1) = (int)(t - (at + 5));
-    return WriteCode(at, patch, n, what);
-}
 
 static int InstallHook(unsigned char *img)
 {
@@ -2960,13 +2571,6 @@ static int InstallHook(unsigned char *img)
 static const unsigned char PICKUP_OLD[15] = { 0x48, 0x8B, 0x03, 0x8B, 0xD5, 0x48, 0x8B, 0xCB, 0xFF, 0x50, 0x40, 0x85, 0xC0, 0x75, 0x24 };
 static const unsigned char PICKUP_NEW[15] = { 0x48, 0x8B, 0x03, 0x8B, 0xD5, 0x48, 0x8B, 0xCB, 0xFF, 0x50, 0x38, 0x85, 0xC0, 0x74, 0x24 };
 
-static int PatchVerified(unsigned char *at, const unsigned char *expect, const unsigned char *repl, size_t n, const char *what)
-{
-    if (memcmp(at, expect, n) != 0) { Log("ERROR %s: original bytes differ - not patching", what); return 0; }
-    if (!WriteCode(at, repl, n, what)) return 0;
-    Log("%s: patched at %p", what, at);
-    return 1;
-}
 
 static int InstallLoopHook(unsigned char *img)
 {
@@ -3317,11 +2921,9 @@ static DWORD WINAPI Worker(LPVOID unused)
 // Saved Games\...\cam_mod.ini as mod_path) or when the command line has -multiplayer (test runs).
 // Then, in DllMain, before any game code runs, it patches what the launch options
 // -local -lg-unset no_network -lg-set net_media=lan used to do (each patch checks the original bytes).
-// RVA_LOCAL_CHECK: mount: je past the <game>\local mount when -local is absent
 // RVA_NONET_CTOR: cNetManager ctor: je when no_network is not defined
 // RVA_NONET_INIT: netman Init: same check
 // RVA_MEDIA_DEFAULT: netman Init: movsd xmm0,[rip+X] loads the default "internet"
-static const unsigned char LOCAL_OLD[6] = { 0x0F, 0x84, 0x7D, 0x01, 0x00, 0x00 }, LOCAL_NEW[6] = { 0x66, 0x0F, 0x1F, 0x44, 0x00, 0x00 };
 static const unsigned char NONET_OLD[2] = { 0x74, 0x1A }, NONET_NEW[2] = { 0xEB, 0x1A };
 // same instruction, displacement moved to the exe's own "lan" string (RVA_LAN_STR; a set net_media still wins).
 // v26: the displacements in these arrays are from 1.1.7314 and replaced at run time.
@@ -3560,44 +3162,6 @@ static void InstallGhostRecv(unsigned char *img)
 static const unsigned char ACKCMP_OLD[15] = { 0x66, 0x41, 0x3B, 0xCE, 0x0F, 0x87, 0xC0, 0x00, 0x00, 0x00, 0x83, 0xFA, 0x01, 0x73, 0x53 };
 static const unsigned char ACKCMP_NEW[15] = { 0x66, 0x41, 0x2B, 0xCE, 0x66, 0xFF, 0xC9, 0x0F, 0x89, 0xBD, 0x00, 0x00, 0x00, 0xEB, 0x53 };
 
-// Test runs only (TFCOOP_LOGSPLIT, set by coop_run.ps1): two copies on one PC share Saved Games\...\kexengine.log, and
-// the second one's start wiped the first one's. The name is a fixed string in the exe's .rdata; each copy gets its own
-// name of the same length, kex_<pid % 100000>.log, before the engine opens it (DllMain runs before the game's code).
-static void LogSplit(unsigned char *img)
-{
-    char v[8];
-    if (!GetEnvironmentVariableA("TFCOOP_LOGSPLIT", v, sizeof v)) return;
-    static const char want[] = "kexengine.log";
-    __try {
-        IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(img + ((IMAGE_DOS_HEADER *)img)->e_lfanew);
-        IMAGE_SECTION_HEADER *sec = IMAGE_FIRST_SECTION(nt);
-        for (int i = 0; i < nt->FileHeader.NumberOfSections; i++) {
-            if (memcmp(sec[i].Name, ".rdata", 6) != 0) continue;
-            unsigned char *p = img + sec[i].VirtualAddress + 1, *end = img + sec[i].VirtualAddress + sec[i].Misc.VirtualSize - sizeof want;
-            for (; p < end; p++) {
-                if (p[-1] != 0 || memcmp(p, want, sizeof want) != 0) continue;
-                char name[sizeof want]; DWORD old;
-                _snprintf_s(name, sizeof name, _TRUNCATE, "kex_%05lu.log", GetCurrentProcessId() % 100000);
-                if (VirtualProtect(p, sizeof want, PAGE_READWRITE, &old)) {
-                    memcpy(p, name, sizeof want);
-                    VirtualProtect(p, sizeof want, old, &old);
-                    Log("start-up: test run - this copy's engine log is %s", name);
-                }
-                return;
-            }
-        }
-    } __except (EXCEPTION_EXECUTE_HANDLER) { }
-    Log("start-up: test run - the engine log's name wasn't found: the copies share kexengine.log");
-}
-
-static int EarlyPatch(unsigned char *at, const unsigned char *expect, const unsigned char *repl, size_t n, const char *what)
-{
-    if (memcmp(at, expect, n) != 0) { Log("ERROR start-up: %s: original bytes differ - not patching", what); return 0; }
-    if (!WriteCode(at, repl, n, what)) return 0;
-    Log("start-up: %s patched", what);
-    return 1;
-}
-
 // 1 when cam_mod.ini's mod_path lists kpf:/mods/tfcoop (kernel32 only: this runs inside DllMain)
 static int CoopModEnabled(void)
 {
@@ -3616,114 +3180,6 @@ static int CoopModEnabled(void)
     return on;
 }
 
-// --- Mods menu pictures (v14) -------------------------------------------------------------------------
-// Extras > Mods shows a mod's modimage.png through the address mod://<mod name>. For a mod in the game's
-// mods folder that name is "kpf:/mods/<file>", and the menu's texture loader (kexShock2RmlContainer::
-// LoadTexture) loses it while taking the address apart: its zip reader LoadBinaryFromZip_Internal(zipPath,
-// name, &data, &size) is asked for "<game>\.kpf" and "<game>\.zip" (seen in a probe run), so every local mod
-// got the default picture. Two detours fix it: LoadTexture's entry notes the mod file name of a
-// "mod://kpf:/mods/<file>" address (for that thread), and the zip reader, given "<game>\.kpf" right after,
-// is pointed at <game>\mods\<file>.kpf when that file exists. Everything else passes through untouched.
-// This is installed even while the co-op mod is switched off (it only reads, and only for the Mods page), so
-// the picture is there before the mod is enabled; every mod in the mods folder with a modimage.png gets its own.
-static const unsigned char ZIPLOAD_BYTES[5] = { 0x48, 0x89, 0x4C, 0x24, 0x08 };   // mov [rsp+8],rcx
-static const unsigned char LOADTEX_BYTES[5] = { 0x48, 0x89, 0x5C, 0x24, 0x08 };   // mov [rsp+8],rbx
-static char g_gameDir[MAX_PATH];
-static CRITICAL_SECTION g_zipCs;
-static DWORD g_picThread;            // the thread that last asked LoadTexture for a mod:// picture
-static char g_picName[64];           // its mod file name ("tfcoop"), "" for any other address
-static char g_picPath[MAX_PATH];     // <game>\mods\<name>.kpf for the zip reader
-
-// LoadTexture(this, out, const std::string &url): note which mod a mod://kpf:/mods/<file> address is for
-static void __cdecl NoteModPicture(const unsigned long long *url)
-{
-    char name[64] = "";
-    __try {
-        const char *s = (url[3] > 15) ? (const char *)url[0] : (const char *)url;   // MSVC std::string
-        size_t n = (size_t)url[2];
-        if (n > 16 && n < 16 + sizeof name && _strnicmp(s, "mod://kpf:/mods/", 16) == 0) {
-            memcpy(name, s + 16, n - 16); name[n - 16] = 0;
-            if (strpbrk(name, "\\/:.")) name[0] = 0;
-        }
-    } __except (EXCEPTION_EXECUTE_HANDLER) { name[0] = 0; }
-    EnterCriticalSection(&g_zipCs);
-    g_picThread = GetCurrentThreadId();
-    strcpy_s(g_picName, sizeof g_picName, name);
-    LeaveCriticalSection(&g_zipCs);
-}
-
-static const char *__cdecl ZipPathFix(const char *path)
-{
-    size_t n = 0;
-    __try { n = path ? strlen(path) : 0; } __except (EXCEPTION_EXECUTE_HANDLER) { return path; }
-    if (n < 5 || _stricmp(path + n - 5, "\\.kpf") != 0) return path;
-    const char *out = path;
-    EnterCriticalSection(&g_zipCs);
-    if (g_picName[0] && g_picThread == GetCurrentThreadId()) {
-        _snprintf_s(g_picPath, sizeof g_picPath, _TRUNCATE, "%s\\mods\\%s.kpf", g_gameDir, g_picName);
-        DWORD a = GetFileAttributesA(g_picPath);
-        if (a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY)) out = g_picPath;
-        Log("mods page: picture of %s %s", g_picName, (out == path) ? "- no such file in mods" : "read from the mods folder");
-        g_picName[0] = 0;
-    }
-    LeaveCriticalSection(&g_zipCs);
-    return out;
-}
-
-// A detour at a function's first 5 bytes (one whole instruction, copied to the trampoline): fn is called with
-// rcx = the original rcx (argReg 0) or r8 (argReg 2), the other argument registers as they were. useResult:
-// 1 = rax replaces rcx before the original runs, 2 = rax replaces rdx, 3 = gate: when fn returns nonzero the
-// function returns fn's result minus 1 at once (the original doesn't run). | 0x10: xmm0-3 (float arguments)
-// are kept across fn.
-static int EntryDetourLen(unsigned char *at, const unsigned char *orig, int len, void *fn, int argReg, int useResult, const char *what);
-static int EntryDetour(unsigned char *at, const unsigned char *orig, void *fn, int argReg, int useResult, const char *what)
-{
-    return EntryDetourLen(at, orig, 5, fn, argReg, useResult, what);
-}
-// the same with len (5..15) bytes of whole instructions moved to the trampoline (no rip-relative ones)
-static unsigned char *EntryTramp(unsigned char *at, const unsigned char *orig, int len, void *fn, int argReg, int useResult, const char *what);
-static int EntryDetourLen(unsigned char *at, const unsigned char *orig, int len, void *fn, int argReg, int useResult, const char *what)
-{
-    unsigned char *t = EntryTramp(at, orig, len, fn, argReg, useResult, what);
-    // v40: the first 5 bytes only (a jump); the rest of the moved instructions is never reached. Every other thread is
-    // paused while it is written (it was a bare write: hooks installed while the game ran could tear an instruction).
-    return t && WriteJump(at, t, 5, what);
-}
-// v40: builds the trampoline only (M05Watch writes the jump to it again after a reload)
-static unsigned char *EntryTramp(unsigned char *at, const unsigned char *orig, int len, void *fn, int argReg, int useResult, const char *what)
-{
-    __try { if (memcmp(at, orig, len) != 0) { Log("ERROR %s: original bytes differ - not installed", what); return NULL; } }
-    __except (EXCEPTION_EXECUTE_HANDLER) { Log("ERROR %s: the code isn't readable - not installed", what); return NULL; }
-    unsigned char *t = CaveOpen(at, 160);
-    if (!t) return NULL;
-    unsigned char *p = t;
-    int keepXmm = (useResult & 0x10) != 0;   // float arguments (xmm0-3) survive fn
-    useResult &= 0xF;
-    unsigned char frame = keepXmm ? 0x68 : 0x28;
-    *p++ = 0x51; *p++ = 0x52; *p++ = 0x41; *p++ = 0x50; *p++ = 0x41; *p++ = 0x51;   // push rcx, rdx, r8, r9
-    *p++ = 0x48; *p++ = 0x83; *p++ = 0xEC; *p++ = frame;                            // sub rsp,28h/68h (aligned)
-    if (keepXmm) for (int x = 0; x < 4; x++) {                                      // movdqu [rsp+28h+16x],xmmx
-        *p++ = 0xF3; *p++ = 0x0F; *p++ = 0x7F; *p++ = (unsigned char)(0x44 | (x << 3)); *p++ = 0x24; *p++ = (unsigned char)(0x28 + 16 * x);
-    }
-    if (argReg == 2) { *p++ = 0x4C; *p++ = 0x89; *p++ = 0xC1; }                     // mov rcx,r8
-    *p++ = 0x48; *p++ = 0xB8; *(unsigned long long *)p = (unsigned long long)(ULONG_PTR)fn; p += 8;
-    *p++ = 0xFF; *p++ = 0xD0;                                                       // call rax
-    if (keepXmm) for (int x = 0; x < 4; x++) {                                      // movdqu xmmx,[rsp+28h+16x]
-        *p++ = 0xF3; *p++ = 0x0F; *p++ = 0x6F; *p++ = (unsigned char)(0x44 | (x << 3)); *p++ = 0x24; *p++ = (unsigned char)(0x28 + 16 * x);
-    }
-    *p++ = 0x48; *p++ = 0x83; *p++ = 0xC4; *p++ = frame;                            // add rsp,28h/68h
-    *p++ = 0x41; *p++ = 0x59; *p++ = 0x41; *p++ = 0x58; *p++ = 0x5A; *p++ = 0x59;   // pop r9, r8, rdx, rcx
-    if (useResult == 1) { *p++ = 0x48; *p++ = 0x89; *p++ = 0xC1; }                  // mov rcx,rax
-    if (useResult == 2) { *p++ = 0x48; *p++ = 0x89; *p++ = 0xC2; }                  // mov rdx,rax
-    if (useResult == 3) {                                                           // test eax,eax / jz +4
-        *p++ = 0x85; *p++ = 0xC0; *p++ = 0x74; *p++ = 0x04;
-        *p++ = 0x8D; *p++ = 0x40; *p++ = 0xFF; *p++ = 0xC3;                         // lea eax,[rax-1] / ret
-    }
-    memcpy(p, orig, len); p += len;                                                 // the original first instruction(s)
-    *p++ = 0xE9; *(int *)p = (int)((at + len) - (p + 4)); p += 4;                   // jmp back
-    CaveClose(t, p);
-    return t;
-}
 
 // --- v16: the other player's blackjack, sword and shots --------------------------------------------------
 // Found with probes (runs p1-p5, a1-a3): on the client the guards are proxies. A blackjack hit on one runs the
@@ -4539,129 +3995,100 @@ static void InstallCombat(unsigned char *img)   // DllMain, co-op on
     Log("grave dust: hooks hostile %d, team compare %d", h, t);
 }
 
-static void InstallModPictures(unsigned char *img)   // DllMain: no game threads yet
-{
-    if (!RVA_ZIP_LOAD || !RVA_RML_LOADTEX) { Log("mods page: the picture code isn't where expected - the default pictures stay"); return; }   // v40: optional
-    // the zip reader first: if only the note got in, nothing would read it
-    if (!EntryDetour(img + RVA_ZIP_LOAD, ZIPLOAD_BYTES, (void *)ZipPathFix, 0, 1, "mods page (zip reader)")) return;
-    if (EntryDetour(img + RVA_RML_LOADTEX, LOADTEX_BYTES, (void *)NoteModPicture, 2, 0, "mods page (texture loader)"))
-        Log("mods page: pictures of mods in the mods folder enabled");
-}
 
-// v26: the exe's addresses, resolved once (DllMain: co-op start-up and the Mods-page pictures both need them)
-static int SigsExe(void)
+
+// v46: co-op's part of DllMain (the tfcoop mod enabled, or -multiplayer). The engine layer is set up already
+// (EngineInit); the engine features go in after this (EngineFeatures), whatever happens here.
+static void CoopStart(int viaArg, int viaMod)
 {
-    static int done;
-    if (!done) {
-        done = 1;
-        __try { g_sigsOk = SigResolve((unsigned char *)GetModuleHandleW(NULL), 0) == 0 && SigRelationsOk(); }
-        __except (EXCEPTION_EXECUTE_HANDLER) { g_sigsOk = 0; Log("sigs: the game's code isn't readable"); }
+    InitializeCriticalSection(&g_sesCs);
+    OpenLog();
+    g_verbose = viaArg || FlagFile("tfcoop_debug.txt");   // v19: before the first lines (the log limit reads it)
+    unsigned char *img = (unsigned char *)GetModuleHandleW(NULL);
+    Log("tfcoop proxy v46 loaded (%s), image base %p", viaMod ? "tfcoop mod enabled" : "-multiplayer", img);
+    Log("start-up: Saved Games folder %s", SaveDir());
+    LogSplit(img);   // test runs: each copy's own engine log
+    if (g_pathLossy) {   // v40
+        Log("ERROR start-up: a folder path has characters outside this PC's code page ('?' above) - co-op can't use it");
+        ProxyProblem("Co-op can't use your Saved Games or game folder: its path has characters that the older Windows file functions co-op uses can't read. "
+                     "A path with only English letters (for example a game folder on another drive) works.");
     }
-    return g_sigsOk;
+    int ok = 1;
+    // v19/v26: every address is found first (by pattern, tfc_sigs.c). The hooks below check only a few bytes
+    // each; at a wrong address those could still match, and the game would crash at the first damage.
+    if (!SigsExe()) {
+        Log("start-up: this game build's code isn't all where co-op expects it - co-op off, nothing of co-op's patched but the menu folder (the engine features go in on their own)");
+        __try { MenuFolderMount(img); }   // the Co-op page says why (tfe_fixes.c)
+        __except (EXCEPTION_EXECUTE_HANDLER) { }
+        ProxyProblem("This Thief update changed the game more than this version of Taffer's Co-op can follow, so co-op is off until the mod is updated. "
+                     "Everything else in the game works as normal.");
+        return;
+    }
+    g_img = img;   // v19: set before any hook can run (the combat hooks read it)
+    ProxyStatusWrite();   // ok, until something below says otherwise
+    __try {
+        int mount = MenuFolderMount(img);   // the Co-op pages (tfe_fixes.c)
+        if (mount == 0) Log("start-up: no local folder next to the exe - not mounting it (the Co-op menu pages are missing)");
+        if (mount < 0) ok = 0;
+        ok &= EarlyPatch(img + RVA_NONET_CTOR, NONET_OLD, NONET_NEW, sizeof NONET_OLD, "no_network (constructor)");
+        ok &= EarlyPatch(img + RVA_NONET_INIT, NONET_OLD, NONET_NEW, sizeof NONET_OLD, "no_network (Init)");
+        {   // v26: old displacement as found, the new one points at this build's "lan"
+            unsigned char *at = img + RVA_MEDIA_DEFAULT, mo[8], mn[8];
+            memcpy(mo, MEDIA_OLD, 4); memcpy(mo + 4, at + 4, 4);
+            memcpy(mn, MEDIA_NEW, 4); SigRip(mn, at, 4, 8, img, RVA_LAN_STR);
+            if (memcmp(img + RVA_LAN_STR, "lan", 4) != 0) { Log("start-up: net_media default: no \"lan\" where expected - not patching"); ok = 0; }
+            else ok &= EarlyPatch(at, mo, mn, sizeof mo, "net_media default lan");
+        }
+        MenuOpenHook();   // campaign check: a fan mission's menu files don't hide the co-op menu's (tfc_fmget.c)
+        ok &= EarlyPatch(img + RVA_JOIN_WAITFLAG, JOINFLAG_OLD, JOINFLAG_NEW, sizeof JOINFLAG_OLD, "join: player-table wait (v18)");
+        g_leavePatched = EarlyPatch(img + RVA_LEAVE_ENDS, LEAVEENDS_OLD, LEAVEENDS_NEW, sizeof LEAVEENDS_OLD, "net: a guest leaving doesn't end the host's session (v42)");
+        ok &= EarlyPatch(img + RVA_ACK_COMPARE, ACKCMP_OLD, ACKCMP_NEW, sizeof ACKCMP_OLD, "acks: sequence wrap (v18)");
+        ok &= EarlyPatch(img + RVA_AI_HANDOFF, HANDOFF_OLD, HANDOFF_NEW, sizeof HANDOFF_OLD, "ai: no handoff to the partner (v22)");
+        InstallResend(img);
+        InstallAiGhostVel(img);
+        InstallSteer(img);
+        InstallGhostRecv(img);
+        {
+            EarlyPatch(img + RVA_AI_HB_GAP, AIGAP_OLD, AIGAP_NEW, sizeof AIGAP_OLD, "ai: heartbeat gap 500 -> 150 ms (v22)");
+            unsigned char *at = img + RVA_AI_RATE_LOAD, ro[8], rn[8];   // v26: displacements as above
+            memcpy(ro, AIRATE_OLD, 4); memcpy(ro + 4, at + 4, 4);
+            memcpy(rn, AIRATE_NEW, 4); SigRip(rn, at, 4, 8, img, RVA_FLOAT_0P2);
+            if (*(float *)(at + 8 + *(int *)(at + 4)) == 0.4f && *(float *)(img + RVA_FLOAT_0P2) == 0.2f) EarlyPatch(at, ro, rn, sizeof ro, "ai: ghost rate 0.4 -> 0.2 (v22)");
+            else Log("ERROR start-up: ai: ghost rate constants (0.4 / 0.2) not as expected - not patching");
+        }
+        SwapHandler(img, RVA_NETMSG_QUESSET, RVA_FN_QUESSET, (void *)QuesSetFilter, &g_origQuesSet, "quest net \"Set Quest Data\"");
+        SwapHandler(img, RVA_NETMSG_QUESCREATE, RVA_FN_QUESCREATE, (void *)QuesCreateFilter, &g_origQuesCreate, "quest net \"Create Quest Data\"");
+        InstallCombat(img);   // v16
+        InstallVoice(img);    // v45
+        // v40 (audit 1.4): these went in from the Worker while the game ran, with a bare 5-byte write; here no
+        // game code runs yet (and the write pauses any other thread anyway)
+        InstallClimbMotions(img);
+        InstallLockKnobs(img);
+        InstallAvatarsSkip(img);
+    } __except (EXCEPTION_EXECUTE_HANDLER) { ok = 0; Log("start-up: code not readable yet - patches skipped"); }
+    if (!ok) {
+        Log("start-up: not every patch applied (different exe build?) - launch options may still be needed");
+        ProxyProblem("Co-op couldn't prepare the game's network code at start-up. Co-op won't work in this session. "
+                     "The log tfcoop_%lu.log in Saved Games\\Nightdive Studios\\Thief Remastered has the details.", GetCurrentProcessId());
+    }
+    HANDLE h = CreateThread(NULL, 0, Worker, NULL, 0, NULL);
+    if (h) CloseHandle(h);
 }
 
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
 {
     (void)reserved;
     if (reason == DLL_PROCESS_ATTACH) {
-        g_loaderPhase = 1;
-        InitializeCriticalSection(&g_codeCs);   // v41: before any WriteCode
-        DisableThreadLibraryCalls(inst);
-        InitializeCriticalSection(&g_zipCs);
-        {
-            DWORD gn = GetModuleFileNameA(NULL, g_gameDir, MAX_PATH);
-            char *gs = (gn && gn < MAX_PATH) ? strrchr(g_gameDir, '\\') : NULL;
-            if (gs) *gs = 0; else g_gameDir[0] = 0;
-            PathCheck(g_gameDir);   // v40
-        }
+        EngineInit(inst);   // tfe_core.c
         const char *cmd = GetCommandLineA();
         int viaArg = cmd && strstr(cmd, "-multiplayer") != NULL;
         int viaMod = CoopModEnabled();
-        if (viaArg || viaMod) {
-            InitializeCriticalSection(&g_sesCs);
-            OpenLog();
-            g_verbose = viaArg || FlagFile("tfcoop_debug.txt");   // v19: before the first lines (the log limit reads it)
-            unsigned char *img = (unsigned char *)GetModuleHandleW(NULL);
-            Log("tfcoop proxy v45 loaded (%s), image base %p", viaMod ? "tfcoop mod enabled" : "-multiplayer", img);
-            Log("start-up: Saved Games folder %s", SaveDir());
-            LogSplit(img);   // test runs: each copy's own engine log
-            if (g_pathLossy) {   // v40
-                Log("ERROR start-up: a folder path has characters outside this PC's code page ('?' above) - co-op can't use it");
-                ProxyProblem("Co-op can't use your Saved Games or game folder: its path has characters that the older Windows file functions co-op uses can't read. "
-                             "A path with only English letters (for example a game folder on another drive) works.");
-            }
-            int ok = 1;
-            // the engine stops at start-up with an error dialog when it mounts a <game>\local that isn't there
-            // (seen 2026-12-09 in a one-copy test without the menu files): only mount it when it exists
-            char localDir[MAX_PATH]; DWORD n = GetModuleFileNameA(NULL, localDir, MAX_PATH);
-            char *slash = (n && n < MAX_PATH) ? strrchr(localDir, '\\') : NULL;
-            DWORD la = INVALID_FILE_ATTRIBUTES;
-            if (slash) { strcpy_s(slash + 1, MAX_PATH - (slash + 1 - localDir), "local"); la = GetFileAttributesA(localDir); }
-            int haveLocal = la != INVALID_FILE_ATTRIBUTES && (la & FILE_ATTRIBUTE_DIRECTORY);
-            // v19/v26: every address is found first (by pattern, tfc_sigs.c). The hooks below check only a few bytes
-            // each; at a wrong address those could still match, and the game would crash at the first damage.
-            if (!SigsExe()) {
-                Log("start-up: this game build's code isn't all where co-op expects it - co-op off, nothing patched but the menu folder");
-                __try { if (haveLocal && RVA_LOCAL_CHECK) EarlyPatch(img + RVA_LOCAL_CHECK, LOCAL_OLD, LOCAL_NEW, sizeof LOCAL_OLD, "-local mount"); }
-                __except (EXCEPTION_EXECUTE_HANDLER) { }
-                ProxyProblem("This Thief update changed the game more than this version of Taffer's Co-op can follow, so co-op is off until the mod is updated. "
-                             "Everything else in the game works as normal.");
-                g_loaderPhase = 0;
-                return TRUE;
-            }
-            g_img = img;   // v19: set before any hook can run (the combat hooks read it)
-            ProxyStatusWrite();   // ok, until something below says otherwise
-            __try {
-                if (haveLocal) ok &= EarlyPatch(img + RVA_LOCAL_CHECK, LOCAL_OLD, LOCAL_NEW, sizeof LOCAL_OLD, "-local mount");
-                else Log("start-up: no local folder next to the exe - not mounting it (the Co-op menu pages are missing)");
-                ok &= EarlyPatch(img + RVA_NONET_CTOR, NONET_OLD, NONET_NEW, sizeof NONET_OLD, "no_network (constructor)");
-                ok &= EarlyPatch(img + RVA_NONET_INIT, NONET_OLD, NONET_NEW, sizeof NONET_OLD, "no_network (Init)");
-                {   // v26: old displacement as found, the new one points at this build's "lan"
-                    unsigned char *at = img + RVA_MEDIA_DEFAULT, mo[8], mn[8];
-                    memcpy(mo, MEDIA_OLD, 4); memcpy(mo + 4, at + 4, 4);
-                    memcpy(mn, MEDIA_NEW, 4); SigRip(mn, at, 4, 8, img, RVA_LAN_STR);
-                    if (memcmp(img + RVA_LAN_STR, "lan", 4) != 0) { Log("start-up: net_media default: no \"lan\" where expected - not patching"); ok = 0; }
-                    else ok &= EarlyPatch(at, mo, mn, sizeof mo, "net_media default lan");
-                }
-                MenuOpenHook();   // campaign check: a fan mission's menu files don't hide the co-op menu's (tfc_fmget.c)
-                ok &= EarlyPatch(img + RVA_JOIN_WAITFLAG, JOINFLAG_OLD, JOINFLAG_NEW, sizeof JOINFLAG_OLD, "join: player-table wait (v18)");
-                g_leavePatched = EarlyPatch(img + RVA_LEAVE_ENDS, LEAVEENDS_OLD, LEAVEENDS_NEW, sizeof LEAVEENDS_OLD, "net: a guest leaving doesn't end the host's session (v42)");
-                ok &= EarlyPatch(img + RVA_ACK_COMPARE, ACKCMP_OLD, ACKCMP_NEW, sizeof ACKCMP_OLD, "acks: sequence wrap (v18)");
-                ok &= EarlyPatch(img + RVA_AI_HANDOFF, HANDOFF_OLD, HANDOFF_NEW, sizeof HANDOFF_OLD, "ai: no handoff to the partner (v22)");
-                InstallResend(img);
-                InstallAiGhostVel(img);
-                InstallSteer(img);
-                InstallGhostRecv(img);
-                {
-                    EarlyPatch(img + RVA_AI_HB_GAP, AIGAP_OLD, AIGAP_NEW, sizeof AIGAP_OLD, "ai: heartbeat gap 500 -> 150 ms (v22)");
-                    unsigned char *at = img + RVA_AI_RATE_LOAD, ro[8], rn[8];   // v26: displacements as above
-                    memcpy(ro, AIRATE_OLD, 4); memcpy(ro + 4, at + 4, 4);
-                    memcpy(rn, AIRATE_NEW, 4); SigRip(rn, at, 4, 8, img, RVA_FLOAT_0P2);
-                    if (*(float *)(at + 8 + *(int *)(at + 4)) == 0.4f && *(float *)(img + RVA_FLOAT_0P2) == 0.2f) EarlyPatch(at, ro, rn, sizeof ro, "ai: ghost rate 0.4 -> 0.2 (v22)");
-                    else Log("ERROR start-up: ai: ghost rate constants (0.4 / 0.2) not as expected - not patching");
-                }
-                SwapHandler(img, RVA_NETMSG_QUESSET, RVA_FN_QUESSET, (void *)QuesSetFilter, &g_origQuesSet, "quest net \"Set Quest Data\"");
-                SwapHandler(img, RVA_NETMSG_QUESCREATE, RVA_FN_QUESCREATE, (void *)QuesCreateFilter, &g_origQuesCreate, "quest net \"Create Quest Data\"");
-                InstallCombat(img);   // v16
-                InstallVoice(img);    // v45
-                // v40 (audit 1.4): these went in from the Worker while the game ran, with a bare 5-byte write; here no
-                // game code runs yet (and the write pauses any other thread anyway)
-                InstallClimbMotions(img);
-                InstallLockKnobs(img);
-                InstallAvatarsSkip(img);
-            } __except (EXCEPTION_EXECUTE_HANDLER) { ok = 0; Log("start-up: code not readable yet - patches skipped"); }
-            if (!ok) {
-                Log("start-up: not every patch applied (different exe build?) - launch options may still be needed");
-                ProxyProblem("Co-op couldn't prepare the game's network code at start-up. Co-op won't work in this session. "
-                             "The log tfcoop_%lu.log in Saved Games\\Nightdive Studios\\Thief Remastered has the details.", GetCurrentProcessId());
-            }
-            HANDLE h = CreateThread(NULL, 0, Worker, NULL, 0, NULL);
-            if (h) CloseHandle(h);
+        if (viaArg || viaMod) CoopStart(viaArg, viaMod);
+        else if (FlagFile("tfcoop_debug.txt")) {   // v46: co-op off, the engine features' lines only on request
+            OpenLog(); g_verbose = 1;
+            Log("tfcoop proxy v46 loaded (co-op off: engine features only, debug log), image base %p", g_exe);
         }
-        {   // the Mods-page picture fix (co-op on or off): only when every address was found (v19, v26)
-            unsigned char *im = (unsigned char *)GetModuleHandleW(NULL);
-            if (g_gameDir[0] && SigsExe()) InstallModPictures(im);
-        }
+        EngineFeatures();   // tfe_fixes.c: the Mods-page pictures, co-op on or off (v46: their own addresses only)
         // the worker can't start before the loader lock is free (end of this call); its later patches pause threads
         g_loaderPhase = 0;
     }
