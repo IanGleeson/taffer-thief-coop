@@ -324,7 +324,7 @@ try {
       $mk = tgLogSize "tfcoop_$B.log"
       KeyP $B esc; Start-Sleep -Milliseconds 900; Shot $B 'client_leave_asked'
       KeyP $B left 1; KeyP $B enter
-      WaitLog $B $mk 'your own list goes back' 10 'client''s own mods back'
+      WaitLog $B $mk 'your own list is back' 10 'client''s own mods back'
       Start-Sleep -Milliseconds 800; Shot $B 'client_left'
       "  cam_mod.ini now: $(ModPathLine)"
       "  own.txt left: $(Test-Path "$MGD\own.txt")"
