@@ -10,7 +10,8 @@
 // Layout (v46): one dxgi.dll, built from this file, which #includes the rest:
 //  - tfe_core.c: the engine layer, nothing of co-op in it (dxgi exports, log, addresses by pattern, code patches and
 //    detours, the game's services, console commands); tfe_fixes.c: engine features on it that every player gets
-//    (the Mods page's pictures, the overlay destroy fix, the shop icon fix) or that co-op asks for (the menu folder);
+//    (the Mods page's pictures, the overlay destroy fix, the shop icon fix, the shop sort) or that co-op asks for (the
+//    menu folder);
 //  - the rest is co-op: this file (start-up CoopStart, the game-thread hooks, the mission side) and tfc_session.c
 //    with what it includes (the session, the menu's commands, Steam, downloads).
 // DllMain: EngineInit, then CoopStart when co-op is on, then EngineFeatures whatever co-op did.
@@ -35,6 +36,7 @@
 // (they went off with co-op's: any co-op address a game update moved, or co-op's start-up failing its build check).
 // v47: engine feature - destroying a script overlay item no longer blanks another mod's (tfe_fixes.c).
 // v48: engine feature - shop rows scrolled in with the mouse wheel get their item pictures (tfe_fixes.c).
+// v49: engine feature - the shop's lists sorted by type (tfe_fixes.c); engine settings file tfengine.txt (tfe_core.c).
 // v6 sends loop message 0x400 from the main loop like System Shock 2 (see LoopExtra).
 // v3 adds a detour (see TfcHook below and tfc_stub.asm) that calls the game's own netman StartSynch
 // once per mission load on the game thread, because Thief never calls it, and logs the synch state.
@@ -4007,7 +4009,7 @@ static void CoopStart(int viaArg, int viaMod)
     OpenLog();
     g_verbose = viaArg || FlagFile("tfcoop_debug.txt");   // v19: before the first lines (the log limit reads it)
     unsigned char *img = (unsigned char *)GetModuleHandleW(NULL);
-    Log("tfcoop proxy v48 loaded (%s), image base %p", viaMod ? "tfcoop mod enabled" : "-multiplayer", img);
+    Log("tfcoop proxy v49 loaded (%s), image base %p", viaMod ? "tfcoop mod enabled" : "-multiplayer", img);
     Log("start-up: Saved Games folder %s", SaveDir());
     LogSplit(img);   // test runs: each copy's own engine log
     if (g_pathLossy) {   // v40
@@ -4088,7 +4090,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
         if (viaArg || viaMod) CoopStart(viaArg, viaMod);
         else if (FlagFile("tfcoop_debug.txt")) {   // v46: co-op off, the engine features' lines only on request
             OpenLog(); g_verbose = 1;
-            Log("tfcoop proxy v48 loaded (co-op off: engine features only, debug log), image base %p", g_exe);
+            Log("tfcoop proxy v49 loaded (co-op off: engine features only, debug log), image base %p", g_exe);
         }
         EngineFeatures();   // tfe_fixes.c: the Mods-page pictures, co-op on or off (v46: their own addresses only)
         // the worker can't start before the loader lock is free (end of this call); its later patches pause threads

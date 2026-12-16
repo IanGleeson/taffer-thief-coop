@@ -109,6 +109,8 @@ static const char *SigFeature(const char *name)
         { "RVA_ZIP_LOAD", "the Mods-page pictures" }, { "RVA_RML_LOADTEX", "the Mods-page pictures" },
         { "RVA_OVL_DESTROY_ZERO", "the overlay destroy fix" },   // v47
         { "RVA_FN_SHOP_ICON_CLAIM", "the shop icon fix" }, { "RVA_SHOP_ICON_SLOTS", "the shop icon fix" },   // v48
+        { "RVA_FN_LOADOUT_ADD", "the shop sort" }, { "RVA_LOADOUT_LISTS", "the shop sort" },                  // v49
+        { "RVA_OBJSRV_PTR", "the shop sort" }, { "RVA_SQ_INHERITS_CALL", "the shop sort" },
     };
     for (int i = 0; i < (int)(sizeof feat / sizeof feat[0]); i++) if (strcmp(name, feat[i].sig) == 0) return feat[i].feature;
     return NULL;
@@ -116,7 +118,9 @@ static const char *SigFeature(const char *name)
 // v48 (review): co-op's own entries that an engine feature uses too - still counted for co-op; the log names the feature
 static const char *SigAlsoFeature(const char *name)
 {
-    return strcmp(name, "RVA_LOADOUT_DIRTY") == 0 ? "the shop icon fix" : NULL;
+    if (strcmp(name, "RVA_LOADOUT_DIRTY") == 0) return "the shop icon fix";
+    if (strcmp(name, "RVA_FN_LOADOUT_LIST") == 0) return "the shop sort";   // v49
+    return NULL;
 }
 // how a missing entry is logged: "ERROR " in front of co-op's own, and what goes off after it
 static const char *SigMissPre(const char *name) { return SigOptional(name) || SigFeature(name) ? "" : "ERROR "; }

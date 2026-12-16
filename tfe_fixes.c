@@ -8,6 +8,7 @@
 //    missions their menu script. A feature for every mod would need a folder of its own;
 //  - the overlay destroy fix (v47, EngineFeatures: always): destroying one script overlay item no longer blanks another;
 //  - the shop icon fix (v48, EngineFeatures: always): rows scrolled in with the mouse wheel get their item pictures;
+//  - the shop sort (v49, EngineFeatures; setting shopSort): the shop's lists sorted by type;
 //  - LogSplit (test runs): each copy's own engine log.
 // v46 (16 December 2026): split out of dxgi_proxy.c, the code moved as it was.
 
@@ -214,6 +215,222 @@ static void InstallShopIconFix(unsigned char *img)   // DllMain: no game threads
         Log("shop icons: rows scrolled in with the mouse wheel get their pictures");
 }
 
+// --- the shop's lists sorted by type (v49) -----------------------------------------------------------------------
+// The shop's three lists (0 starting gear, 1 cart, 2 wares; RVA_LOADOUT_LISTS, a std::vector each) are rebuilt by
+// RVA_FN_LOADOUT_LIST(?, kind, container) whenever the shop opens or anything is bought, sold or cleared (co-op's shared
+// stock calls it too): it walks the container and appends one 0x58-byte row per item (RVA_FN_LOADOUT_ADD), in the
+// container system's order - no order at all to a player. The menu only reads a list on its next update (the append just
+// marks "storefront" / "cart" changed), so the builder is wrapped (CoreWrap) and each list is sorted right after it.
+// Row: +0 list kind, +8 the name (MSVC std::string: text inline under 16 characters, size +0x18, capacity +0x20; not
+// self-referential, so rows move byte for byte), +0x28 a second string, +0x48 the item's object id, +0x4C / +0x50 numbers.
+// Order: by type - each row's family by archetype (Object.InheritsFrom through the object script service), the families
+// in the order of the setting shopOrder - then each item in its place in an item list (SS_ITEMS: the game's items in
+// the order the campaign first gives or sells them, read from the missions' starting points and stores - same mission:
+// the game's own first, then ours, at the campaign position their mods first stock them). A row takes the place of the
+// most specific list entry it inherits from, so an item built on one in the list sorts with it; one built on none goes
+// to the end of its family. Then by name, a Black Market row right after the regular one of the same name; a Black
+// Market "deal" (a stand-in object, a Scroll child dressed as the item) takes the family and place of the regular row
+// its name starts with. Settings (tfengine.txt): shopSort=0 leaves the game's order; shopOrder = the families (arrows,
+// throwables, potions, tools, maps, other); shopItems = archetype names that come first, in that order (the rest keep
+// the list's order).
+#define SS_ROW 0x58
+#define SS_MAX 256
+enum { SS_ARROWS, SS_THROWABLES, SS_POTIONS, SS_TOOLS, SS_MAPS, SS_OTHER, SS_FAMILIES };
+static const char *const SS_FAMILY_NAME[SS_FAMILIES] = { "arrows", "throwables", "potions", "tools", "maps", "other" };
+// the archetype that makes each family (other: none); checked in this order, so Potions comes before Tulz
+static const struct { int family; const char *arch; } SS_TEST[] = {
+    { SS_ARROWS, "Projectile" }, { SS_THROWABLES, "Grenadz" }, { SS_POTIONS, "Potions" }, { SS_MAPS, "Scroll" }, { SS_TOOLS, "Tulz" },
+};
+// the default item order (archetype names). Campaign positions: Bafford 2, Cragscleft 3, Bonehoard 4, Assassins 5,
+// Thieves' Guild 6, Haunted Cathedral 8, Mage Towers 9, Lost City 10, Undercover 12.
+static const char *const SS_ITEMS[] = {
+    "Broadhead", "Water", "TP_MarkDart", "EarthArrow", "TP_SleepDart", "RopeArrow", "Noise", "TP_FlareArrow", "FireArr",   // arrows
+    "GasArrow", "TP_VineArrow",
+    "TP_DecoyBell", "TP_Bait", "TP_GlassEye", "TP_SmokeBomb", "Flashbomb", "Mine", "TP_FlashMine", "GasMine",            // throwables
+    "HealingPotion", "TP_InvisPotion", "TP_SlowFall", "SpeedPotion", "TP_BlessedOil", "TP_GraveDust", "TP_Votive",       // potions
+    "HolyH2O", "AirPotion",
+    "TP_Flare", "TP_ScoutOrb", "TP_LongerRopes", "LockPick",   // tools (LockPick: both picks and each one)
+    "Papyrus", "TP_MapScrap", "TP_TNote1", "TP_TNote2", "TP_TNote3", "TP_TNote4",                                       // maps, notes
+};
+#define SS_ITEMS_MAX 96
+static char g_ssItemBuf[1024];                 // the setting shopItems (names cut in place)
+static const char *g_ssItem[SS_ITEMS_MAX];     // the order in use: shopItems first, then SS_ITEMS without those
+static int g_ssItems;
+#define SS_UNLISTED 10000                      // the place of a row that inherits from no list entry
+typedef void (*LoadoutListFn)(void *, int, int);
+static LoadoutListFn g_ssOrig;
+static int g_ssRank[SS_FAMILIES];   // family -> place in the order
+static volatile long g_ssLogged;
+
+typedef int *(*ObjNamedFn)(void *, int *, const char *);
+typedef int *(*ObjInheritsFn)(void *, int *, int, int);
+typedef int *(*ObjArchetypeFn)(void *, int *, int);   // vt+0xF0 (Object.Archetype's thunk 0x2EEA90 calls it so)
+static int SsNamed(void **svc, const char *name) { int out = 0; ((ObjNamedFn)(*(void ***)svc)[0x60 / 8])(svc, &out, name); return out; }
+static int SsInherits(void **svc, int obj, int arch) { int out = 0; ((ObjInheritsFn)(*(void ***)svc)[0x80 / 8])(svc, &out, obj, arch); return out != 0; }
+static int SsArchetype(void **svc, int obj) { int out = 0; ((ObjArchetypeFn)(*(void ***)svc)[0xF0 / 8])(svc, &out, obj); return out; }
+// Black Market stand-ins (Taffer's Economy): archetypes TP_BMSlot1..10, the item each one is sold for in the mission
+// value tp_bm_s<N> (an archetype id). Review: without it a stand-in in the cart, or one whose regular item sold out,
+// sorted as a map (Scroll).
+#define SS_BM_SLOTS 10
+
+static const char *SsName(const unsigned char *r, size_t *len)
+{
+    size_t size = *(const size_t *)(r + 0x18), cap = *(const size_t *)(r + 0x20);
+    *len = size;
+    return cap >= 16 ? *(const char *const *)(r + 8) : (const char *)(r + 8);
+}
+static size_t SsBaseLen(const char *s, size_t n)   // the name without " (Black Market...)"; n when there is none
+{
+    static const char bm[] = " (Black Market";
+    for (size_t i = 0; i + sizeof bm - 1 <= n; i++) if (_strnicmp(s + i, bm, sizeof bm - 1) == 0) return i;
+    return n;
+}
+static int SsCmp(const char *a, size_t an, const char *b, size_t bn)   // case-insensitive, then shorter first
+{
+    size_t m = an < bn ? an : bn;
+    int c = _strnicmp(a, b, m);
+    return c ? c : (an < bn ? -1 : an > bn ? 1 : 0);
+}
+
+static void ShopSort(int kind)
+{
+    if (kind < 0 || kind > 2) return;
+    unsigned char **v = (unsigned char **)(g_exe + RVA_LOADOUT_LISTS + kind * 0x18);
+    unsigned char *begin = v[0], *end = v[1];
+    if (!begin || end <= begin || (size_t)(end - begin) % SS_ROW) return;
+    int n = (int)((end - begin) / SS_ROW);
+    if (n < 2) return;
+    if (n > SS_MAX) { Log("shop sort: %d rows - left as they are", n); return; }
+    void **svc = *(void ***)(g_exe + RVA_OBJSRV_PTR);
+    if (!svc) return;
+    int arch[sizeof SS_TEST / sizeof SS_TEST[0]];
+    for (int t = 0; t < (int)(sizeof SS_TEST / sizeof SS_TEST[0]); t++) arch[t] = SsNamed(svc, SS_TEST[t].arch);
+    int bmSlot[SS_BM_SLOTS + 1], bmReal[SS_BM_SLOTS + 1] = { 0 };
+    void **q = NULL;
+    __try { q = QuestIface(); } __except (EXCEPTION_EXECUTE_HANDLER) { q = NULL; }
+    for (int s = 1; s <= SS_BM_SLOTS; s++) {
+        char nm[24], qv[24];
+        _snprintf_s(nm, sizeof nm, _TRUNCATE, "TP_BMSlot%d", s);
+        _snprintf_s(qv, sizeof qv, _TRUNCATE, "tp_bm_s%d", s);
+        bmSlot[s] = SsNamed(svc, nm);
+        __try { if (bmSlot[s] && q && QuestExists(q, qv)) bmReal[s] = QuestGet(q, qv); } __except (EXCEPTION_EXECUTE_HANDLER) { bmReal[s] = 0; }
+    }
+    QuestRelease(q);
+    static int itemArch[SS_ITEMS_MAX];
+    for (int e = 0; e < g_ssItems; e++) itemArch[e] = SsNamed(svc, g_ssItem[e]);   // 0: not in this game (another mod's)
+    static struct { int fam, bm, idx, place; size_t len, base; const char *name; } k[SS_MAX];   // game thread only
+    for (int i = 0; i < n; i++) {
+        const unsigned char *r = begin + (size_t)i * SS_ROW;
+        int obj = *(const int *)(r + 0x48);
+        if (obj) {   // a Black Market stand-in: sort it as the item it stands in for
+            int a = SsArchetype(svc, obj);
+            for (int s = 1; a && s <= SS_BM_SLOTS; s++) if (bmSlot[s] == a && bmReal[s] < 0) { obj = bmReal[s]; break; }
+        }
+        k[i].idx = i;
+        k[i].name = SsName(r, &k[i].len);
+        k[i].base = SsBaseLen(k[i].name, k[i].len);
+        k[i].bm = k[i].base < k[i].len;
+        k[i].fam = SS_OTHER;
+        for (int t = 0; t < (int)(sizeof SS_TEST / sizeof SS_TEST[0]); t++)
+            if (arch[t] && obj && SsInherits(svc, obj, arch[t])) { k[i].fam = SS_TEST[t].family; break; }
+        // its place: the most specific list entry it inherits from (one that no other matching entry inherits from)
+        int best = -1;
+        for (int e = 0; obj && e < g_ssItems; e++) {
+            if (!itemArch[e] || !SsInherits(svc, obj, itemArch[e])) continue;
+            if (best < 0 || SsInherits(svc, itemArch[e], itemArch[best])) best = e;
+        }
+        k[i].place = best < 0 ? SS_UNLISTED : best;
+    }
+    for (int i = 0; i < n; i++) {   // a Black Market row: the family of the regular row of the same name, if there is one
+        if (!k[i].bm) continue;
+        for (int j = 0; j < n; j++)
+            if (!k[j].bm && k[j].len == k[i].base && _strnicmp(k[j].name, k[i].name, k[i].base) == 0) { k[i].fam = k[j].fam; k[i].place = k[j].place; break; }
+    }
+    int perm[SS_MAX];
+    for (int i = 0; i < n; i++) perm[i] = i;
+    for (int i = 1; i < n; i++) {   // insertion sort (stable): family, place, name without the Black Market part, regular first, name
+        int x = perm[i], j = i - 1;
+        for (; j >= 0; j--) {
+            int y = perm[j], c = g_ssRank[k[y].fam] - g_ssRank[k[x].fam];
+            if (!c) c = k[y].place - k[x].place;
+            if (!c) c = SsCmp(k[y].name, k[y].base, k[x].name, k[x].base);
+            if (!c) c = k[y].bm - k[x].bm;
+            if (!c) c = SsCmp(k[y].name, k[y].len, k[x].name, k[x].len);
+            if (c <= 0) break;
+            perm[j + 1] = y;
+        }
+        perm[j + 1] = x;
+    }
+    int moved = 0;
+    for (int i = 0; i < n; i++) if (perm[i] != i) { moved = 1; break; }
+    if (g_verbose && InterlockedIncrement(&g_ssLogged) <= 6) {
+        Log("shop sort: list %d, %d rows%s", kind, n, moved ? "" : " (already in order)");
+        for (int i = 0; i < n; i++) {
+            int p = k[perm[i]].place;
+            Log("shop sort:   %-10s %-16s %.*s", SS_FAMILY_NAME[k[perm[i]].fam], p == SS_UNLISTED ? "(not listed)" : g_ssItem[p], (int)k[perm[i]].len, k[perm[i]].name);
+        }
+    }
+    if (!moved) return;
+    unsigned char *tmp = (unsigned char *)malloc((size_t)n * SS_ROW);
+    if (!tmp) return;
+    for (int i = 0; i < n; i++) memcpy(tmp + (size_t)i * SS_ROW, begin + (size_t)perm[i] * SS_ROW, SS_ROW);
+    memcpy(begin, tmp, (size_t)n * SS_ROW);   // whole rows moved; nothing points into them (see above)
+    free(tmp);
+}
+static void __cdecl ShopListWrap(void *a, int kind, int container)
+{
+    g_ssOrig(a, kind, container);
+    __try { ShopSort(kind); } __except (EXCEPTION_EXECUTE_HANDLER) { Log("ERROR shop sort: faulted - list %d left as built", kind); }
+}
+static const unsigned char SS_LIST_BYTES[5] = { 0x48, 0x89, 0x5C, 0x24, 0x18 };   // mov [rsp+18h], rbx
+static void InstallShopSort(unsigned char *img)   // DllMain: no game threads yet
+{
+    if (!EngineSettingInt("shopSort", 1)) { Log("shop sort: off (tfengine.txt shopSort=0)"); return; }
+    if (!RVA_FN_LOADOUT_LIST || !RVA_FN_LOADOUT_ADD || !RVA_LOADOUT_LISTS || !RVA_OBJSRV_PTR || !RVA_SQ_INHERITS_CALL) {
+        Log("shop sort: the shop's list code isn't where expected - left in the game's order");
+        return;
+    }
+    // what the sort relies on, read from the game's own code: rows of 0x58 bytes (add qword [rcx+8],58h), the object id
+    // copied at +0x48 (mov eax,[r8+48h] / mov [rdx+48h],eax), the three lists 0x18 apart (lea rcx -> lists, +0x18, +0x30);
+    // the InheritsFrom thunk calls the service at RVA_OBJSRV_PTR through vt+0x80
+    unsigned char *add = img + RVA_FN_LOADOUT_ADD, *inh = img + RVA_SQ_INHERITS_CALL;
+    int leas = 0;
+    __try {
+        for (int i = 0; i + 7 <= 0x60; i++)
+            if (add[i] == 0x48 && add[i + 1] == 0x8D && add[i + 2] == 0x0D) {
+                unsigned char *t = add + i + 7 + *(int *)(add + i + 3), *l = img + RVA_LOADOUT_LISTS;
+                if (t == l || t == l + 0x18 || t == l + 0x30) leas++;
+            }
+    } __except (EXCEPTION_EXECUTE_HANDLER) { leas = 0; }
+    if (leas != 3 || !CodeHas(add, 0x100, "\x48\x83\x41\x08\x58", 5) || !CodeHas(add, 0x100, "\x41\x8B\x40\x48\x89\x42\x48", 7)
+        || inh + 7 + *(int *)(inh + 3) != img + RVA_OBJSRV_PTR || memcmp(inh + 0x12, "\xFF\x90\x80\x00\x00\x00", 6) != 0) {
+        Log("ERROR shop sort: the shop's list code isn't the expected one - left in the game's order");
+        return;
+    }
+    // the order (setting shopOrder): named families first, in that order; the rest after, in the default order
+    char order[256];
+    EngineSetting("shopOrder", order, sizeof order, "arrows,throwables,potions,tools,maps,other");
+    int next = 0, placed[SS_FAMILIES] = { 0 };
+    for (char *ctx = NULL, *tok = strtok_s(order, ", ", &ctx); tok; tok = strtok_s(NULL, ", ", &ctx))
+        for (int f = 0; f < SS_FAMILIES; f++)
+            if (!placed[f] && _stricmp(tok, SS_FAMILY_NAME[f]) == 0) { placed[f] = 1; g_ssRank[f] = next++; }
+    for (int f = 0; f < SS_FAMILIES; f++) if (!placed[f]) g_ssRank[f] = next++;
+    // the item order (setting shopItems): those named first, then the default list without them
+    EngineSetting("shopItems", g_ssItemBuf, sizeof g_ssItemBuf, "");
+    g_ssItems = 0;
+    for (char *ctx = NULL, *tok = strtok_s(g_ssItemBuf, ", ", &ctx); tok && g_ssItems < SS_ITEMS_MAX; tok = strtok_s(NULL, ", ", &ctx))
+        g_ssItem[g_ssItems++] = tok;
+    int own = g_ssItems;
+    for (int d = 0; d < (int)(sizeof SS_ITEMS / sizeof SS_ITEMS[0]) && g_ssItems < SS_ITEMS_MAX; d++) {
+        int dup = 0;
+        for (int u = 0; u < own; u++) if (_stricmp(g_ssItem[u], SS_ITEMS[d]) == 0) dup = 1;
+        if (!dup) g_ssItem[g_ssItems++] = SS_ITEMS[d];
+    }
+    if (own) Log("shop sort: %d items placed first by the setting shopItems", own);
+    if (CoreWrap(img + RVA_FN_LOADOUT_LIST, SS_LIST_BYTES, sizeof SS_LIST_BYTES, (void *)ShopListWrap, (void *volatile *)&g_ssOrig, "shop sort (list builder)"))
+        Log("shop sort: the shop's lists are sorted by type (%d items in the order)", g_ssItems);
+}
+
 // DllMain, after co-op's start-up (if co-op is on): the features every player gets. No game threads yet.
 static void EngineFeatures(void)
 {
@@ -223,4 +440,5 @@ static void EngineFeatures(void)
     if (g_gameDir[0]) InstallModPictures(img);
     InstallOverlayDestroyFix(img);   // v47
     InstallShopIconFix(img);         // v48
+    InstallShopSort(img);            // v49
 }

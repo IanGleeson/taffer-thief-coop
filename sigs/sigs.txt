@@ -95,6 +95,10 @@ RVA_RML_LOADTEX            0x05B0B20  exe
 RVA_OVL_DESTROY_ZERO       0x0450DAE  exe  # v47 engine: overlay Destroy (cDarkOverlayScrSrv slot 14) - mov [rdi+rsi+40h],rax, the last store of the slot zero-fill
 RVA_FN_SHOP_ICON_CLAIM     0x0423070  exe  # v48 engine: shop icon slot claim (row info in rcx: +0x24 item, +0x28 container)
 RVA_SHOP_ICON_SLOTS        0x19D0310  exe  # v48 engine: the 30 shop icon slots, 0x38 each (+0x2C item, +0x30 container)
+RVA_FN_LOADOUT_ADD         0x02AE170  exe  # v49 engine: appends a row record (0x58 bytes) to shop list <kind>
+RVA_LOADOUT_LISTS          0x14AD2C0  exe  # v49 engine: the 3 shop lists (std::vector of 0x58-byte rows): 0 starting gear, 1 cart, 2 wares
+RVA_OBJSRV_PTR             0xF720218  exe  # v49 engine: the object script service (Object.*): vt+0x60 Named, vt+0x80 InheritsFrom
+RVA_SQ_INHERITS_CALL       0x02EB3C8  exe  # v49 engine: in the Squirrel Object.InheritsFrom thunk: mov rcx,[service] ... call [rax+80h]
 RVA_FX_DISPATCH            0x03A1350  exe  # (reaction table, effect index, event, params)
 RVA_DMG_FILTER             0x044A730  exe  # (victim, culprit, int *damage) -> 1 = handled
 RVA_DMG_NETRECV            0x044A690  exe  # "Damage By Local Object" handler (victim, culprit, damage)

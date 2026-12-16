@@ -9,7 +9,8 @@
 //    (the original bytes checked first), EntryDetour (a call at a function's entry, or a gate in front of it);
 //  - the game's services (ServiceIface; QuestIface and the Quest* calls) and console commands for scripts and the
 //    menu (CoreAddDarkCmds / CoreDarkCmdFind: Dark's commands, Debug.Command; CoreAddKexCmds / KexArgs: the Kex
-//    console, kex.execute in the menu's Lua).
+//    console, kex.execute in the menu's Lua);
+//  - CoreWrap (v49: a whole function wrapped, the original still callable) and the engine's settings file (tfengine.txt).
 // Engine features built on it: tfe_fixes.c. Co-op (dxgi_proxy.c and the tfc_*.c files) uses both.
 // v46 (16 December 2026): split out of dxgi_proxy.c, the code moved as it was; the command helpers are new.
 
@@ -538,6 +539,85 @@ static int CoreAddKexCmds(KexCmd *cmds, int n)
     } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
 }
 
+// --- wrapping a whole function (v49) -----------------------------------------------------------------------------
+// The function's entry jumps to fn; the returned pointer runs the original (its first len bytes - whole instructions,
+// none RIP-relative - copied, then a jump back), so fn can call it and do its own work before or after. DllMain only
+// (or under WriteCode's pause). *orig_out is set before the jump goes live (a thread entering at once finds it); NULL
+// when not installed (logged).
+static void *CoreWrap(unsigned char *at, const unsigned char *orig, int len, void *fn, void *volatile *orig_out, const char *what)
+{
+    *orig_out = NULL;
+    if (len < 5 || len > 15) return NULL;
+    __try { if (memcmp(at, orig, len) != 0) { Log("ERROR %s: original bytes differ - not installed", what); return NULL; } }
+    __except (EXCEPTION_EXECUTE_HANDLER) { Log("ERROR %s: the code isn't readable - not installed", what); return NULL; }
+    unsigned char *t = CaveOpen(at, 64);
+    if (!t) return NULL;
+    unsigned char *p = t;
+    memcpy(p, orig, len); p += len;                                                 // the original's first instructions
+    *p++ = 0xE9; *(int *)p = (int)((at + len) - (p + 4)); p += 4;                   // jmp back into it
+    unsigned char *j = p;                                                           // the entry's jump lands here:
+    *p++ = 0xFF; *p++ = 0x25; *(int *)p = 0; p += 4;                                // jmp [rip+0]
+    *(unsigned long long *)p = (unsigned long long)(ULONG_PTR)fn; p += 8;           // dq fn
+    CaveClose(t, p);
+    *orig_out = t;   // review: before the entry's jump, not after
+    if (!WriteJump(at, j, len, what)) { *orig_out = NULL; return NULL; }
+    return t;
+}
+
+// --- the engine's settings (v49) -----------------------------------------------------------------------------------
+// Saved Games\...\tfengine.txt: one "key=value" a line ('#' starts a comment). Read once at start-up (EngineInit); a
+// missing file or key means the default. The engine's settings page (planned) will write the same file.
+#define TFE_SETTINGS_MAX 8192
+static char g_tfeSettings[TFE_SETTINGS_MAX];
+static void EngineSettingsLoad(void)
+{
+    char path[MAX_PATH];
+    g_tfeSettings[0] = 0;
+    if (!SaveDir()[0]) return;
+    _snprintf_s(path, sizeof path, _TRUNCATE, "%s\\tfengine.txt", SaveDir());
+    HANDLE h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE) return;
+    DWORD n = 0;
+    if (!ReadFile(h, g_tfeSettings, TFE_SETTINGS_MAX - 1, &n, NULL)) n = 0;
+    CloseHandle(h);
+    g_tfeSettings[n] = 0;
+    if (n >= 3 && (unsigned char)g_tfeSettings[0] == 0xEF && (unsigned char)g_tfeSettings[1] == 0xBB && (unsigned char)g_tfeSettings[2] == 0xBF)
+        memmove(g_tfeSettings, g_tfeSettings + 3, n - 2);   // a UTF-8 BOM (Notepad, PowerShell 5.1) would hide the first key
+}
+// the value of key (trimmed) into out; 0 when the key isn't there (out = def). A key given twice: the last one counts
+// (a settings page can append).
+static int EngineSetting(const char *key, char *out, size_t n, const char *def)
+{
+    size_t kl = strlen(key);
+    int found = 0;
+    strcpy_s(out, n, def ? def : "");
+    for (const char *l = g_tfeSettings; *l; ) {
+        const char *e = l; while (*e && *e != '\n') e++;
+        const char *s = l; while (s < e && (*s == ' ' || *s == '\t')) s++;
+        if (*s != '#' && (size_t)(e - s) > kl && _strnicmp(s, key, kl) == 0) {
+            const char *v = s + kl; while (v < e && (*v == ' ' || *v == '\t')) v++;
+            if (v < e && *v == '=') {
+                v++; while (v < e && (*v == ' ' || *v == '\t')) v++;
+                const char *z = e; while (z > v && (z[-1] == '\r' || z[-1] == ' ' || z[-1] == '\t')) z--;
+                size_t len = (size_t)(z - v); if (len >= n) len = n - 1;
+                memcpy(out, v, len); out[len] = 0;
+                found = 1;
+            }
+        }
+        l = *e ? e + 1 : e;
+    }
+    return found;
+}
+// a number, or yes / no words (true, on, yes = 1; false, off, no = 0)
+static int EngineSettingInt(const char *key, int def)
+{
+    char v[32];
+    if (!EngineSetting(key, v, sizeof v, NULL)) return def;
+    if (!_stricmp(v, "true") || !_stricmp(v, "on") || !_stricmp(v, "yes")) return 1;
+    if (!_stricmp(v, "false") || !_stricmp(v, "off") || !_stricmp(v, "no")) return 0;
+    return atoi(v);
+}
+
 // --- start-up (v46) ----------------------------------------------------------------------------------------------
 // DllMain (attach), first: the code writer's lock, the game folder. g_loaderPhase stays 1 until DllMain ends.
 static void EngineInit(HINSTANCE inst)
@@ -550,4 +630,5 @@ static void EngineInit(HINSTANCE inst)
     char *gs = (gn && gn < MAX_PATH) ? strrchr(g_gameDir, '\\') : NULL;
     if (gs) *gs = 0; else g_gameDir[0] = 0;
     PathCheck(g_gameDir);   // v40
+    EngineSettingsLoad();   // v49
 }
