@@ -15,6 +15,10 @@
 //  - LogSplit (test runs): each copy's own engine log.
 // v46 (16 December 2026): split out of dxgi_proxy.c, the code moved as it was.
 
+// v52: which features went in (the settings page's Engine tab lists them)
+enum { FEAT_PICTURES = 1, FEAT_OVERLAY = 2, FEAT_ICONS = 4, FEAT_LISTS = 8, FEAT_MENU = 16, FEAT_CMDS = 32 };
+static volatile long g_tfeFeat;
+
 // Test runs only (TFCOOP_LOGSPLIT, set by coop_run.ps1): two copies on one PC share Saved Games\...\kexengine.log, and
 // the second one's start wiped the first one's. The name is a fixed string in the exe's .rdata; each copy gets its own
 // name of the same length, kex_<pid % 100000>.log, before the engine opens it (DllMain runs before the game's code).
@@ -104,7 +108,7 @@ static void InstallModPictures(unsigned char *img)   // DllMain: no game threads
     // the zip reader first: if only the note got in, nothing would read it
     if (!EntryDetour(img + RVA_ZIP_LOAD, ZIPLOAD_BYTES, (void *)ZipPathFix, 0, 1, "mods page (zip reader)")) return;
     if (EntryDetour(img + RVA_RML_LOADTEX, LOADTEX_BYTES, (void *)NoteModPicture, 2, 0, "mods page (texture loader)"))
-        Log("mods page: pictures of mods in the mods folder enabled");
+        { Log("mods page: pictures of mods in the mods folder enabled"); InterlockedOr(&g_tfeFeat, FEAT_PICTURES); }
 }
 
 // --- the menu folder (v9, v46: out of co-op's start-up) ---------------------------------------------------------
@@ -157,7 +161,7 @@ static void InstallOverlayDestroyFix(unsigned char *img)   // DllMain: no game t
     *p++ = 0xE9; *(int *)p = (int)((at + sizeof OVL_ZERO_BYTES) - (p + 4)); p += 4;       // jmp back
     CaveClose(t, p);
     if (WriteJump(at, t, sizeof OVL_ZERO_BYTES, "overlay (destroy)"))
-        Log("overlay: destroying an item no longer blanks another (trampoline %p)", t);
+        { Log("overlay: destroying an item no longer blanks another (trampoline %p)", t); InterlockedOr(&g_tfeFeat, FEAT_OVERLAY); }
 }
 
 // --- shop icons after a mouse-wheel scroll (v48) --------------------------------------------------------------
@@ -215,7 +219,7 @@ static void InstallShopIconFix(unsigned char *img)   // DllMain: no game threads
         return;
     }
     if (EntryDetour(f, SHOPICON_BYTES, (void *)ShopIconClaim, 0, 0, "shop icons (claim)"))
-        Log("shop icons: rows scrolled in with the mouse wheel get their pictures");
+        { Log("shop icons: rows scrolled in with the mouse wheel get their pictures"); InterlockedOr(&g_tfeFeat, FEAT_ICONS); }
 }
 
 // --- the shop's lists sorted by type (v49) -----------------------------------------------------------------------
@@ -266,6 +270,7 @@ static LoadoutListFn g_ssOrig;
 static int g_ssRank[SS_FAMILIES];   // family -> place in the order
 static volatile long g_ssLogged;
 static int g_ssOn;                  // v51: the sort (setting shopSort); the wrapper is in for the shop page's tags too
+static int g_stBoxes = 1, g_stRibbon = 1;   // v52: the shop page's info boxes / Black Market ribbon (shopBoxes, shopRibbon)
 
 typedef int *(*ObjNamedFn)(void *, int *, const char *);
 typedef int *(*ObjInheritsFn)(void *, int *, int, int);
@@ -410,7 +415,7 @@ static void ShopTag(int kind)
     if (!begin || end <= begin || (size_t)(end - begin) % SS_ROW) return;
     int n = (int)((end - begin) / SS_ROW), info[sizeof ST_INFO / sizeof ST_INFO[0]] = { 0 };
     void **svc = *(void ***)(g_exe + RVA_OBJSRV_PTR);
-    if (kind == 0 && svc) for (int i = 0; i < (int)(sizeof ST_INFO / sizeof ST_INFO[0]); i++) info[i] = SsNamed(svc, ST_INFO[i].obj);
+    if (kind == 0 && svc && g_stBoxes) for (int i = 0; i < (int)(sizeof ST_INFO / sizeof ST_INFO[0]); i++) info[i] = SsNamed(svc, ST_INFO[i].obj);
     for (int r = 0; r < n; r++) {
         unsigned char *row = begin + (size_t)r * SS_ROW;
         size_t len; const char *name = SsName(row, &len);
@@ -422,7 +427,7 @@ static void ShopTag(int kind)
                 if (name[c] == ':' && name[c + 1] == ' ') { StSet(row + 8, name + c + 2, len - c - 2); break; }
             done = 1;
         }
-        if (!done && SsBaseLen(name, len) < len) StSet(row + 0x28, "tfe:bm", 6);
+        if (!done && g_stRibbon && SsBaseLen(name, len) < len) StSet(row + 0x28, "tfe:bm", 6);
     }
     // the info lines to the end of the starting gear, in ST_INFO's order: the page hides them there and shows them as
     // boxes in list order, whatever order (or none) the sort gave them
@@ -450,11 +455,33 @@ static void __cdecl ShopListWrap(void *a, int kind, int container)
     if (g_ssOn) __try { ShopSort(kind); } __except (EXCEPTION_EXECUTE_HANDLER) { Log("ERROR shop sort: faulted - list %d left as built", kind); }
     if (g_emShopPage) __try { ShopTag(kind); } __except (EXCEPTION_EXECUTE_HANDLER) { Log("ERROR shop page: tagging faulted - list %d", kind); }
 }
+// the order (setting shopOrder): named families first, in that order; the rest after, in the default order
+static void SsSetOrder(const char *list)
+{
+    char order[256];
+    strcpy_s(order, sizeof order, list ? list : "");
+    int next = 0, placed[SS_FAMILIES] = { 0 }, rank[SS_FAMILIES];
+    for (char *ctx = NULL, *tok = strtok_s(order, ", ", &ctx); tok; tok = strtok_s(NULL, ", ", &ctx))
+        for (int f = 0; f < SS_FAMILIES; f++)
+            if (!placed[f] && _stricmp(tok, SS_FAMILY_NAME[f]) == 0) { placed[f] = 1; rank[f] = next++; }
+    for (int f = 0; f < SS_FAMILIES; f++) if (!placed[f]) rank[f] = next++;
+    memcpy(g_ssRank, rank, sizeof rank);
+}
+static void SsOrderText(char *out, size_t n)   // the order in use, "arrows,throwables,..."
+{
+    out[0] = 0;
+    for (int r = 0; r < SS_FAMILIES; r++)
+        for (int f = 0; f < SS_FAMILIES; f++)
+            if (g_ssRank[f] == r) { if (out[0]) strcat_s(out, n, ","); strcat_s(out, n, SS_FAMILY_NAME[f]); }
+}
 static const unsigned char SS_LIST_BYTES[5] = { 0x48, 0x89, 0x5C, 0x24, 0x18 };   // mov [rsp+18h], rbx
 static void InstallShopSort(unsigned char *img)   // DllMain: no game threads yet
 {
     g_ssOn = EngineSettingInt("shopSort", 1);
     if (!g_ssOn) Log("shop sort: off (tfengine.txt shopSort=0)");
+    g_stBoxes = EngineSettingInt("shopBoxes", 1);    // v52
+    g_stRibbon = EngineSettingInt("shopRibbon", 1);
+    { char o[256]; EngineSetting("shopOrder", o, sizeof o, "arrows,throwables,potions,tools,maps,other"); SsSetOrder(o); }
     if (!RVA_FN_LOADOUT_LIST || !RVA_FN_LOADOUT_ADD || !RVA_LOADOUT_LISTS || !RVA_OBJSRV_PTR || !RVA_SQ_INHERITS_CALL) {
         Log("shop sort: the shop's list code isn't where expected - left in the game's order");
         return;
@@ -476,14 +503,6 @@ static void InstallShopSort(unsigned char *img)   // DllMain: no game threads ye
         Log("ERROR shop sort: the shop's list code isn't the expected one - left in the game's order");
         return;
     }
-    // the order (setting shopOrder): named families first, in that order; the rest after, in the default order
-    char order[256];
-    EngineSetting("shopOrder", order, sizeof order, "arrows,throwables,potions,tools,maps,other");
-    int next = 0, placed[SS_FAMILIES] = { 0 };
-    for (char *ctx = NULL, *tok = strtok_s(order, ", ", &ctx); tok; tok = strtok_s(NULL, ", ", &ctx))
-        for (int f = 0; f < SS_FAMILIES; f++)
-            if (!placed[f] && _stricmp(tok, SS_FAMILY_NAME[f]) == 0) { placed[f] = 1; g_ssRank[f] = next++; }
-    for (int f = 0; f < SS_FAMILIES; f++) if (!placed[f]) g_ssRank[f] = next++;
     // the item order (setting shopItems): those named first, then the default list without them
     EngineSetting("shopItems", g_ssItemBuf, sizeof g_ssItemBuf, "");
     g_ssItems = 0;
@@ -497,7 +516,10 @@ static void InstallShopSort(unsigned char *img)   // DllMain: no game threads ye
     }
     if (own) Log("shop sort: %d items placed first by the setting shopItems", own);
     if (CoreWrap(img + RVA_FN_LOADOUT_LIST, SS_LIST_BYTES, sizeof SS_LIST_BYTES, (void *)ShopListWrap, (void *volatile *)&g_ssOrig, "shop sort (list builder)"))
+    {
         Log(g_ssOn ? "shop sort: the shop's lists are sorted by type (%d items in the order)" : "shop sort: the list builder is wrapped for the shop page's tags only (%d items)", g_ssItems);
+        InterlockedOr(&g_tfeFeat, FEAT_LISTS);
+    }
     else g_ssOn = 0;
 }
 
@@ -537,8 +559,12 @@ static int EmCoopFile(const char *p, size_t n)   // co-op's menu files (local\me
     return strcmp(low, "menu/lua/modscript.lua") == 0 || strstr(low, "coop") != NULL || strncmp(low, "menu/skins/", 11) == 0;
 }
 
+static void SettingsPageStart(void);   // v52, below
+
 static uintptr_t EmOpenWrap(void *self, const void *str)   // game thread (RmlUi)
 {
+    static int started;
+    if (!started) { started = 1; SettingsPageStart(); }   // v52: the console exists once menus load
     const char *p = NULL; size_t n = 0;
     __try {
         n = *(const size_t *)((const char *)str + 0x10);
@@ -580,10 +606,116 @@ static void InstallMenuFiles(unsigned char *img)   // DllMain: no game threads y
     if (!inExe && !ours) { Log("ERROR menu files: the RmlUi file interface isn't as expected - the engine's menu pages are off"); return; }
     DWORD old;
     if (!VirtualProtect(slot, sizeof *slot, PAGE_READWRITE, &old)) { Log("ERROR menu files: the RmlUi file interface can't be changed (%lu)", GetLastError()); return; }
+    if (g_gameDir[0]) {   // v52 (review): an older run's values must not stand in for this one's (the page reads this file)
+        char st[MAX_PATH]; _snprintf_s(st, sizeof st, _TRUNCATE, "%s\\tfengine\\state.lua", g_gameDir); DeleteFileA(st);
+    }
     g_emNext = (EmOpenFn)fn;
     *slot = (void *)EmOpenWrap;
     VirtualProtect(slot, sizeof *slot, old, &old);
     Log("menu files: menu/ files are read from tfengine.kpf first%s", inExe ? "" : " (then co-op's hook)");
+    InterlockedOr(&g_tfeFeat, FEAT_MENU);
+}
+
+// --- The settings page (v52) ------------------------------------------------------------------------------------------
+// tfengine.kpf's menu/tfe_settings.rml (Extras > Taffer's Engine): the page's Lua has no file functions but dofile, which
+// reads the plain file system from the game folder, so the engine keeps <game>\tfengine\state.lua up to date (the
+// settings and which features are in) and the page changes a setting through the Kex console: tfe_set key=value, which
+// writes tfengine.txt (EngineSettingPut) and applies it at once. Both start on the first menu file the hook sees.
+static const struct { const char *key; int *flag; } TS_FLAGS[] = {
+    { "shopSort", &g_ssOn }, { "shopBoxes", &g_stBoxes }, { "shopRibbon", &g_stRibbon },
+};
+static int g_tsUnsaved;   // the last change couldn't be written to tfengine.txt (it counts for this session only)
+static void TsLuaStr(char *out, size_t n, const char *s)   // a Lua string literal
+{
+    size_t o = 0;
+    if (n < 3) { if (n) out[0] = 0; return; }
+    out[o++] = '"';
+    for (; *s && o + 3 < n; s++) {
+        if (*s == '"' || *s == '\\') out[o++] = '\\';
+        out[o++] = (*s == '\r' || *s == '\n') ? ' ' : *s;
+    }
+    out[o++] = '"'; out[o] = 0;
+}
+static void SettingsStateWrite(void)
+{
+    if (!g_gameDir[0]) return;
+    char dir[MAX_PATH], path[MAX_PATH], order[128], ord[160], items[1100], itemsQ[1200], file[MAX_PATH], fileQ[2 * MAX_PATH];
+    _snprintf_s(dir, sizeof dir, _TRUNCATE, "%s\\tfengine", g_gameDir);
+    CreateDirectoryA(dir, NULL);
+    _snprintf_s(path, sizeof path, _TRUNCATE, "%s\\state.lua", dir);
+    SsOrderText(order, sizeof order); TsLuaStr(ord, sizeof ord, order);
+    EngineSetting("shopItems", items, sizeof items, ""); TsLuaStr(itemsQ, sizeof itemsQ, items);
+    if (SaveDir()[0]) _snprintf_s(file, sizeof file, _TRUNCATE, "%s\\tfengine.txt", SaveDir());
+    else strcpy_s(file, sizeof file, "(the Saved Games folder wasn't found)");
+    TsLuaStr(fileQ, sizeof fileQ, file);
+    long f = g_tfeFeat;
+    char body[4096];
+    int n = _snprintf_s(body, sizeof body, _TRUNCATE,
+        "-- written by Taffer's Engine (dxgi.dll) for its settings page; the settings themselves are in tfengine.txt\r\n"
+        "tfengine = { version = %d, file = %s,\r\n"
+        "  shopSort = %d, shopOrder = %s, shopBoxes = %d, shopRibbon = %d, shopItems = %s,\r\n"
+        "  unsaved = %s,\r\n"
+        "  feat = { pictures = %s, overlay = %s, icons = %s, lists = %s, menu = %s, cmds = %s } }\r\n",
+        TFE_VERSION, fileQ, EngineSettingInt("shopSort", 1) ? 1 : 0, ord, g_stBoxes ? 1 : 0, g_stRibbon ? 1 : 0, itemsQ,
+        g_tsUnsaved ? "true" : "false",
+        (f & FEAT_PICTURES) ? "true" : "false", (f & FEAT_OVERLAY) ? "true" : "false", (f & FEAT_ICONS) ? "true" : "false",
+        (f & FEAT_LISTS) ? "true" : "false", (f & FEAT_MENU) ? "true" : "false", (f & FEAT_CMDS) ? "true" : "false");
+    if (n < 0) return;
+    HANDLE h = CreateFileA(path, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) { Log("settings page: ERROR %s can't be written (%lu)", path, GetLastError()); return; }
+    DWORD w = 0;
+    if (!WriteFile(h, body, (DWORD)n, &w, NULL) || w != (DWORD)n) Log("settings page: ERROR %s not written whole", path);
+    CloseHandle(h);
+}
+// tfe_set key=value (the settings page). Known keys only; the value checked; written, applied, the state file again.
+static void TsSet(const char *arg)
+{
+    char key[32] = "", val[200] = "";
+    const char *eq = strchr(arg, '=');
+    if (!eq || eq == arg || (size_t)(eq - arg) >= sizeof key) { Log("settings page: tfe_set \"%s\" - not key=value", arg); return; }
+    memcpy(key, arg, (size_t)(eq - arg)); key[eq - arg] = 0;
+    const char *v0 = eq + 1; while (*v0 == ' ') v0++;
+    if (strlen(v0) >= sizeof val) { Log("settings page: tfe_set %s - the value is too long", key); return; }
+    strcpy_s(val, sizeof val, v0);
+    for (char *e = val + strlen(val); e > val && (e[-1] == ' ' || e[-1] == '\r' || e[-1] == '\n'); ) *--e = 0;
+    for (int i = 0; i < (int)(sizeof TS_FLAGS / sizeof TS_FLAGS[0]); i++) {
+        if (_stricmp(key, TS_FLAGS[i].key) != 0) continue;
+        int on = !_stricmp(val, "1") || !_stricmp(val, "on") || !_stricmp(val, "yes") || !_stricmp(val, "true");
+        if (!on && _stricmp(val, "0") && _stricmp(val, "off") && _stricmp(val, "no") && _stricmp(val, "false")) {
+            Log("settings page: %s=%s - not on or off", key, val); return;
+        }
+        int ok = EngineSettingPut(TS_FLAGS[i].key, on ? "1" : "0");
+        g_tsUnsaved = !ok;
+        *TS_FLAGS[i].flag = on && (TS_FLAGS[i].flag != &g_ssOn || g_ssOrig);   // the sort needs the wrapper in
+        Log("settings page: %s %s%s", TS_FLAGS[i].key, on ? "on" : "off", ok ? "" : " (ERROR tfengine.txt not written)");
+        SettingsStateWrite();
+        return;
+    }
+    if (!_stricmp(key, "shopOrder")) {
+        char chk[256]; strcpy_s(chk, sizeof chk, val);
+        for (char *ctx = NULL, *tok = strtok_s(chk, ", ", &ctx); tok; tok = strtok_s(NULL, ", ", &ctx)) {
+            int known = 0;
+            for (int f = 0; f < SS_FAMILIES; f++) if (!_stricmp(tok, SS_FAMILY_NAME[f])) known = 1;
+            if (!known) { Log("settings page: shopOrder - unknown type \"%s\"", tok); return; }
+        }
+        SsSetOrder(val);
+        char order[128]; SsOrderText(order, sizeof order);
+        int ok = EngineSettingPut("shopOrder", order);
+        g_tsUnsaved = !ok;
+        Log("settings page: shopOrder %s%s", order, ok ? "" : " (ERROR tfengine.txt not written)");
+        SettingsStateWrite();
+        return;
+    }
+    Log("settings page: tfe_set - unknown setting \"%s\"", key);
+}
+static void __cdecl KexTfeSet(void) { char a[256]; KexArgs(a, sizeof a); TsSet(a); }
+static KexCmd g_tfeCmds[] = { { "tfe_set", NULL, KexTfeSet, NULL } };
+static void SettingsPageStart(void)   // game thread: the menu hook's first file
+{
+    if (!RVA_KEX_CONSOLE_FN || !OFF_KEX_HEAD || !OFF_KEX_TAIL || !RVA_KEX_ARGS_PTR) Log("settings page: the Kex console wasn't found - the page can't change settings");
+    else if (CoreAddKexCmds(g_tfeCmds, (int)(sizeof g_tfeCmds / sizeof g_tfeCmds[0]))) { InterlockedOr(&g_tfeFeat, FEAT_CMDS); Log("settings page: tfe_set added to the Kex console"); }
+    else Log("settings page: ERROR the Kex console isn't reachable - the page can't change settings");
+    SettingsStateWrite();
 }
 
 // DllMain, after co-op's start-up (if co-op is on): the features every player gets. No game threads yet.

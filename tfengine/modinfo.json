@@ -1,6 +1,6 @@
 {
 	"title": "Taffer's Engine",
 	"author": "Taffer",
-	"version": "0.1.0",
-	"description": "Menu pages for the engine fixes in Taffer's dxgi.dll. The shop shows Taffer's Economy's saved gold and the fence's cuts in boxes beside Cash, and marks Black Market offers with a ribbon. Needs the dxgi.dll from Taffer's Co-op (version 51 or later) in the game folder."
+	"version": "0.2.0",
+	"description": "Menu pages for the engine fixes in Taffer's dxgi.dll. The shop shows Taffer's Economy's saved gold and the fence's cuts in boxes beside Cash, and marks Black Market offers with a ribbon. Extras > Taffer's Engine has the settings: the shop page's boxes and ribbon, and the order of the shop's lists. Needs the dxgi.dll from Taffer's Co-op (version 52 or later) in the game folder."
 }

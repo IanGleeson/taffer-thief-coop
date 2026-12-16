@@ -566,19 +566,24 @@ static void *CoreWrap(unsigned char *at, const unsigned char *orig, int len, voi
 
 // --- the engine's settings (v49) -----------------------------------------------------------------------------------
 // Saved Games\...\tfengine.txt: one "key=value" a line ('#' starts a comment). Read once at start-up (EngineInit); a
-// missing file or key means the default. The engine's settings page (planned) will write the same file.
+// missing file or key means the default. v52: the settings page writes it (EngineSettingPut); comments and unknown keys stay.
+#define TFE_VERSION 52   // the proxy's version (the start-up log line, the settings page's Engine tab)
 #define TFE_SETTINGS_MAX 8192
 static char g_tfeSettings[TFE_SETTINGS_MAX];
+static int g_tfeSettingsCut;   // v52 (review): the file is longer than the buffer - never written back (it would lose the rest)
 static void EngineSettingsLoad(void)
 {
     char path[MAX_PATH];
     g_tfeSettings[0] = 0;
+    g_tfeSettingsCut = 0;
     if (!SaveDir()[0]) return;
     _snprintf_s(path, sizeof path, _TRUNCATE, "%s\\tfengine.txt", SaveDir());
     HANDLE h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
     if (h == INVALID_HANDLE_VALUE) return;
     DWORD n = 0;
     if (!ReadFile(h, g_tfeSettings, TFE_SETTINGS_MAX - 1, &n, NULL)) n = 0;
+    LARGE_INTEGER size;
+    if (GetFileSizeEx(h, &size) && size.QuadPart > (LONGLONG)n) g_tfeSettingsCut = 1;
     CloseHandle(h);
     g_tfeSettings[n] = 0;
     if (n >= 3 && (unsigned char)g_tfeSettings[0] == 0xEF && (unsigned char)g_tfeSettings[1] == 0xBB && (unsigned char)g_tfeSettings[2] == 0xBF)
@@ -607,6 +612,46 @@ static int EngineSetting(const char *key, char *out, size_t n, const char *def)
         l = *e ? e + 1 : e;
     }
     return found;
+}
+// v52: key=value into the settings (every earlier line of that key taken out, the new one at the end) and the file
+// written again (a temporary file, then moved over it). Game thread (the settings page's command). 1 = written; 0 = not
+// (the setting still counts for this session). The file is read once at start-up: edits made to it while the game runs
+// are replaced by the next change from the page.
+static int EngineSettingPut(const char *key, const char *value)
+{
+    static char buf[TFE_SETTINGS_MAX];
+    if (g_tfeSettingsCut || !SaveDir()[0]) return 0;
+    size_t kl = strlen(key), o = 0;
+    for (const char *l = g_tfeSettings; *l; ) {
+        const char *e = l; while (*e && *e != '\n') e++;
+        const char *s = l; while (s < e && (*s == ' ' || *s == '\t')) s++;
+        int mine = 0;
+        if (*s != '#' && (size_t)(e - s) >= kl && _strnicmp(s, key, kl) == 0) {
+            const char *v = s + kl; while (v < e && (*v == ' ' || *v == '\t')) v++;
+            mine = v < e && *v == '=';
+        }
+        size_t len = (size_t)(e - l) + (*e ? 1 : 0);
+        if (!mine) {
+            if (o + len >= sizeof buf) return 0;
+            memcpy(buf + o, l, len); o += len;
+            if (!*e && len && buf[o - 1] != '\n') { if (o + 2 >= sizeof buf) return 0; buf[o++] = '\r'; buf[o++] = '\n'; }
+        }
+        l = e + (*e ? 1 : 0);
+    }
+    int n = _snprintf_s(buf + o, sizeof buf - o, _TRUNCATE, "%s=%s\r\n", key, value);
+    if (n < 0) return 0;
+    o += (size_t)n;
+    memcpy(g_tfeSettings, buf, o); g_tfeSettings[o] = 0;
+    char path[MAX_PATH], tmp[MAX_PATH];
+    if (!SaveDir()[0]) return 0;
+    _snprintf_s(path, sizeof path, _TRUNCATE, "%s\\tfengine.txt", SaveDir());
+    _snprintf_s(tmp, sizeof tmp, _TRUNCATE, "%s\\tfengine.txt.new", SaveDir());
+    HANDLE h = CreateFileA(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    DWORD w = 0; BOOL ok = WriteFile(h, g_tfeSettings, (DWORD)o, &w, NULL) && w == (DWORD)o;
+    CloseHandle(h);
+    if (!ok || !MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING)) { DeleteFileA(tmp); return 0; }
+    return 1;
 }
 // a number, or yes / no words (true, on, yes = 1; false, off, no = 0)
 static int EngineSettingInt(const char *key, int def)

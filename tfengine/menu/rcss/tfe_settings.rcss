@@ -1,0 +1,160 @@
+/* Taffer's Engine: the settings page (tfe_settings.rml) - the Options page's frame and row style, as Taffer's Co-op's
+   settings view has them. */
+
+tfe_owin {
+    decorator: image(menu_fg_options scale-none);
+    display: block;
+    position: absolute;
+    left: 264dp;
+    top: 0dp;
+    width: 1392dp;
+    height: 1020dp;
+}
+
+tfe_owin kex_cicon.left {
+    position: absolute;
+    left: 54dp;
+    top: 49dp;
+    display: block;
+    width: 123dp;
+    height: 59dp;
+    font-size: 22pt;
+    line-height: 59dp;
+    text-align: center;
+}
+
+tfe_owin kex_cicon.right {
+    position: absolute;
+    left: 1206dp;
+    top: 49dp;
+    display: block;
+    width: 126dp;
+    height: 59dp;
+    font-size: 22pt;
+    line-height: 59dp;
+    text-align: center;
+}
+
+tfe_tab {
+    position: absolute;
+    top: 47dp;
+    display: block;
+    height: 56dp;
+    line-height: 56dp;
+    text-align: center;
+    color: var(--button-color);
+    font-size: 22pt;
+    cursor: pointer;
+}
+
+tfe_tab:hover { color: var(--button-focus-color); }
+tfe_tab.on { color: var(--button-active-color); }
+tfe_tab.t1 { left: 213dp; width: 234dp; }
+tfe_tab.t2 { left: 461dp; width: 239dp; }
+
+tfe_ocontent {
+    position: absolute;
+    left: 87dp;
+    top: 151dp;
+    display: block;
+    width: 1218dp;
+    height: 801dp;
+    padding-top: 16dp;
+}
+
+/* two headings and nine rows fill it exactly (2 x 48 + 9 x 68 = 708) */
+tfe_setrows {
+    display: block;
+    height: 708dp;
+    overflow-y: auto;
+}
+
+tfe_sethead {
+    display: block;
+    width: 1192dp;
+    height: 40dp;
+    margin: 0dp 13dp 8dp 13dp;
+    padding: 0dp 32dp;
+    box-sizing: border-box;
+    border-bottom: 1dp var(--color);
+    font-family: var(--alt-font-family);
+    font-size: 18pt;
+    line-height: 40dp;
+}
+
+tfe_srow {
+    nav: auto;
+    tab-index: auto;
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    width: 1192dp;
+    height: 64dp;
+    margin: 0dp 13dp 4dp 13dp;
+    padding: 0dp 32dp;
+    box-sizing: border-box;
+    border: 1dp black;
+    border-radius: 16dp;
+    color: var(--button-color);
+    font-size: 29dp;
+    line-height: 62dp;
+    cursor: pointer;
+}
+
+tfe_srow:hover, tfe_srow:focus {
+    border-color: var(--button-focus-color);
+    color: var(--button-focus-color);
+}
+
+tfe_srow.off { color: var(--disabled-color); cursor: auto; }
+tfe_srow.off:hover, tfe_srow.off:focus { border-color: var(--disabled-color); color: var(--disabled-color); }
+
+tfe_sval {
+    display: flex;
+    flex-direction: row;
+    justify-content: space-between;
+    margin-left: auto;
+    width: 520dp;
+    font-size: 25dp;
+    color: #fbfbfe;
+}
+
+tfe_srow.off tfe_sval { color: var(--disabled-color); }
+
+tfe_slabel, tfe_svtext {
+    display: block;
+}
+
+tfe_arr {
+    display: block;
+    width: 30dp;
+    font-size: 34dp;
+    text-align: center;
+    color: var(--button-color);
+}
+
+tfe_srow:focus tfe_arr, tfe_srow:hover tfe_arr { color: var(--button-focus-color); }
+
+tfe_sethelp {
+    display: block;
+    width: 1192dp;
+    min-height: 64dp;
+    margin: 8dp 13dp 0dp 13dp;
+    padding: 0dp 32dp;
+    box-sizing: border-box;
+    font-family: var(--alt-font-family);
+    font-size: 22dp;
+    line-height: 32dp;
+    color: #b8ab8c;
+}
+
+tfe_note {
+    display: block;
+    width: 1192dp;
+    margin: 0dp 13dp;
+    padding: 0dp 32dp;
+    box-sizing: border-box;
+    font-family: var(--alt-font-family);
+    font-size: 24dp;
+    line-height: 36dp;
+}

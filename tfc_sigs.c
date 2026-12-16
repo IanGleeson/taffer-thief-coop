@@ -121,6 +121,8 @@ static const char *SigAlsoFeature(const char *name)
     if (strcmp(name, "RVA_LOADOUT_DIRTY") == 0) return "the shop icon fix";
     if (strcmp(name, "RVA_FN_LOADOUT_LIST") == 0) return "the shop sort";   // v49
     if (strcmp(name, "RVA_RMLFILE_VT") == 0) return "the engine's menu files";   // v50
+    if (strcmp(name, "RVA_KEX_CONSOLE_FN") == 0 || strcmp(name, "OFF_KEX_HEAD") == 0 || strcmp(name, "OFF_KEX_TAIL") == 0
+        || strcmp(name, "RVA_KEX_ARGS_PTR") == 0) return "the engine's settings page";   // v52
     return NULL;
 }
 // how a missing entry is logged: "ERROR " in front of co-op's own, and what goes off after it
