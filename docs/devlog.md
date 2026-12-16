@@ -4,6 +4,14 @@ The working notes behind the mod: what each version does, how it was tested and 
 
 ## Status by step
 
+### Engine feature: the engine's own menu files (proxy v50; 16 December 2026)
+
+**Built and tested on one PC (runs m1, m2 in the test copy); branch engine-split, not committed, no review yet.** Menu pages load through the game's RmlUi file interface (kexShock2RmlFileInterface, `RVA_RMLFILE_VT`, Open = vtable +0x08), which reads the engine's file system: base.kpf, <game>\local with -local (co-op's mount) and a campaign's root. Until now only co-op could change a menu page, through local\, and co-op's modscript.lua there hides any other mod's or fan mission's, so the mount stays co-op's.
+
+Change: the engine swaps the same vtable slot (`InstallMenuFiles`, tfe_fixes.c; co-op's `MenuOpenHook` goes in first and is the one called next). For a path under menu/ it first asks for `mods/tfengine/<path>`, a file inside the mod kpf tfengine.kpf, and the path itself only when that isn't there. RmlUi keeps the path it asked for, so the page's own links (rcss/, lua/) come back through the hook and the kpf can replace any of them, or none. `RVA_RMLFILE_VT` is co-op's entry, also used by the feature (SigAlsoFeature).
+
+Probe (run m1, the kpf on in the mod list): `mods/tfengine/menu/pre_shop.rml` found; `kpf:/mods/tfengine/...`, `/mods/tfengine/...` and `mods/tfengine.kpf/...` not found; `mods/tfcoop/modinfo.json` and `mods/tfecon/modinfo.json` found. A test kpf with only menu/pre_shop.rml, the title changed to ENGINE MENU TEST: Bafford's shop (New Game) showed that title, with the game's own stylesheet and Lua, sorted (v49); log "menu/pre_shop.rml served from tfengine.kpf". Run m2, the kpf in the mods folder but not in the mod list: not found in any spelling, the game's own page ("Shop"). So the Extras > Mods switch turns the engine's pages on and off. Co-op on in both runs (no local\ in the test copy). The probe was removed after the runs.
+
 ### Engine feature: the shop's lists sorted by type (proxy v49; 16 December 2026)
 
 **Built and tested on one PC (run wrun e/f/g with the user's File 1, Undercover shop); branch engine-split, not committed, no review yet.** The shop's three lists (0 starting gear, 1 cart, 2 wares: `RVA_LOADOUT_LISTS`, a std::vector each, now 0x14B0240 / +0x18 / +0x30) are rebuilt by the builder (`RVA_FN_LOADOUT_LIST`, 0x2B1410) on every open, buy, sell and clear, and by co-op's shared stock. It walks the container and appends one 0x58-byte row per item (`RVA_FN_LOADOUT_ADD`, 0x2AEDE0) in the container system's order; the append only marks "storefront" / "cart" changed, so the menu reads the list on its next update.

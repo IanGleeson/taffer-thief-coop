@@ -120,6 +120,7 @@ static const char *SigAlsoFeature(const char *name)
 {
     if (strcmp(name, "RVA_LOADOUT_DIRTY") == 0) return "the shop icon fix";
     if (strcmp(name, "RVA_FN_LOADOUT_LIST") == 0) return "the shop sort";   // v49
+    if (strcmp(name, "RVA_RMLFILE_VT") == 0) return "the engine's menu files";   // v50
     return NULL;
 }
 // how a missing entry is logged: "ERROR " in front of co-op's own, and what goes off after it

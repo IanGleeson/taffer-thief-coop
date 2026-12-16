@@ -9,6 +9,7 @@
 //  - the overlay destroy fix (v47, EngineFeatures: always): destroying one script overlay item no longer blanks another;
 //  - the shop icon fix (v48, EngineFeatures: always): rows scrolled in with the mouse wheel get their item pictures;
 //  - the shop sort (v49, EngineFeatures; setting shopSort): the shop's lists sorted by type;
+//  - the engine's menu files (v50, EngineFeatures): menu/ files are read from the mod kpf tfengine.kpf first, when it's on;
 //  - LogSplit (test runs): each copy's own engine log.
 // v46 (16 December 2026): split out of dxgi_proxy.c, the code moved as it was.
 
@@ -431,6 +432,72 @@ static void InstallShopSort(unsigned char *img)   // DllMain: no game threads ye
         Log("shop sort: the shop's lists are sorted by type (%d items in the order)", g_ssItems);
 }
 
+// --- The engine's menu files (v50) ---------------------------------------------------------------------------------------
+// Menu pages load through the game's RmlUi file interface (kexShock2RmlFileInterface, Open = vtable +0x08), which reads
+// the engine's file system: base.kpf, <game>\local with -local (co-op's), a campaign's root. Mod kpfs are mounted there
+// too, but nothing asks them for menu files. The engine's pages and its changes to the game's ship in the mod kpf
+// tfengine.kpf: for a path under menu/ the hook first opens it inside that kpf, and the path itself only when the kpf
+// hasn't got it. RmlUi keeps the path it asked for, so a page's own links (rcss/x.rcss, lua/x.lua) come here as well.
+// The engine's file system names a mod kpf's files mods/<kpf name>/<path> (not kpf:/mods/..., nor with .kpf), and only
+// while the mod is on in Extras > Mods: switched off, it isn't mounted and the game's own pages load (runs m1, m2).
+// Co-op's hook on the same slot (MenuOpenHook, tfc_fmget.c, installed first) is the one called next.
+#define EM_PREFIX "mods/tfengine/"
+EXTERN_C IMAGE_DOS_HEADER __ImageBase;   // this DLL
+typedef uintptr_t (*EmOpenFn)(void *self, const void *path);
+static EmOpenFn g_emNext;
+static int g_emLogged;
+
+typedef struct { union { char buf[16]; const char *ptr; }; size_t size, cap; } EmStr;   // MSVC x64 std::string
+
+static uintptr_t EmOpenPath(void *self, const char *path)   // the next Open, for a path of ours
+{
+    EmStr s; memset(&s, 0, sizeof s);
+    s.ptr = path; s.size = strlen(path); s.cap = s.size > 15 ? s.size : 15 + 1;   // over 15: the chars are behind the pointer
+    return g_emNext(self, &s);
+}
+
+static uintptr_t EmOpenWrap(void *self, const void *str)   // game thread (RmlUi)
+{
+    const char *p = NULL; size_t n = 0;
+    __try {
+        n = *(const size_t *)((const char *)str + 0x10);
+        size_t cap = *(const size_t *)((const char *)str + 0x18);
+        p = cap > 15 ? *(const char *const *)str : (const char *)str;
+        while (n && (*p == '/' || *p == '\\')) { p++; n--; }
+        if (n < 6 || n > 200 || _strnicmp(p, "menu", 4) != 0 || (p[4] != '/' && p[4] != '\\')) p = NULL;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { p = NULL; }
+    if (p) {
+        char path[sizeof EM_PREFIX + 208];
+        _snprintf_s(path, sizeof path, _TRUNCATE, EM_PREFIX "%.*s", (int)n, p);
+        for (char *c = path; *c; c++) if (*c == '\\') *c = '/';
+        uintptr_t h = EmOpenPath(self, path);
+        if (h) {
+            if (g_emLogged < 40) { g_emLogged++; Log("menu files: %s served from tfengine.kpf", path + sizeof EM_PREFIX - 1); }
+            return h;
+        }
+    }
+    return g_emNext(self, str);
+}
+
+static void InstallMenuFiles(unsigned char *img)   // DllMain: no game threads yet
+{
+    if (!RVA_RMLFILE_VT) { Log("menu files: the RmlUi file interface wasn't found - the engine's menu pages are off"); return; }
+    void **slot = (void **)(img + RVA_RMLFILE_VT + 8);
+    void *fn = *slot;
+    IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(img + ((IMAGE_DOS_HEADER *)img)->e_lfanew);
+    unsigned char *dll = (unsigned char *)&__ImageBase;
+    IMAGE_NT_HEADERS *dnt = (IMAGE_NT_HEADERS *)(dll + __ImageBase.e_lfanew);
+    int inExe = (unsigned char *)fn >= img && (unsigned char *)fn < img + nt->OptionalHeader.SizeOfImage;
+    int ours = (unsigned char *)fn >= dll && (unsigned char *)fn < dll + dnt->OptionalHeader.SizeOfImage;   // co-op's hook, already in
+    if (!inExe && !ours) { Log("ERROR menu files: the RmlUi file interface isn't as expected - the engine's menu pages are off"); return; }
+    DWORD old;
+    if (!VirtualProtect(slot, sizeof *slot, PAGE_READWRITE, &old)) { Log("ERROR menu files: the RmlUi file interface can't be changed (%lu)", GetLastError()); return; }
+    g_emNext = (EmOpenFn)fn;
+    *slot = (void *)EmOpenWrap;
+    VirtualProtect(slot, sizeof *slot, old, &old);
+    Log("menu files: menu/ files are read from tfengine.kpf first%s", inExe ? "" : " (then co-op's hook)");
+}
+
 // DllMain, after co-op's start-up (if co-op is on): the features every player gets. No game threads yet.
 static void EngineFeatures(void)
 {
@@ -441,4 +508,5 @@ static void EngineFeatures(void)
     InstallOverlayDestroyFix(img);   // v47
     InstallShopIconFix(img);         // v48
     InstallShopSort(img);            // v49
+    InstallMenuFiles(img);           // v50
 }
