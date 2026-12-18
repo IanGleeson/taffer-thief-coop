@@ -4,7 +4,7 @@ The working notes behind the mod: what each version does, how it was tested and 
 
 ## Status by step
 
-### The engine submodule at Taffer's Engine 1.7.0 with v68 / v69 (18 December 2026; not released)
+### Taffer's Co-op 0.20.0: built on Taffer's Engine 1.7.0 with v68 / v69 (18 December 2026)
 
 engine/ moves from 00df372 (1.6.0) to f595473: 1.7.0 (the shop opened to mods; the engine's own shop sort, boxes and
 ribbon moved to Taffer's Tweaks and Taffer's Economy), overlay handlers taken away safely while they run (v68), soft
