@@ -1,4 +1,4 @@
-TAFFER'S CO-OP  0.14.0  (experimental)
+TAFFER'S CO-OP  0.15.0  (experimental)
 =====================================
 
 WHAT IT DOES
