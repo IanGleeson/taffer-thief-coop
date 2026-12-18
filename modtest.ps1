@@ -23,6 +23,7 @@ if ($text -notmatch '(?m)^mod_path .*kpf:/mods/tfcoop') { $text = $text -replace
 "mod_path now: " + (Select-String -Path $INI -Pattern '^mod_path ').Line
 & python -I "$SRC\mods-src\_coop\package.py" --kpf "$G\mods\tfcoop.kpf"
 Copy-Item "$SRC\mods-src\_coop\dxgi.dll" "$G\dxgi.dll" -Force
+New-Item -ItemType Directory "$G\tfengine\plugins" -Force | Out-Null; Copy-Item "$SRC\mods-src\_coop\tfcoop.dll" "$G\tfengine\plugins\tfcoop.dll" -Force   # v54: dxgi.dll = Taffer's Engine, co-op = its plugin
 Copy-Item "$SRC\mods-src\_coop\tfcoop\local" "$G\local" -Recurse
 [System.IO.File]::WriteAllText("$G\steam_appid.txt", "4200960")   # started from the exe
 $logsBefore = @(Get-ChildItem "$SG\tfcoop_*.log" -ErrorAction SilentlyContinue | ForEach-Object { $_.Name })
@@ -41,7 +42,7 @@ try {
   Start-Sleep -Seconds 2
   Copy-Item $BAK $INI -Force
   Remove-Item "$G\dxgi.dll", "$G\steam_appid.txt" -Force -ErrorAction SilentlyContinue
-  Remove-Item "$G\local" -Recurse -Force -ErrorAction SilentlyContinue
+  Remove-Item "$G\local", "$G\tfengine" -Recurse -Force -ErrorAction SilentlyContinue   # v54: tfengine\plugins\tfcoop.dll
   "cleanup: ini restored=$(((Get-FileHash $INI).Hash) -eq ((Get-FileHash $BAK).Hash)) dxgi=$(Test-Path "$G\dxgi.dll") local=$(Test-Path "$G\local") test save unchanged=$((Get-FileHash $QS).Hash -eq $qsHash)"
   $new = Get-ChildItem "$SG\tfcoop_*.log" | Where-Object { $logsBefore -notcontains $_.Name } | Sort-Object LastWriteTime | Select-Object -Last 1
   if ($new) { "=== proxy log $($new.Name):"; Get-Content $new.FullName | Where-Object { $_ -notmatch 'ghosts|queues|flow' } | Select-Object -First 25 }

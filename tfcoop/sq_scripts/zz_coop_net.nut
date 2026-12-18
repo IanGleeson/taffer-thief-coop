@@ -1,4 +1,4 @@
-// Taffer's Co-op: network layer, script side. Runs only in a network game (the co-op proxy dxgi.dll
+// Taffer's Co-op: network layer, script side. Runs only in a network game (the co-op DLL tfcoop.dll
 // makes one); in single player every handler returns at once.
 //
 // 1. World items. At load both copies give every loose item that a player can pick up (FrobInfo World
@@ -44,7 +44,7 @@ function TfcMe()
     // there is number 3 (run rj3), but it is still the client (2) for the link and partner files and every check
     if (Networking.NumPlayers() >= 2) { local me = (n == 1) ? 1 : 2; ::TfcNet.myNum <- me; return me; }
     if ("myNum" in ::TfcNet) return ::TfcNet.myNum;
-    local r = Quest.Exists("tp_coop_role") ? Quest.Get("tp_coop_role") : 0;   // set by the proxy (dxgi_proxy.c EconSync)
+    local r = Quest.Exists("tp_coop_role") ? Quest.Get("tp_coop_role") : 0;   // set by the proxy (tfcoop.c EconSync)
     return (r == 1 || r == 2) ? r : n;
 }
 
@@ -1418,7 +1418,7 @@ function TfcRespawn(plr)
 }
 
 // ---- the co-op proxy's link file --------------------------------------------------------------------
-// The proxy (dxgi.dll) writes Saved Games/.../tfcoop_link_p<seat>.txt (TfcSeat): "<seq> <state>". Read every
+// The proxy (tfcoop.dll) writes Saved Games/.../tfcoop_link_p<seat>.txt (TfcSeat): "<seq> <state>". Read every
 // second; each new seq is acted on once. A state already there when the mission starts belongs to an
 // earlier mission and is skipped.
 ::TfcLink <- { seq = -1, ending = false, endAt = 0 };
@@ -2308,7 +2308,7 @@ if ("g_TfcHudOverlay" in getroottable()) { try { DarkOverlay.RemoveHandler(::g_T
 ::g_TfcHudOverlay <- TfcHudOverlay();
 DarkOverlay.AddHandler(::g_TfcHudOverlay);
 
-// v16 carrying bodies (test=carry, runs cb1-cb12; see dxgi_proxy.c "carrying bodies"). Picking a body up hands it to
+// v16 carrying bodies (test=carry, runs cb1-cb12; see tfcoop.c "carrying bodies"). Picking a body up hands it to
 // the carrier's copy, but on the client that copy never ran the knockout (still a standing guard's AI and shape)
 // and the guard's ghost stays the host's, so the client's drops failed, the guard stood up, or the copy jumped
 // back; the host never saw it move. Bodies stay with the host now:

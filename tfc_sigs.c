@@ -1,8 +1,9 @@
 // tfc_sigs.c: co-op's own game addresses (tfc_sigs.h, from sigs/sigs.txt), resolved with the engine's resolver
-// (tfe_sigs.c, SigResolveTable). v53: the engine's entries are a table of their own (tfe_sigs.h); co-op stays off unless
-// every one of its own entries is found (the optional ones aside) and every engine entry it uses too (COOP_NEEDS).
+// (v54: api->SigResolve, through tfc_engine.c's SigResolveTable). v53: the engine's entries are a table of their own
+// (engine/tfe_sigs.h; co-op reads the ones it uses by name, tfc_engine.c); co-op stays off unless every one of its own
+// entries is found (the optional ones aside) and every engine entry it uses too (CoopEngineSigsOk).
 // Mission DLL entries (mod 1 = miss05) are resolved when that DLL is loaded.
-// #included by dxgi_proxy.c after tfe_core.c; sigs/test_sigs.c includes it with tfe_sigs.c.
+// #included by tfcoop.c after tfc_engine.c; sigs/test_sigs.c includes it with the engine's tfe_sigs.c.
 
 static int g_sigsOk;   // 1 when every exe entry of co-op's own was found (optional ones and the engine features' aside)
 
@@ -80,14 +81,13 @@ static int CoopEngineSigsOk(void)
     return ok;
 }
 
-// Co-op's verdict on the exe (DllMain, CoopStart): the engine's table first, then co-op's own entries, their fixed
-// distances, and the engine entries co-op uses. Once.
+// Co-op's verdict on the exe (CoopStart): co-op's own entries, their fixed distances, and the engine entries co-op uses
+// (the engine resolved its own table before any plugin loaded). Once.
 static int SigsExe(void)
 {
     static int done;
     if (!done) {
         done = 1;
-        EngineSigsExe();
         __try { g_sigsOk = SigResolve((unsigned char *)GetModuleHandleW(NULL), 0) == 0 && SigRelationsOk() && CoopEngineSigsOk(); }
         __except (EXCEPTION_EXECUTE_HANDLER) { g_sigsOk = 0; Log("sigs: the game's code isn't readable"); }
     }

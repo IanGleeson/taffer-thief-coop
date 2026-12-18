@@ -1,24 +1,22 @@
-// Co-op experiment: dxgi.dll proxy for Thief: The Dark Project Remastered (build 1.1.7314).
+// Taffer's Co-op: tfcoop.dll, a plugin of Taffer's Engine, for Thief: The Dark Project Remastered (build 1.1.7314).
 //
-// Thief1Remastered.exe imports dxgi.dll, so a dxgi.dll in the game folder loads before the system
-// one. Every real dxgi export is forwarded to C:\Windows\System32\dxgi.dll.
+// Taffer's Engine is the dxgi.dll in the game folder (the engine/ submodule, taffer-thief-engine): it loads the plugins
+// in <game>\tfengine\plugins before the game's own code runs and calls TfePluginLoad (below) with its interface
+// (engine/tfe_api.h). Until v53 the engine was compiled into this DLL, which was the dxgi.dll.
 //
 // The first need: the DirectPlay emulation kicks every joining player with "Maximum players reached" because
 // its player limit (one byte, session object +0x54: RVA_LIMIT_BYTE) is never set in Thief and stays 0 (System
 // Shock 2's multiplayer menu writes 4 there). The join check itself is patched to a constant (MAX_PLAYERS).
 //
-// Layout (v46): one dxgi.dll, built from this file, which #includes the rest:
-//  - tfe_core.c: the engine layer, nothing of co-op in it (dxgi exports, log, addresses by pattern, code patches and
-//    detours, the game's services, console commands); tfe_fixes.c: engine features on it that every player gets
-//    (the Mods page's pictures, the overlay destroy fix, the shop icon fix, the shop sort) or that co-op asks for (the
-//    menu folder);
-//  - the rest is co-op: this file (start-up CoopStart, the game-thread hooks, the mission side) and tfc_session.c
-//    with what it includes (the session, the menu's commands, Steam, downloads).
-// DllMain: EngineInit, then CoopStart when co-op is on, then EngineFeatures whatever co-op did.
+// Layout (v54): tfcoop.dll, built from this file, which #includes the rest:
+//  - tfc_engine.c: the engine's interface under the names co-op has always called (Log, WriteCode, EntryDetour,
+//    QuestIface, CoreAddKexCmds ...);
+//  - this file (start-up CoopStart, the game-thread hooks, the mission side) and tfc_session.c with what it includes
+//    (the session, the menu's commands, Steam, downloads).
+// TfePluginLoad: CoopStart when co-op is on (the tfcoop mod enabled, or -multiplayer), else nothing.
 //
 // Safety:
-//  - co-op does nothing unless the tfcoop mod is enabled or the command line contains "-multiplayer"; the engine
-//    features check their own addresses and the bytes they replace, and run with co-op on or off;
+//  - co-op does nothing unless the tfcoop mod is enabled or the command line contains "-multiplayer";
 //  - every game address is found by byte pattern first (tfc_sigs.c), and each patch checks the bytes it replaces;
 //  - logs to Saved Games\Nightdive Studios\Thief Remastered\tfcoop_<pid>.log.
 //
@@ -41,9 +39,11 @@
 // v3 adds a detour (see TfcHook below and tfc_stub.asm) that calls the game's own netman StartSynch
 // once per mission load on the game thread, because Thief never calls it, and logs the synch state.
 //
+// v54: a plugin of Taffer's Engine (tfcoop.dll in <game>\tfengine\plugins; the engine's dxgi.dll is built from engine/).
+//
 // Build (x64 Native Tools / vcvars64):
 //   ml64 /nologo /c /Fo tfc_stub.obj tfc_stub.asm
-//   cl /nologo /O2 /W3 /LD dxgi_proxy.c tfc_stub.obj /Fe:dxgi.dll /link /NOLOGO
+//   cl /nologo /O2 /W3 /LD /I engine tfcoop.c tfc_stub.obj /Fe:tfcoop.dll /link /NOLOGO
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -55,12 +55,13 @@
 #include <tlhelp32.h>
 #include <stdlib.h>
 #include <stddef.h>   // v30: offsetof
-#define COOP_PROXY_VERSION 53   // v53: co-op's own proxy number (the engine has its own version, TFE_VERSION)
+#define COOP_PROXY_VERSION 54   // co-op's own number (v54: tfcoop.dll; the engine has its own version, api->engineVersion)
+#define COOP_VERSION_TEXT "0.16.0"   // v54: Taffer's Co-op's version (tfcoop/modinfo.json; package.py checks they agree)
+#include "tfe_api.h"    // v54: Taffer's Engine's plugin interface (engine/, built with /I engine)
 #include "tfc_sigs.h"   // v26: co-op's game addresses by byte pattern (sigs/make_sigs.py, sigs/sigs.txt; v53: the engine's are in tfe_sigs.h)
 #pragma comment(lib, "advapi32.lib")
 
-#include "engine/tfe_core.c"    // v46: the engine layer (v53: Taffer's Engine, the submodule engine/ = taffer-thief-engine) (log, addresses, code patches, services, commands)
-#include "engine/tfe_fixes.c"   // v46: engine features that aren't co-op's
+#include "tfc_engine.c"  // v54: the engine's interface under co-op's names
 #include "tfc_sigs.c"    // v53: co-op's address table on the engine's resolver, SigsExe (co-op's verdict)
 #include "tfc_local.c"   // v53: the <game>\local menu folder (MenuFolderMount, out of tfe_fixes.c)
 
@@ -101,7 +102,7 @@ extern unsigned char g_synch;
 extern unsigned long long g_jmpZero, g_jmpNonZero;
 
 // co-op's image pointer: set in CoopStart only once every co-op address was found (v19), and tested by co-op code before
-// it touches game memory (tfc_session.c, tfc_fmget.c). The engine layer has its own (g_exe, tfe_core.c).
+// it touches game memory (tfc_session.c, tfc_fmget.c). The engine's image is g_exe (tfc_engine.c).
 static unsigned char *g_img;
 static volatile int g_armed = 1, g_nudged = 0;
 // v20: the time between our StartSynch and the synch's end (both copies loading): a partner lost there left
@@ -1565,11 +1566,15 @@ static KexCmd g_kexCmds[] = {   // v40: sized by its entries
     { "tfcoop_joinanswer", NULL, KexJoinAnswer, NULL },   // v42
 };
 #define KEX_CMDS ((int)(sizeof g_kexCmds / sizeof g_kexCmds[0]))
-static void RegisterKexCommands(void)   // game thread only, once
+static int RegisterKexCommands(void)   // game thread only, once. v54: 2 = kept by the engine until the menus load
 {
-    if (CoreAddKexCmds(g_kexCmds, KEX_CMDS)) Log("commands: %d menu commands added to the Kex console", KEX_CMDS);
+    int r = CoreAddKexCmds(g_kexCmds, KEX_CMDS);
+    if (r == 1) Log("commands: %d menu commands added to the Kex console", KEX_CMDS);
+    else if (r == 2) Log("commands: %d menu commands go in when the menus load", KEX_CMDS);
     else Log("commands: Kex console not reachable - the co-op menu can't talk to the proxy");
+    return r;
 }
+static void ModScriptOnMenus(int event, void *data, void *user) { (void)event; (void)data; (void)user; ModScriptAtStart(); }
 
 // v9: in a co-op session only the host saves (the client's mission is a copy of the host's save), and nobody
 // loads during a co-op mission (the partner's copy wouldn't follow). The menu's save/load go through Lua
@@ -1616,13 +1621,16 @@ static void WrapSaveCommands(void)   // game thread, once
 
 static void RegisterCommands(void)   // game thread only
 {
-    RegisterKexCommands();
-    ModScriptAtStart();       // the menu script ours hides, if the menus loaded before the commands existed (tfc_fmget.c)
+    // the menu script ours hides, if the menus loaded before the commands existed (tfc_fmget.c); v54: with the commands
+    // still waiting for the menus (the engine adds them then), it runs then too
+    if (RegisterKexCommands() == 2) g_api->On(g_self, TFE_EV_MENUS, ModScriptOnMenus, NULL);
+    else ModScriptAtStart();
     TunRegisterCallbacks();   // v18: Steam invites, "Join Game", networking session requests
     __try { WrapSaveCommands(); } __except (EXCEPTION_EXECUTE_HANDLER) { Log("commands: wrapping quick save/load faulted"); }
     g_cmdsRegistered = 1;
     int set = CoreAddDarkCmds(g_cmds, (int)(sizeof g_cmds / sizeof g_cmds[0]));
-    if (set >= 0) Log("commands: %d tfcoop_* commands registered (command set %d)", (int)(sizeof g_cmds / sizeof g_cmds[0]), set);
+    if (set == 0x1000) Log("commands: %d tfcoop_* commands go in when the menus load", (int)(sizeof g_cmds / sizeof g_cmds[0]));
+    else if (set >= 0) Log("commands: %d tfcoop_* commands registered (command set %d)", (int)(sizeof g_cmds / sizeof g_cmds[0]), set);
 }
 
 // Achievement log: every achievement call that would go to Steam (kexSocialAchievementsSteam Unlock, SetProgress,
@@ -2779,7 +2787,6 @@ static DWORD WINAPI Worker(LPVOID unused)
 {
     (void)unused;
     unsigned char *img = (unsigned char *)GetModuleHandleW(NULL);
-    if (!g_log) OpenLog();
     Log("worker started, image base %p", img);
 
     // the limit check's bytes (v40: checked once; the exe is readable from DllMain on, the SteamStub wait is gone)
@@ -4004,17 +4011,26 @@ static void InstallCombat(unsigned char *img)   // DllMain, co-op on
 
 
 
-// v46: co-op's part of DllMain (the tfcoop mod enabled, or -multiplayer). The engine layer is set up already
-// (EngineInit); the engine features go in after this (EngineFeatures), whatever happens here.
+// v54 (review): the Worker starts when every plugin has loaded (TFE_EV_LOADED), still before the game's own code: while
+// plugins load, code changes don't pause other threads, so none of co-op's may run then.
+static void CoopLoaded(int event, void *data, void *user)
+{
+    (void)event; (void)data; (void)user;
+    HANDLE h = CreateThread(NULL, 0, Worker, NULL, 0, NULL);
+    if (h) CloseHandle(h);
+    else Log("ERROR start-up: the worker thread can't start (%lu)", GetLastError());
+}
+
+// v46: co-op's start-up (the tfcoop mod enabled, or -multiplayer). v54: from TfePluginLoad, after the engine's features
+// went in, before any of the game's own code runs.
 static void CoopStart(int viaArg, int viaMod)
 {
     InitializeCriticalSection(&g_sesCs);
-    OpenLog();
     g_verbose = viaArg || FlagFile("tfcoop_debug.txt");   // v19: before the first lines (the log limit reads it)
-    unsigned char *img = (unsigned char *)GetModuleHandleW(NULL);
-    Log("tfcoop proxy v%d (Taffer's Engine %s) loaded (%s), image base %p", COOP_PROXY_VERSION, TFE_VERSION, viaMod ? "tfcoop mod enabled" : "-multiplayer", img);
+    g_api->LogFile(g_self, "tfcoop", g_verbose);           // v54: co-op's own log, tfcoop_<pid>.log
+    unsigned char *img = g_exe;
+    Log("Taffer's Co-op v%d (tfcoop.dll on Taffer's Engine %s) loaded (%s), image base %p", COOP_PROXY_VERSION, g_api->engineVersion, viaMod ? "tfcoop mod enabled" : "-multiplayer", img);
     Log("start-up: Saved Games folder %s", SaveDir());
-    LogSplit(img);   // test runs: each copy's own engine log
     if (g_pathLossy) {   // v40
         Log("ERROR start-up: a folder path has characters outside this PC's code page ('?' above) - co-op can't use it");
         ProxyProblem("Co-op can't use your Saved Games or game folder: its path has characters that the older Windows file functions co-op uses can't read. "
@@ -4025,7 +4041,7 @@ static void CoopStart(int viaArg, int viaMod)
     // each; at a wrong address those could still match, and the game would crash at the first damage.
     if (!SigsExe()) {
         Log("start-up: this game build's code isn't all where co-op expects it - co-op off, nothing of co-op's patched but the menu folder (the engine features go in on their own)");
-        __try { MenuFolderMount(img); }   // the Co-op page says why (tfe_fixes.c)
+        __try { MenuFolderMount(img); }   // the Co-op page says why (tfc_local.c)
         __except (EXCEPTION_EXECUTE_HANDLER) { }
         ProxyProblem("This Thief update changed the game more than this version of Taffer's Co-op can follow, so co-op is off until the mod is updated. "
                      "Everything else in the game works as normal.");
@@ -4034,7 +4050,7 @@ static void CoopStart(int viaArg, int viaMod)
     g_img = img;   // v19: set before any hook can run (the combat hooks read it)
     ProxyStatusWrite();   // ok, until something below says otherwise
     __try {
-        int mount = MenuFolderMount(img);   // the Co-op pages (tfe_fixes.c)
+        int mount = MenuFolderMount(img);   // the Co-op pages (tfc_local.c)
         if (mount == 0) Log("start-up: no local folder next to the exe - not mounting it (the Co-op menu pages are missing)");
         if (mount < 0) ok = 0;
         ok &= EarlyPatch(img + RVA_NONET_CTOR, NONET_OLD, NONET_NEW, sizeof NONET_OLD, "no_network (constructor)");
@@ -4078,26 +4094,23 @@ static void CoopStart(int viaArg, int viaMod)
         ProxyProblem("Co-op couldn't prepare the game's network code at start-up. Co-op won't work in this session. "
                      "The log tfcoop_%lu.log in Saved Games\\Nightdive Studios\\Thief Remastered has the details.", GetCurrentProcessId());
     }
-    HANDLE h = CreateThread(NULL, 0, Worker, NULL, 0, NULL);
-    if (h) CloseHandle(h);
+    g_api->On(g_self, TFE_EV_LOADED, CoopLoaded, NULL);   // v54: the Worker starts once every plugin is in
 }
 
-BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
+// v54: Taffer's Engine calls this once, on the game's main thread, before any of the game's own code runs (what DllMain was
+// until v53, without the loader lock). Co-op stays out unless the tfcoop mod is enabled or the game runs with -multiplayer.
+__declspec(dllexport) int TfePluginLoad(const TfeApi *api, TfePlugin *self)
 {
-    (void)reserved;
-    if (reason == DLL_PROCESS_ATTACH) {
-        EngineInit(inst);   // tfe_core.c
-        const char *cmd = GetCommandLineA();
-        int viaArg = cmd && strstr(cmd, "-multiplayer") != NULL;
-        int viaMod = CoopModEnabled();
-        if (viaArg || viaMod) CoopStart(viaArg, viaMod);
-        else if (FlagFile("tfcoop_debug.txt")) {   // v46: co-op off, the engine features' lines only on request
-            OpenLog(); g_verbose = 1;
-            Log("tfcoop proxy v%d (Taffer's Engine %s) loaded (co-op off: engine features only, debug log), image base %p", COOP_PROXY_VERSION, TFE_VERSION, g_exe);
-        }
-        EngineFeatures();   // tfe_fixes.c: the Mods-page pictures, co-op on or off (v46: their own addresses only)
-        // the worker can't start before the loader lock is free (end of this call); its later patches pause threads
-        g_loaderPhase = 0;
+    if (api->version < TFE_API_VERSION || api->size < sizeof(TfeApi)) return 0;   // an older engine: nothing changed
+    EngineLink(api, self);   // tfc_engine.c
+    api->SetInfo(self, "Taffer's Co-op", COOP_VERSION_TEXT);
+    const char *cmd = GetCommandLineA();
+    int viaArg = cmd && strstr(cmd, "-multiplayer") != NULL;
+    int viaMod = CoopModEnabled();
+    if (!viaArg && !viaMod) {
+        if (FlagFile("tfcoop_debug.txt")) Log("Taffer's Co-op v%d: the tfcoop mod is off - co-op stays out", COOP_PROXY_VERSION);
+        return 0;
     }
-    return TRUE;
+    CoopStart(viaArg, viaMod);
+    return 1;
 }

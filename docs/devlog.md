@@ -4,6 +4,33 @@ The working notes behind the mod: what each version does, how it was tested and 
 
 ## Status by step
 
+### Co-op as a plugin of Taffer's Engine (v54, tfcoop 0.16.0; 18 December 2026)
+
+**Built, reviewed, checked offline and run in the game (v54a); branch plugin, not committed.** User's plan (16 December):
+the engine hosts native plugins, co-op becomes one. The engine's side (the loader, tfe_api.h, shared hooks, owner
+records) is in taffer-thief-engine's devlog (1.1.0).
+- dxgi_proxy.c is now tfcoop.c and builds tfcoop.dll (`/I engine`; exports only `TfePluginLoad`, no dxgi exports). The
+  download carries the engine's dxgi.dll and `tfengine/plugins/tfcoop.dll`; package.py checks `COOP_VERSION_TEXT`
+  against modinfo.json and that the DLL is newer than tfcoop.c, and adds the engine's README.
+- tfc_engine.c: the names co-op has always called, through the interface: `Log`/`LogNet` (co-op's own file through
+  `LogFile`, still tfcoop_<pid>.log), `WriteCode`, `WriteJump`, `CaveOpen`, `DataNear`, `EntryDetour(Len)` (shared
+  `Detour`), `EntryTramp` (`DetourBuild`, M05Watch), the quest and service calls, console commands, `SigResolveTable`
+  (`SigResolve`); the 12 engine addresses co-op uses by name (`EngineAddr`). `g_exe`, `g_gameDir`, `g_pathLossy` from the
+  interface.
+- `TfePluginLoad` replaces DllMain: off unless the tfcoop mod is enabled or -multiplayer (then it returns 0, changing
+  nothing); `CoopStart` as before, minus OpenLog / LogSplit (the engine's). The Worker thread starts on `TFE_EV_LOADED`
+  (review: not while later plugins still patch without pausing threads). MenuOpenHook uses the shared `HookSlot` on
+  the engine's RmlUi Open slot (co-op now runs first, the engine next: the files served don't change). Commands kept by
+  the engine until the menus load are logged as such, and ModScriptAtStart then waits for `TFE_EV_MENUS`.
+- Text: the player README (install and remove, logs), the Co-op page's "files missing" note, modinfo, README.md
+  (About dxgi.dll and tfcoop.dll, Building). coop_run / mpn_run / modtest install `tfengine\plugins\tfcoop.dll` with the
+  engine's dxgi.dll and remove `tfengine\`.
+- Checks: tfcoop.dll builds without warnings; test_sigs both tables 0 missing, fixed distances and co-op's engine entries
+  ok. v54a (coop_run menu, two copies, File 6): both engine logs "tfcoop.dll loaded - Taffer's Co-op 0.16.0" before the
+  game, both co-op logs "Taffer's Co-op v54 (tfcoop.dll on Taffer's Engine 1.1.0)", co-op's table at its hints, the
+  RmlUi hook chained, 30 Kex and 38 Dark commands, lobby, save sent, both in the mission and synched, avatars and
+  compass; 0 ERROR in all four logs; the test save unchanged.
+
 ### The engine in its own repository (proxy v53; 16-18 December 2026)
 
 **Built, checked offline and run in the game (u1 engine-only, v53a co-op); branch engine-repo, pushed.** User's plan: Taffer's Engine
@@ -519,19 +546,19 @@ Generic Dark network messages for doors, frob/pick-up, object create/destroy, so
 ## Files
 
 - `tfcoop/`: the mod package (`modinfo.json`, `README.txt` for players, `dbmods/`, `sq_scripts/zz_coop_net.nut`, `config/tp_coop.json`; `local/menu/` = the Co-op page, installed next to the exe, not in the kpf). `python -I mods-src/build.py stage _coop/tfcoop <folder>` copies its game files with `//@include` expanded; `package.py` builds `dist/tfcoop-<version>.zip`.
-- `tfc_session.c`: the session control channel, #included by `dxgi_proxy.c`.
+- `tfc_session.c`: the session control channel, #included by `tfcoop.c`.
 - `make_skins.py`: the partner skins (needs numpy + Pillow, reads `mods/thiefee.kpf`): recoloured mesh copies and textures into `tfcoop/mesh/`, the skin table `tfcoop/sq_scripts/zz_coop_skins.nut` and the Settings page choices in `coop.lua`; `previews <run tag>` cuts the Settings pictures (`tfcoop/local/menu/skins/`) from a `coop_run.ps1 <tag> menu test=skins avanim phases=23` run. `mods-src/build.py` packages `mesh/`.
 - `tools/tg.ps1`: the test harness (keys, mouse, window pictures, log waits) that `coop_run.ps1` and the other test scripts load; it only sends input to the game's own window. Moved here from `_dromed/tools/` (14 December 2026), where a forwarder now loads this one for the older tools. Its scratch files (`tools/tg_*`) are ignored.
 - `menutest.ps1`, `step1test.ps1`, `modtest.ps1`: step 0 menu tests, proxy-alone check, install path + single-player regression (tfcoop.kpf enabled in cam_mod.ini, backup restored).
-- `engine/` (v53): Taffer's Engine, the submodule (taffer-thief-engine): `tfe_core.c`, `tfe_fixes.c`, `tfe_sigs.c` / `tfe_sigs.h`, `tfe_main.c` (the engine-only build), `sigs/make_sigs.py`, `tfengine/`. Before v53 the engine files were here:
+- `engine/` (v53): Taffer's Engine, the submodule (taffer-thief-engine): `tfe_core.c`, `tfe_plugins.c` and `tfe_api.h` (v54: the plugin interface co-op runs on), `tfe_fixes.c`, `tfe_sigs.c` / `tfe_sigs.h`, `tfe_main.c` (the dxgi.dll), `sigs/make_sigs.py`, `tfengine/`. Before v53 the engine files were here:
 - `tfe_core.c`, `tfe_fixes.c` (v46-v52, now in engine/): the engine layer under co-op, #included by `dxgi_proxy.c` first. The core (log, addresses, code patches, services, console commands, `CoreWrap`, the settings file tfengine.txt) and the engine features every player gets (Mods-page pictures, the overlay destroy fix, the shop icon fix, the shop sort and row tags, the menu-file route, the settings page's state and `tfe_set`) or that co-op asks for (the menu folder). Nothing in them uses co-op's state.
 - `tfengine/` (v50-v52, now in engine/): the files of the mod Taffer's Engine (`tfengine.kpf`, zipped without `art_src/`): `menu/pre_shop.rml` + `rcss/tfe_shop.rcss` (the shop page), `menu/tfe_settings.rml` + `lua/tfe_settings.lua` + `rcss/tfe_settings.rcss` (the settings page), `menu/main_extras.rml` (the Extras link), `menu/assets/tfe_ribbon.png` (from `art_src/ribbon.py`).
-- `dxgi_proxy.c`, `tfc_stub.asm`: the proxy. Forwards all `dxgi.dll` exports to the system DLL; co-op only acts when the tfcoop mod is enabled or the command line contains `-multiplayer`. It finds every game address by byte pattern first (`tfc_sigs.c`, patterns in `tfc_sigs.h` from `sigs/make_sigs.py`) and checks the code bytes before touching anything; if any address isn't found, co-op stays off. Logs to `Saved Games\Nightdive Studios\Thief Remastered\tfcoop_<pid>.log`.
+- `tfcoop.c` (until v53 `dxgi_proxy.c`, the dxgi.dll), `tfc_stub.asm`: tfcoop.dll, a plugin of Taffer's Engine (v54; `TfePluginLoad` in place of DllMain). `tfc_engine.c` maps the engine's interface (engine/tfe_api.h) onto the names co-op's code calls (Log, WriteCode, EntryDetour, QuestIface, CoreAddKexCmds ...). Co-op only acts when the tfcoop mod is enabled or the command line contains `-multiplayer`. It finds every game address by byte pattern first (`tfc_sigs.c`, patterns in `tfc_sigs.h` from `sigs/make_sigs.py`) and checks the code bytes before touching anything; if any address isn't found, co-op stays off. Logs to `Saved Games\Nightdive Studios\Thief Remastered\tfcoop_<pid>.log`.
   Build in a VS 2022 x64 prompt (`vcvars64.bat`):
   `ml64 /nologo /c /Fo tfc_stub.obj tfc_stub.asm`
-  `cl /nologo /O2 /W3 /LD dxgi_proxy.c tfc_stub.obj /Fe:dxgi.dll /link /NOLOGO`
+  `cl /nologo /O2 /W3 /LD /I engine tfcoop.c tfc_stub.obj /Fe:tfcoop.dll /link /NOLOGO` (and the engine: `cl /nologo /O2 /W3 /LD engine\tfe_main.c /Fe:dxgi.dll /link /NOLOGO`)
 - `probe/`: test-only DML and Squirrel (avatar archetypes, an on-screen and log probe, puppet experiments). Copied to `res\` during a run.
-- `coop_run.ps1 <tag> [menu] [probe] ...`: one full two-copy test on this PC. `menu` = session through the Co-op pages (client types the address); options `newgame`, `test=win` (client tries a quick save, host completes the mission), `next` (both continue into the next mission), `drop=client|host`, `endgame=client|host`, `menupause=client|host`, `joinonly`, `addr=<text>`, `fakemods` (mismatch). Backs up and checks `quick.sav`; removes the hidden slots 20/21. Starts the host through Steam, starts the client directly from the exe (needs a temporary `steam_appid.txt`), joins, loads the Quick Save on both (never File 1), walks each player, takes screenshots and prints both proxy logs. Removes `dxgi.dll`, `steam_appid.txt` and `res\` at the end.
+- `coop_run.ps1 <tag> [menu] [probe] ...`: one full two-copy test on this PC. `menu` = session through the Co-op pages (client types the address); options `newgame`, `test=win` (client tries a quick save, host completes the mission), `next` (both continue into the next mission), `drop=client|host`, `endgame=client|host`, `menupause=client|host`, `joinonly`, `addr=<text>`, `fakemods` (mismatch). Backs up and checks `quick.sav`; removes the hidden slots 20/21. Starts the host through Steam, starts the client directly from the exe (needs a temporary `steam_appid.txt`), joins, loads the Quick Save on both (never File 1), walks each player, takes screenshots and prints both proxy logs. Removes `dxgi.dll`, `tfengine\` (v54: `tfengine\plugins\tfcoop.dll`), `steam_appid.txt` and `res\` at the end.
 - `coop_run.ps1 <tag> probe manual`: same setup, then hands both windows to the user; ends when both are closed. The probe logs every door and loot change (client lines are relayed into the host's darkscript.log as `[COOP][remote]`).
 - `ghidra/`: headless Ghidra helpers (`gh.sh dec <exe> <out> <rva|name>...`, names file). Set `GH_PROJ` to use a project copy for parallel work.
 - `coop_drive.ps1 <tag> <test>`: fully driven test, no user input: starts a `manual test=<name>` session, waits for the placement, screenshots both, frobs with the right mouse button in one window (the harness refuses unless the game is in front and under the cursor), screenshots again, closes and prints the `[COOP]` log lines. Test `lever` moves a door-controlling switch in front of the players at the start spot.

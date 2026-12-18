@@ -1,6 +1,6 @@
 -- Taffer's Co-op: the Co-op page (menu/coop.rml).
 --
--- The page talks to the co-op proxy (dxgi.dll) with console commands (kex.execute "tfcoop_...") and reads
+-- The page talks to the co-op DLL (tfcoop.dll) with console commands (kex.execute "tfcoop_...") and reads
 -- the proxy's answers from local/tfcoop/state_<key>.lua about four times a second. Lua has no timers, so
 -- the poll is an animation that restarts itself (the same trick as base.kpf's dialog_saving.rml).
 -- The game's own net_host / net_client / net_leave run the actual game session.
@@ -171,7 +171,7 @@ local function status_tone(st)
     elseif st.phase == "left" then
         return "warn"
     end
-    -- the proxy's own sentences (tfc_session.c, tfc_tunnel.c, dxgi_proxy.c); something still works after a warning
+    -- the proxy's own sentences (tfc_session.c, tfc_tunnel.c, tfcoop.c); something still works after a warning
     local m = st.msg or ""
     local function has(t) return string.find(m, t, 1, true) ~= nil end
     if has("Steam didn't set up the game") or has("Steam couldn't set up the game") or has("Steam overlay is off")
@@ -1894,7 +1894,7 @@ function coop.refresh()
     local st = tfcoop.read_state()
 
     if st == nil then
-        -- no answer from the proxy: dxgi.dll missing, or not switched on
+        -- no answer from the proxy: dxgi.dll or tfcoop.dll missing, or not switched on
         apply_view(doc, "hub")
         local px = coop.ticks > 8 and tfcoop.read_proxy() or nil
         local note = notice_html()
@@ -1906,7 +1906,7 @@ function coop.refresh()
             set_html(doc, "coop_hublists", '<coop_help>' .. esc(px.why) .. '</coop_help>')
         elseif coop.ticks > 8 then
             set_status(doc, "Co-op isn't running.", "err")
-            set_html(doc, "coop_hublists", "<coop_help>Co-op files are missing. Put dxgi.dll next to Thief1Remastered.exe, enable Taffer's Co-op in Extras &gt; Mods, then restart the game.</coop_help>")
+            set_html(doc, "coop_hublists", "<coop_help>Co-op files are missing. Unpack the whole Taffer's Co-op download into the game folder (dxgi.dll next to Thief1Remastered.exe, tfcoop.dll in tfengine\\plugins), enable Taffer's Co-op in Extras &gt; Mods, then restart the game.</coop_help>")
         else
             hub_view(doc, nil)
             return

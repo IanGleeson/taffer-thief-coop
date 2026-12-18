@@ -30,10 +30,10 @@ Experimental. The current version is 0.15.0. Everything has been tested with two
 ## Installing
 
 1. Download `tfcoop-<version>.zip` from the [releases](https://github.com/IanGleeson/taffer-thief-coop/releases).
-2. Unpack it into the game folder, e.g. `...\steamapps\common\Thief The Dark Project Remastered\`. It adds `dxgi.dll` and a `local` folder next to `Thief1Remastered.exe`, and `tfcoop.kpf` and `tfengine.kpf` to the `mods` folder.
+2. Unpack it into the game folder, e.g. `...\steamapps\common\Thief The Dark Project Remastered\`. It adds `dxgi.dll` (Taffer's Engine), `tfengine\plugins\tfcoop.dll` (co-op) and a `local` folder next to `Thief1Remastered.exe`, and `tfcoop.kpf` and `tfengine.kpf` to the `mods` folder.
 3. Start the game, open Extras > Mods, select TFCOOP under Available Mods, click Add, do the same for TFENGINE (Taffer's Engine's shop and settings pages; co-op works without it), then Apply, and restart the game.
 
-To remove it, delete `dxgi.dll`, the `local` folder, `mods\tfcoop.kpf` and `mods\tfengine.kpf`.
+To remove co-op only, delete `tfengine\plugins\tfcoop.dll`, the `local` folder and `mods\tfcoop.kpf`. To remove Taffer's Engine too, delete `dxgi.dll`, the `tfengine` folder and `mods\tfengine.kpf`.
 
 ## Playing
 
@@ -44,21 +44,21 @@ Every player opens main menu > Co-op.
 
 The host's Settings (Max players) set how many players a game takes, the host included: 2, 3 or 4 (4 at first). During a mission the host can also load a save, quick load or restart, and the other players' games follow. A player can also join a mission that is already running, for example after their game crashed: the host is asked first (Esc opens the question), then the host's game saves the mission and loads it again for everyone, and the new player starts next to the host. The host can change this in Settings to let players straight in, or to keep them out until the mission is over. Only the host can save. To carry on another day, the host opens the lobby, the others join, and the host loads the last save and presses Start. The player README in the download ([tfcoop/README.txt](tfcoop/README.txt)) has the details: the settings, connecting without Steam, and what happens when someone leaves.
 
-## About dxgi.dll
+## About dxgi.dll and tfcoop.dll
 
-The download puts a file called `dxgi.dll` in the game folder, which Windows loads into the game in place of its own `dxgi.dll`. It's worth knowing what it does before you install it.
+The download puts a file called `dxgi.dll` in the game folder, which Windows loads into the game in place of its own `dxgi.dll`. That is [Taffer's Engine](https://github.com/IanGleeson/taffer-thief-engine), and it loads co-op's own program, `tfcoop.dll`, from `tfengine\plugins`. It's worth knowing what they do before you install them.
 
-- The Remastered game still contains the original engine's network code, switched off. `dxgi.dll` switches it back on and adds what Thief never had: starting a session from the menu, sending the host's save to the other players, and keeping the games running when one player opens a menu or leaves.
-- It passes everything Windows expects from `dxgi.dll` on to the system's own copy, so the game's graphics work as before.
-- It changes the game only in memory while the game runs, never the game's files. It writes its own files only: logs (`tfcoop_<number>.log`), settings (`tfengine.txt` among them) and other working files, and the received copy of the host's save (a hidden save slot, `saves\game0020.sav`) in the game's Saved Games folder, the Co-op page's state in `local\tfcoop`, and the engine settings page's state in `tfengine`.
-- With co-op enabled or not, it also fixes some of the game's own problems and adds a few things every player gets:
+- The Remastered game still contains the original engine's network code, switched off. `tfcoop.dll` switches it back on and adds what Thief never had: starting a session from the menu, sending the host's save to the other players, and keeping the games running when one player opens a menu or leaves.
+- `dxgi.dll` passes everything Windows expects from it on to the system's own copy, so the game's graphics work as before.
+- They change the game only in memory while the game runs, never the game's files. They write their own files only: logs (`tfcoop_<number>.log`, `tfengine_<number>.log`), settings (`tfengine.txt` among them) and other working files, and the received copy of the host's save (a hidden save slot, `saves\game0020.sav`) in the game's Saved Games folder, the Co-op page's state in `local\tfcoop`, and the engine settings page's state in `tfengine`.
+- With co-op enabled or not, Taffer's Engine also fixes some of the game's own problems and adds a few things every player gets:
   - Extras > Mods shows each mod's picture (the game shows its default picture for every mod in the mods folder).
   - Removing a script overlay item, such as a mod's HUD icon, no longer blanks or swaps the picture of another.
   - Shop rows scrolled into view with the mouse wheel get their item pictures.
   - The shop's lists are sorted by type, then in the order the campaign first offers each item.
   - With the small mod Taffer's Engine (`tfengine.kpf`) enabled: Taffer's Economy's saved gold and the fence's cuts in boxes beside Cash, a ribbon on Black Market offers, and a settings page under Extras > Taffer's Engine. Without it, the same settings are in `tfengine.txt`.
 - With a game version it doesn't recognise, co-op stays off, and so does each of those fixes whose code has moved; the settings page's Engine tab shows which ones are on.
-- All of its source is open, and you can build it yourself; see [Building](#building). The engine part is [Taffer's Engine](https://github.com/IanGleeson/taffer-thief-engine), in its own repository (the `engine/` folder here); co-op's own code is `dxgi_proxy.c` and the `tfc_*.c` files.
+- All of the source is open, and you can build both yourself; see [Building](#building). Taffer's Engine is in its own repository (the `engine/` folder here); co-op's own code is `tfcoop.c` and the `tfc_*.c` files.
 
 ## Known limitations
 
@@ -71,16 +71,18 @@ The download puts a file called `dxgi.dll` in the game folder, which Windows loa
 ## Building
 
 - Clone with `git clone --recurse-submodules` (or run `git submodule update --init` after cloning): the engine is the submodule `engine/`.
-- The proxy, in a Visual Studio 2022 x64 prompt (`vcvars64.bat`):
-  `ml64 /nologo /c /Fo tfc_stub.obj tfc_stub.asm`, then
-  `cl /nologo /O2 /W3 /LD dxgi_proxy.c tfc_stub.obj /Fe:dxgi.dll /link /NOLOGO`
+- In a Visual Studio 2022 x64 prompt (`vcvars64.bat`):
+  - co-op: `ml64 /nologo /c /Fo tfc_stub.obj tfc_stub.asm`, then
+    `cl /nologo /O2 /W3 /LD /I engine tfcoop.c tfc_stub.obj /Fe:tfcoop.dll /link /NOLOGO`
+  - the engine: `cl /nologo /O2 /W3 /LD engine\tfe_main.c /Fe:dxgi.dll /link /NOLOGO`
+- Co-op is a plugin of Taffer's Engine (`engine/tfe_api.h`, `engine/docs/plugins.md`): `tfc_engine.c` maps the engine's interface onto the names co-op's code calls.
 - The download: `python -I package.py` writes `dist/tfcoop-<version>.zip` (it uses `build.py` from [taffer-thief-mods](https://github.com/IanGleeson/taffer-thief-mods)).
 - After a game update: the engine's addresses are remade in its repository; co-op's with the same tool and its own list: `python -I engine/sigs/make_sigs.py <old build dir> <new build dir> --write --list <full path of sigs/sigs.txt> --out tfc_sigs.h --prefix SIG`. `sigs/test_sigs.c` checks both tables against a build offline.
 
 ## Development
 
 - [docs/devlog.md](docs/devlog.md): the development log. Every version, how it was tested, what was found on the way, the files in this repository, and the lessons learned.
-- [engine/](https://github.com/IanGleeson/taffer-thief-engine): Taffer's Engine (submodule): the engine's code, its address table, and its mod `tfengine.kpf` (the shop page, the settings page, the Extras link).
+- [engine/](https://github.com/IanGleeson/taffer-thief-engine): Taffer's Engine (submodule): the engine's code and plugin interface, its address table, and its mod `tfengine.kpf` (the shop page, the settings page, the Extras link).
 - [analysis/](analysis/): notes on single topics (the network timing, pickups, the other players' animations, climbing, the menu, four players).
 - `coop_run.ps1` (two copies) and `mpn_run.ps1` (three or four) with `tools/tg.ps1`: the test runs, copies of the game on one PC driven by script.
 

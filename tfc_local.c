@@ -1,4 +1,4 @@
-// tfc_local.c: co-op's menu folder (v53: moved from tfe_fixes.c - only co-op uses it). #included by dxgi_proxy.c.
+// tfc_local.c: co-op's menu folder (v53: moved from tfe_fixes.c - only co-op uses it). #included by tfcoop.c.
 
 // --- the menu folder (v9, v46: out of co-op's start-up) ---------------------------------------------------------
 // The engine mounts <game>\local only with -local; the jump past the mount (RVA_LOCAL_CHECK) becomes a nop. Only when

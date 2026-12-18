@@ -102,6 +102,7 @@ if (Get-Process -Name Thief1Remastered -ErrorAction SilentlyContinue) { "Thief a
 if (Test-Path "$G\res") { "res\ already exists - abort (the run stages the tfcoop package there)"; exit 1 }
 if (Test-Path "$G\local") { "local\ already exists - abort (the run installs the co-op menu there)"; exit 1 }
 Copy-Item "$SRC\mods-src\_coop\dxgi.dll" "$G\dxgi.dll" -Force
+New-Item -ItemType Directory "$G\tfengine\plugins" -Force | Out-Null; Copy-Item "$SRC\mods-src\_coop\tfcoop.dll" "$G\tfengine\plugins\tfcoop.dll" -Force   # v54: dxgi.dll = Taffer's Engine, co-op = its plugin
 [System.IO.File]::WriteAllText("$G\steam_appid.txt", "4200960")
 Remove-Item "$SG\tfcoop_*.log" -ErrorAction SilentlyContinue
 Remove-Item "$SG\tfcoop_last.txt", "$SG\tfcoop_recent.txt" -ErrorAction SilentlyContinue   # empty address field: the run types it

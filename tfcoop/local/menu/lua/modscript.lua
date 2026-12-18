@@ -1,5 +1,5 @@
 -- Taffer's Co-op: menu hook.
--- base.kpf's menu/lua/modscript.lua is empty ("Mods can override this file"); the co-op proxy (dxgi.dll)
+-- base.kpf's menu/lua/modscript.lua is empty ("Mods can override this file"); the co-op DLL (tfcoop.dll)
 -- mounts <game>\local so this copy replaces it. main.rml, main_extras.rml and tpl_dialog.rml load it,
 -- so everything here must cope with running many times.
 

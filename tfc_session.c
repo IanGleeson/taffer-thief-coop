@@ -1,4 +1,4 @@
-// tfc_session.c: co-op session control channel (proxy v10). #included by dxgi_proxy.c (one translation unit).
+// tfc_session.c: co-op session control channel (proxy v10). #included by tfcoop.c (one translation unit).
 //
 // Thief has no "host tells the clients what to load" message (System Shock 2's StartGame/LoadGame/NetSaveData
 // are missing), and the menu's Lua has no network API. So the proxy runs a small TCP channel of its own on
@@ -6,7 +6,7 @@
 //   - handshake: protocol, game build and mod list must match, or both sides are told why not; player names;
 //   - start: the host sends the chosen save; the client stores it in the hidden co-op slot 20
 //     (saves\game0020.sav, outside the 16 slots the menu lists) and answers READY, then both menus load.
-//     A fresh mission start on the host is saved to slot 21 and relayed the same way (dxgi_proxy.c);
+//     A fresh mission start on the host is saved to slot 21 and relayed the same way (tfcoop.c);
 //   - ping/pong (latency), each side's state (in a mission / in the game menu / Co-op page open), what is being
 //     played, the host's death settings, mission end;
 //   - partner left: BYE, a closed connection or 15 s of silence.
@@ -15,7 +15,7 @@
 // a partner who joins that way reaches us through Steam's networking, and the tunnel hands this thread an
 // ordinary loopback socket for the same control channel.
 //
-// The menu talks to us with Kex console commands (registered in dxgi_proxy.c):
+// The menu talks to us with Kex console commands (registered in tfcoop.c):
 //   tfcoop_ui <key>      the co-op page's id; we write our state to local\tfcoop\state_<key>.lua, which the
 //                        page reads with dofile about four times a second
 //   tfcoop_page 0|1      the page was hidden / shown (the partner sees "on the Co-op page")
@@ -203,7 +203,7 @@ static struct {
 } S;
 
 static char g_savedGames[MAX_PATH];   // ...\Saved Games\Nightdive Studios\Thief Remastered
-// (the game folder is the engine layer's g_gameDir, set by EngineInit in DllMain before any co-op thread starts; v46: co-op
+// (the game folder is g_gameDir, set from the engine's interface at load (tfc_engine.c) before any co-op thread starts; v46: co-op
 // had a second definition here, the same object in this one-file build, and rewrote it from the session thread)
 
 static void SesLock(void) { EnterCriticalSection(&g_sesCs); }
@@ -469,7 +469,7 @@ static void BmSeedWrite(unsigned seed)
 // --- paths and files ---------------------------------------------------------------------------------
 static void SesPaths(void)
 {
-    strcpy_s(g_savedGames, sizeof g_savedGames, SaveDir());   // v21: the folder Windows reports (tfe_core.c)
+    strcpy_s(g_savedGames, sizeof g_savedGames, SaveDir());   // v21: the folder Windows reports (the engine's api->saveDir)
 }
 
 static int ReadWholeFile(const char *path, char **data, DWORD *size)

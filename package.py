@@ -1,11 +1,12 @@
 """Build the Taffer's Co-op download: mods-src/_coop/dist/tfcoop-<version>.zip
 
 The zip mirrors the game folder, so players unpack it straight into it:
-    dxgi.dll            the co-op proxy (switches itself on when the mod is enabled)
-    local/menu/...      the Co-op page (the proxy mounts <game>/local)
+    dxgi.dll            Taffer's Engine (built from engine/, the submodule; v54)
+    tfengine/plugins/tfcoop.dll   Taffer's Co-op, a plugin of the engine (switches itself on when the mod is enabled)
+    local/menu/...      the Co-op page (tfcoop.dll mounts <game>/local)
     mods/tfcoop.kpf     scripts and data (enable in Extras > Mods)
     mods/tfengine.kpf   Taffer's Engine's menu pages (engine/tfengine, as its own package.py builds it; enable TFENGINE)
-    Taffer's Co-op README.txt
+    Taffer's Co-op README.txt, Taffer's Engine README.txt
 
 Nothing is written to the game folder. Run: python -I mods-src/_coop/package.py
 """
@@ -57,13 +58,24 @@ def main():
     checked()
     info = json.load(open(os.path.join(ROOT, 'modinfo.json'), encoding='utf-8'))
     dll = os.path.join(HERE, 'dxgi.dll')
-    if not os.path.exists(dll):
-        sys.exit('dxgi.dll missing: build it first (README.md, Building)')
+    plugin = os.path.join(HERE, 'tfcoop.dll')
+    for f in (dll, plugin):
+        if not os.path.exists(f):
+            sys.exit(f'{os.path.basename(f)} missing: build it first (README.md, Building)')
+    # v54: the version tfcoop.dll reports (COOP_VERSION_TEXT) has to be modinfo.json's
+    src = open(os.path.join(HERE, 'tfcoop.c'), encoding='utf-8').read()
+    import re
+    m = re.search(r'#define COOP_VERSION_TEXT "([^"]+)"', src)
+    if not m or m.group(1) != info['version']:
+        sys.exit(f"tfcoop.c COOP_VERSION_TEXT {m.group(1) if m else '?'} != modinfo.json {info['version']}")
+    if os.path.getmtime(plugin) < os.path.getmtime(os.path.join(HERE, 'tfcoop.c')):
+        sys.exit('tfcoop.dll is older than tfcoop.c: build it again')
     out_dir = os.path.join(HERE, 'dist')
     os.makedirs(out_dir, exist_ok=True)
     out = os.path.join(out_dir, f"tfcoop-{info['version']}.zip")
     with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
         z.write(dll, 'dxgi.dll')
+        z.write(plugin, 'tfengine/plugins/tfcoop.dll')
         local = os.path.join(ROOT, 'local')
         for dirpath, _, files in os.walk(local):
             for f in sorted(files):
@@ -72,6 +84,7 @@ def main():
         z.writestr(zipfile.ZipInfo('mods/tfcoop.kpf', date_time=DATE), kpf_bytes())
         z.writestr(zipfile.ZipInfo('mods/tfengine.kpf', date_time=DATE), engine_kpf_bytes())   # v53: Taffer's Engine's pages
         z.write(os.path.join(ROOT, 'README.txt'), "Taffer's Co-op README.txt")
+        z.write(os.path.join(HERE, 'engine', 'tfengine', 'README.txt'), "Taffer's Engine README.txt")
     with zipfile.ZipFile(out) as z:
         assert z.testzip() is None
         names = z.namelist()

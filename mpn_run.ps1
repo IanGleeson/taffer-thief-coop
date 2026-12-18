@@ -91,6 +91,7 @@ $TS = "$SG\saves\game0005.sav"; $TSB = "$Q\game0005.sav.$tag.bak"; Copy-Item $TS
 $QS = "$SG\saves\quick.sav"; $QSB = "$Q\quick.sav.$tag.bak"; $hadQs = Test-Path $QS; if ($hadQs) { Copy-Item $QS $QSB -Force; $qsHash = (Get-FileHash $QS).Hash }
 $GEAR = "$SG\tfcoop_gear_5.txt"; $GEARB = "$Q\tfcoop_gear_5.$tag.bak"; $hadGear = Test-Path $GEAR; if ($hadGear) { Copy-Item $GEAR $GEARB -Force }
 Copy-Item "$SRC\mods-src\_coop\dxgi.dll" "$G\dxgi.dll" -Force
+New-Item -ItemType Directory "$G\tfengine\plugins" -Force | Out-Null; Copy-Item "$SRC\mods-src\_coop\tfcoop.dll" "$G\tfengine\plugins\tfcoop.dll" -Force   # v54: dxgi.dll = Taffer's Engine, co-op = its plugin
 [System.IO.File]::WriteAllText("$G\steam_appid.txt", "4200960")
 & python -I "$SRC\mods-src\build.py" stage _coop/tfcoop "$G\res" | Out-Null
 & python -I -c "import sys; sys.path.insert(0, sys.argv[1]); import build; open(sys.argv[3], 'wb').write(build.content(sys.argv[2]))" "$SRC\mods-src" "$SRC\mods-src\_coop\tests\zz_coop_tests.nut" "$G\res\sq_scripts\zz_coop_tests.nut"
@@ -333,7 +334,7 @@ try {
   if (Test-Path "$SG\darkscript.log") { Copy-Item "$SG\darkscript.log" "$Q\$tag`_darkscript.log" -Force }
   if ($hadCfg) { Copy-Item $CFGB $CFG -Force } else { Remove-Item $CFG -Force -ErrorAction SilentlyContinue }
   Remove-Item "$G\steam_appid.txt", "$G\dxgi.dll" -Force -ErrorAction SilentlyContinue
-  Remove-Item "$G\res" -Recurse -Force -ErrorAction SilentlyContinue
+  Remove-Item "$G\res", "$G\tfengine" -Recurse -Force -ErrorAction SilentlyContinue   # v54: tfengine\plugins\tfcoop.dll
   if ($menu) { Remove-Item "$G\local" -Recurse -Force -ErrorAction SilentlyContinue; Remove-Item "$SG\tfcoop_recent.txt" -Force -ErrorAction SilentlyContinue }
   Remove-Item "$SG\tfcoop_testlink.txt" -Force -ErrorAction SilentlyContinue
   Remove-Item "$SG\saves\game0020.sav", "$SG\saves\game0021.sav", "$SG\tfcoop_kit*.txt" -Force -ErrorAction SilentlyContinue

@@ -553,7 +553,7 @@ static void __cdecl CmdModPlan(const char *arg)
     if (arg) sscanf_s(arg, "%15s %23s", step, (unsigned)sizeof step, nonce, (unsigned)sizeof nonce);
     for (char *c = nonce; *c; c++) if (!isalnum((unsigned char)*c)) *c = '_';
     g_mgPlan[0] = 0; g_mgAt = 0;
-    if (!g_savedGames[0] || !g_gameDir[0]) { MgPlanOut(nonce, step, 0, "the co-op files aren't ready yet"); return; }   // (the session thread sets g_savedGames; g_gameDir: EngineInit)
+    if (!g_savedGames[0] || !g_gameDir[0]) { MgPlanOut(nonce, step, 0, "the co-op files aren't ready yet"); return; }   // (the session thread sets g_savedGames; g_gameDir: at load, tfc_engine.c)
     static char line[TFC_MODPATH_MAX], swap[sizeof S.modSwap], target[sizeof S.modTarget], tl[TFC_MODPATH_MAX];
     int lineOk = MgCurrentLine(line, sizeof line);
     SesLock(); strcpy_s(swap, sizeof swap, S.modSwap); strcpy_s(target, sizeof target, S.modTarget); SesUnlock();

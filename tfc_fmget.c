@@ -407,7 +407,7 @@ static void __cdecl CmdFmGet(void)
 // root's first byte is 0 for the call, so only the plain lookup runs and local\ wins as it does with no fan mission;
 // everything else, the campaign's own files included, goes through unchanged. Research: scratchpad lookup_re.md.
 typedef uintptr_t (*RmlOpenFn)(void *self, const void *path);
-static RmlOpenFn g_rmlOpen;
+static RmlOpenFn volatile g_rmlOpen;
 
 static int OursLocal(const char *p, size_t n)   // a file of the co-op menu (<game>\local\<path>)
 {
@@ -438,15 +438,11 @@ static uintptr_t RmlOpenWrap(void *self, const void *str)   // game thread (RmlU
 
 static int MenuOpenHook(void)   // start-up, once the addresses are known
 {
-    void **slot = (void **)(g_img + RVA_RMLFILE_VT + 8);
-    IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(g_img + ((IMAGE_DOS_HEADER *)g_img)->e_lfanew);
-    unsigned char *fn = (unsigned char *)*slot;
-    if (fn < g_img || fn >= g_img + nt->OptionalHeader.SizeOfImage) { Log("start-up: the RmlUi file interface isn't as expected - a fan mission's menu files may hide the co-op menu's"); return 0; }
-    DWORD old;
-    if (!VirtualProtect(slot, sizeof *slot, PAGE_READWRITE, &old)) { Log("start-up: ERROR the RmlUi file interface can't be changed (%lu)", GetLastError()); return 0; }
-    g_rmlOpen = (RmlOpenFn)fn;
-    *slot = (void *)RmlOpenWrap;
-    VirtualProtect(slot, sizeof *slot, old, &old);
+    // v54: the engine's shared slot (api->HookSlot): the engine's own menu-file hook went in first and runs after this one
+    if (!g_api->HookSlot(g_self, (void **)(g_img + RVA_RMLFILE_VT + 8), (void *)RmlOpenWrap, (void *volatile *)&g_rmlOpen, "co-op menu files (RmlUi Open)")) {
+        Log("start-up: the RmlUi file interface can't be hooked - a fan mission's menu files may hide the co-op menu's");
+        return 0;
+    }
     Log("start-up: the co-op menu's files win over a fan mission's (RmlUi Open hooked)");
     return 1;
 }

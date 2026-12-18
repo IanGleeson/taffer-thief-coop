@@ -1,4 +1,4 @@
-TAFFER'S CO-OP  0.15.0  (experimental)
+TAFFER'S CO-OP  0.16.0  (experimental)
 =====================================
 
 WHAT IT DOES
@@ -11,7 +11,7 @@ WHAT IT DOES
   on every screen.
 
   The game's own network code (left in the Remastered build but switched
-  off) does the work. A small program, dxgi.dll, switches it back on and
+  off) does the work. A small program, tfcoop.dll, switches it back on and
   fills in the parts Thief never had: starting a session from the menu,
   sending the host's save to the other players, and keeping the games
   going when one player opens a menu or leaves.
@@ -254,24 +254,28 @@ KNOWN LIMITATIONS
 INSTALLING
   Unpack the download into the game folder, e.g.
     ...\steamapps\common\Thief The Dark Project Remastered\
-  It adds dxgi.dll and a "local" folder next to Thief1Remastered.exe, and
-  tfcoop.kpf and tfengine.kpf to the "mods" folder. Then start the game,
-  open Extras > Mods, select TFCOOP under Available Mods, click Add, do the
-  same for TFENGINE (Taffer's Engine's shop and settings pages; co-op works
-  without it), then Apply, and restart the game.
+  It adds dxgi.dll (Taffer's Engine, which loads tfcoop.dll), the folders
+  "tfengine" (tfengine\plugins\tfcoop.dll) and "local" next to
+  Thief1Remastered.exe, and tfcoop.kpf and tfengine.kpf to the "mods"
+  folder. Unpack over an older version: its dxgi.dll is replaced. Then
+  start the game, open Extras > Mods, select TFCOOP under Available Mods,
+  click Add, do the same for TFENGINE (Taffer's Engine's shop and settings
+  pages; co-op works without it), then Apply, and restart the game.
 
-  Removing: delete dxgi.dll, the "local" folder, mods\tfcoop.kpf and
-  mods\tfengine.kpf.
+  Removing co-op only: delete tfengine\plugins\tfcoop.dll, the "local"
+  folder and mods\tfcoop.kpf. Removing Taffer's Engine too: delete
+  dxgi.dll, the "tfengine" folder and mods\tfengine.kpf.
 
-  With co-op enabled or not, dxgi.dll also fixes a few of the game's own
-  problems: Extras > Mods shows each mod's picture (the game shows its
-  default picture for every mod in the mods folder), removing a mod's HUD
-  icon no longer blanks the picture of another, and shop rows scrolled in
-  with the mouse wheel get their pictures. It also sorts the shop's lists
-  by type; to keep the game's own order, put shopSort=0 in tfengine.txt in
-  the folder named under Logs below. With a game version it doesn't
-  recognise, co-op stays off, and so does each fix whose code has moved.
+  With co-op enabled or not, Taffer's Engine also fixes a few of the
+  game's own problems: Extras > Mods shows each mod's picture (the game
+  shows its default picture for every mod in the mods folder), removing a
+  mod's HUD icon no longer blanks the picture of another, and shop rows
+  scrolled in with the mouse wheel get their pictures. It also sorts the
+  shop's lists by type; to keep the game's own order, put shopSort=0 in
+  tfengine.txt in the folder named under Logs below. With a game version
+  it doesn't recognise, co-op stays off, and so does each fix whose code
+  has moved.
 
   Logs: %USERPROFILE%\Saved Games\Nightdive Studios\Thief Remastered\
-  tfcoop_<number>.log (one per game start, older than three days are
-  deleted).
+  tfcoop_<number>.log for co-op and tfengine_<number>.log for Taffer's
+  Engine (one per game start, older than three days are deleted).
