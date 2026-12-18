@@ -3,6 +3,7 @@
 # name  old_rva  [module]  [hint]   - module: exe (default) or m05 (miss05-windows-x86_64.dll)
 # v41: name  value  [module]  @site...  - a structure offset: value = the field offset in 1.1.7314, each site an instruction
 # there whose disp8/disp32 (or imm32) is it; the proxy reads the offset out of the game's code (make_sigs.py off_sig).
+# v53: the engine's own entries are in tfe_sigs.txt (Taffer's Engine); co-op reads those through the engine.
 RVA_LIMIT_BYTE             0x14AA8C4  exe  # session object (RVA 0x14AA870) + 0x54
 RVA_LIMIT_CHECK            0x0169213  exe  # movzx ecx, byte ptr [rip+...] -> the limit byte
 RVA_REMOTE_INGAME          0xF722A18  exe  # remote players in game mode ("GameMode" net messages)
@@ -33,11 +34,6 @@ RVA_LOOP_SITE              0x099B1EB  exe
 RVA_LOOP_RESUME            0x099B1F5  exe
 RVA_END_MISSION            0x0438550  exe
 RVA_FN_SETPLAYERMODE       0x01A1DB0  exe  # void SetPlayerMode(int mode): 0 stand ... 7 dead
-RVA_CMD_SETS               0x19C4C98  exe  # int: number of registered command arrays (max 0x100)
-RVA_CMD_TABLE              0x19E4490  exe  # command array pointers
-RVA_CMD_COUNTS             0x19E4C90  exe  # int per array: number of commands in it
-RVA_SERVICE_MGR            0xF6F5200  exe  # service manager*: vtable[0] = QueryInterface(iid, &out), 0 = ok
-RVA_IID_QUESTDATA          0x0C8DA88  exe  # the quest-data interface the metagame asks for MISSION_COMPLETE
 RVA_PHYS_MODELS            0x19D10BC  exe  # hash set obj -> physics model
 RVA_FN_HASHLOOKUP          0x0040210  exe  # HashSet_Lookup(set, out {?, node**}, key)
 RVA_NETMSG_QUESSET         0x0F697F0  exe
@@ -48,13 +44,9 @@ RVA_LOADOUT_START          0xF720100  exe
 RVA_LOADOUT_FRONT          0xF720104  exe
 RVA_LOADOUT_CART           0xF720108  exe
 RVA_LOADOUT_COUNT          0xF720128  exe
-RVA_LOADOUT_DIRTY          0xF720138  exe
 RVA_FN_LOADOUT_CLEAR       0x02ADC40  exe
-RVA_FN_LOADOUT_LIST        0x02B07A0  exe
 RVA_IID_OBJSYS             0x0C8F168  exe  # object system: vt+0x30 Destroy(obj)
 RVA_IID_CONTAINSYS         0x0C8ECC8  exe  # contain system: vt+0xC0 iterate(container) -> int[] { done, ?, ?, obj }, +0xE0 next, +0xE8 end
-RVA_KEX_CONSOLE_FN         0x013E0F0  exe
-RVA_KEX_ARGS_PTR           0x19C4E40  exe
 RVA_ACH_UNLOCK             0x02631C0  exe  # Unlock(this, const char *name, int user)
 RVA_ACH_PROGRESS           0x0263870  exe  # SetProgress(this, const char *name, int cur, int max, int user)
 RVA_ACH_INCSTAT            0x0263690  exe  # IncrementAchievementStat(this, const char *stat, const char *ach, int inc, int max, int user)
@@ -90,15 +82,6 @@ RVA_GHOST_RECV             0x0191FD0  exe
 RVA_GHOST_RECV_BODY        0x0191FD8  exe
 RVA_GHOST_REMOTE_HASH      0x19C61D0  exe
 RVA_ACK_COMPARE            0x010ED19  exe
-RVA_ZIP_LOAD               0x049CC40  exe
-RVA_RML_LOADTEX            0x05B0B20  exe
-RVA_OVL_DESTROY_ZERO       0x0450DAE  exe  # v47 engine: overlay Destroy (cDarkOverlayScrSrv slot 14) - mov [rdi+rsi+40h],rax, the last store of the slot zero-fill
-RVA_FN_SHOP_ICON_CLAIM     0x0423070  exe  # v48 engine: shop icon slot claim (row info in rcx: +0x24 item, +0x28 container)
-RVA_SHOP_ICON_SLOTS        0x19D0310  exe  # v48 engine: the 30 shop icon slots, 0x38 each (+0x2C item, +0x30 container)
-RVA_FN_LOADOUT_ADD         0x02AE170  exe  # v49 engine: appends a row record (0x58 bytes) to shop list <kind>
-RVA_LOADOUT_LISTS          0x14AD2C0  exe  # v49 engine: the 3 shop lists (std::vector of 0x58-byte rows): 0 starting gear, 1 cart, 2 wares
-RVA_OBJSRV_PTR             0xF720218  exe  # v49 engine: the object script service (Object.*): vt+0x60 Named, vt+0x80 InheritsFrom
-RVA_SQ_INHERITS_CALL       0x02EB3C8  exe  # v49 engine: in the Squirrel Object.InheritsFrom thunk: mov rcx,[service] ... call [rax+80h]
 RVA_FX_DISPATCH            0x03A1350  exe  # (reaction table, effect index, event, params)
 RVA_DMG_FILTER             0x044A730  exe  # (victim, culprit, int *damage) -> 1 = handled
 RVA_DMG_NETRECV            0x044A690  exe  # "Damage By Local Object" handler (victim, culprit, damage)
@@ -121,7 +104,6 @@ RVA_ACH_MAIN               0x0386320  exe  # vtable +0x38: 1 in The Dark Project
 RVA_CURRENT_FM             0x19E52C0  exe  # char[256]: the active fan mission (SetCurrentFM 0x4A2F50, modmanager.cpp); "" = the original campaign, "workshop:<id>" for a Workshop one
 RVA_MENU_RELOAD           0x1938EBF  exe  # byte: 1 = the Options module's per-frame update (kexShock2RmlModuleOptions vt+0x40, 0x29B470) reloads every menu document next frame, as for a language change, and clears it
 RVA_FM_ROOT                0x19E53C0  exe  # char[0x204]: the active fan mission's file root (SetCurrentFM): "fms/x.kpf" from -fm, "kpf:/fms/<stem>" after a runtime load
-RVA_RMLFILE_VT             0x0C6ED38  exe  # kexShock2RmlFileInterface vtable: +0x08 Open(this, const std::string &path) 0x1EE1A0 tries "<root minus kpf:/>/<path>" first
 RVA_THROW_OBJ              0x041F280  exe  # bool (thrower, obj, float force): place a carried object in front of the thrower
 RVA_DROP_FORCE             0x0DAC010  exe  # float: the Drop key's force
 RVA_FROB_SEND              0x0460A20  exe
@@ -164,8 +146,6 @@ OFF_PMODE_MODE             0x24   exe  @0x01A1DEA   # SetPlayerMode 0x1A1DB0: mo
 OFF_PMODE_FADESTART        0x40   exe  @0x05707F1   # the renderer's death fade (0x570677): (simTime - [pm+40h]) ...
 OFF_PMODE_FADERATE         0x44   exe  @0x05707D7   # ... * [pm+44h]
 # Kex console (RVA_KEX_CONSOLE_FN): command list
-OFF_KEX_HEAD               0x10040 exe @0x0140391   # 0x140180: a command appended (head when empty ...)
-OFF_KEX_TAIL               0x10048 exe @0x01403A8   # ... and tail)
 # physics model (RVA_PHYS_MODELS): what the death routine 0x1A2DF0 collapses
 OFF_PHYS_SUBCOUNT          0x1C   exe  @0x01A2E8E
 OFF_PHYS_SUBPOS            0x11C  exe  @0x01A2E54

@@ -255,11 +255,13 @@ INSTALLING
   Unpack the download into the game folder, e.g.
     ...\steamapps\common\Thief The Dark Project Remastered\
   It adds dxgi.dll and a "local" folder next to Thief1Remastered.exe, and
-  tfcoop.kpf to the "mods" folder. Then start the game, open Extras > Mods,
-  select TFCOOP under Available Mods, click Add, then Apply, and restart
-  the game.
+  tfcoop.kpf and tfengine.kpf to the "mods" folder. Then start the game,
+  open Extras > Mods, select TFCOOP under Available Mods, click Add, do the
+  same for TFENGINE (Taffer's Engine's shop and settings pages; co-op works
+  without it), then Apply, and restart the game.
 
-  Removing: delete dxgi.dll, the "local" folder and mods\tfcoop.kpf.
+  Removing: delete dxgi.dll, the "local" folder, mods\tfcoop.kpf and
+  mods\tfengine.kpf.
 
   With co-op enabled or not, dxgi.dll also fixes a few of the game's own
   problems: Extras > Mods shows each mod's picture (the game shows its

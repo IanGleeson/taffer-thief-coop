@@ -4,6 +4,7 @@ The zip mirrors the game folder, so players unpack it straight into it:
     dxgi.dll            the co-op proxy (switches itself on when the mod is enabled)
     local/menu/...      the Co-op page (the proxy mounts <game>/local)
     mods/tfcoop.kpf     scripts and data (enable in Extras > Mods)
+    mods/tfengine.kpf   Taffer's Engine's menu pages (engine/tfengine, as its own package.py builds it; enable TFENGINE)
     Taffer's Co-op README.txt
 
 Nothing is written to the game folder. Run: python -I mods-src/_coop/package.py
@@ -37,6 +38,15 @@ def kpf_bytes():
     return buf.getvalue()
 
 
+def engine_kpf_bytes():
+    """tfengine.kpf from the submodule (engine/package.py's kpf_bytes: art_src/ left out, fixed order and date)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('engine_package', os.path.join(HERE, 'engine', 'package.py'))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.kpf_bytes()
+
+
 def checked():
     """build.py check for tfcoop (syntax, versions, defaults): nothing is written if it fails."""
     if build.check([PKG]):
@@ -60,6 +70,7 @@ def main():
                 ap = os.path.join(dirpath, f)
                 z.write(ap, os.path.relpath(ap, ROOT).replace(os.sep, '/'))
         z.writestr(zipfile.ZipInfo('mods/tfcoop.kpf', date_time=DATE), kpf_bytes())
+        z.writestr(zipfile.ZipInfo('mods/tfengine.kpf', date_time=DATE), engine_kpf_bytes())   # v53: Taffer's Engine's pages
         z.write(os.path.join(ROOT, 'README.txt'), "Taffer's Co-op README.txt")
     with zipfile.ZipFile(out) as z:
         assert z.testzip() is None

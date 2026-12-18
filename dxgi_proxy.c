@@ -55,11 +55,14 @@
 #include <tlhelp32.h>
 #include <stdlib.h>
 #include <stddef.h>   // v30: offsetof
-#include "tfc_sigs.h"   // v26: game addresses by byte pattern (sigs/make_sigs.py)
+#define COOP_PROXY_VERSION 53   // v53: co-op's own proxy number (the engine has its own version, TFE_VERSION)
+#include "tfc_sigs.h"   // v26: co-op's game addresses by byte pattern (sigs/make_sigs.py, sigs/sigs.txt; v53: the engine's are in tfe_sigs.h)
 #pragma comment(lib, "advapi32.lib")
 
-#include "tfe_core.c"    // v46: the engine layer (log, addresses, code patches, services, commands)
-#include "tfe_fixes.c"   // v46: engine features that aren't co-op's (Mods-page pictures, menu folder)
+#include "engine/tfe_core.c"    // v46: the engine layer (v53: Taffer's Engine, the submodule engine/ = taffer-thief-engine) (log, addresses, code patches, services, commands)
+#include "engine/tfe_fixes.c"   // v46: engine features that aren't co-op's
+#include "tfc_sigs.c"    // v53: co-op's address table on the engine's resolver, SigsExe (co-op's verdict)
+#include "tfc_local.c"   // v53: the <game>\local menu folder (MenuFolderMount, out of tfe_fixes.c)
 
 // v40: the join check is "players < limit" with the host counted (decompiled, devlog v21); System Shock 2 writes its 4
 // for four players in all. 4-player research (phase 0, 15 December 2026): 4 players plus one slot of slack (a player
@@ -4009,7 +4012,7 @@ static void CoopStart(int viaArg, int viaMod)
     OpenLog();
     g_verbose = viaArg || FlagFile("tfcoop_debug.txt");   // v19: before the first lines (the log limit reads it)
     unsigned char *img = (unsigned char *)GetModuleHandleW(NULL);
-    Log("tfcoop proxy v%d loaded (%s), image base %p", TFE_VERSION, viaMod ? "tfcoop mod enabled" : "-multiplayer", img);
+    Log("tfcoop proxy v%d (Taffer's Engine %s) loaded (%s), image base %p", COOP_PROXY_VERSION, TFE_VERSION, viaMod ? "tfcoop mod enabled" : "-multiplayer", img);
     Log("start-up: Saved Games folder %s", SaveDir());
     LogSplit(img);   // test runs: each copy's own engine log
     if (g_pathLossy) {   // v40
@@ -4090,7 +4093,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
         if (viaArg || viaMod) CoopStart(viaArg, viaMod);
         else if (FlagFile("tfcoop_debug.txt")) {   // v46: co-op off, the engine features' lines only on request
             OpenLog(); g_verbose = 1;
-            Log("tfcoop proxy v%d loaded (co-op off: engine features only, debug log), image base %p", TFE_VERSION, g_exe);
+            Log("tfcoop proxy v%d (Taffer's Engine %s) loaded (co-op off: engine features only, debug log), image base %p", COOP_PROXY_VERSION, TFE_VERSION, g_exe);
         }
         EngineFeatures();   // tfe_fixes.c: the Mods-page pictures, co-op on or off (v46: their own addresses only)
         // the worker can't start before the loader lock is free (end of this call); its later patches pause threads

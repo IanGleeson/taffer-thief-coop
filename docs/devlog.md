@@ -4,6 +4,31 @@ The working notes behind the mod: what each version does, how it was tested and 
 
 ## Status by step
 
+### The engine in its own repository (proxy v53; 16-18 December 2026)
+
+**Built and checked offline; not run in the game yet; branch engine-repo, pushed.** User's plan: Taffer's Engine
+as the base layer (its own repo and download), co-op on top of it, later a plugin interface (research:
+taffer-thief-engine's analysis/engine-plugins.md).
+- Taffer's Engine is https://github.com/IanGleeson/taffer-thief-engine (first commit 1e95ab3, 16 December): tfe_core.c,
+  tfe_fixes.c, the resolver tfe_sigs.c, its table tfe_sigs.h (sigs/tfe_sigs.txt, 21 entries), tfe_main.c (an
+  engine-only dxgi.dll, 195 KB, kernel32 + advapi32 only, log tfengine_<pid>.log), make_sigs.py, the tfengine mod,
+  package.py (dist/tfengine-<version>.zip), its README and devlog. Here it is the submodule engine/; dxgi_proxy.c
+  includes engine/tfe_core.c and engine/tfe_fixes.c, and the build line is the same.
+- Address tables apart: make_sigs.py takes --list / --out / --prefix; co-op's 174 entries stay in sigs/sigs.txt ->
+  tfc_sigs.h (resolved by the engine's SigResolveTable through co-op's SigTable: optional entries, ERROR lines);
+  SigsExe (co-op's verdict) moved here into tfc_sigs.c: the engine's table first (EngineSigsExe), then co-op's,
+  the fixed distances, and the 12 engine entries co-op uses itself (CoopEngineSigsOk: the Dark and Kex command
+  tables, the quest and service interfaces, the shop list rebuild and dirty flag, the menu file interface).
+- MenuFolderMount (the <game>\local mount, co-op only) moved from the engine into tfc_local.c. The log keeps its
+  name here (TFE_LOG_NAME defaults to tfcoop). TFE_VERSION 53.
+- Checks: builds without warnings (605 KB, from the submodule); sigs/test_sigs.c (both tables): the current build 0
+  missing, all at their hints, fixed distances and co-op's engine entries ok; the old build 6B10AA78 after a full scan
+  0 wrong in co-op's list and in the engine's (engine/sigs/tfe_sigs.txt; the test now says when a list can't be opened).
+- 18 December (user): Taffer's Engine is 1.0.0 (engine f40ec6e: TFE_VERSION is that text); co-op's proxy keeps its own
+  number, COOP_PROXY_VERSION 53, and the start-up line names both ("tfcoop proxy v53 (Taffer's Engine 1.0.0)"). The
+  co-op download carries mods/tfengine.kpf (package.py takes engine/package.py's kpf_bytes; checked: 10 files, 1.0.0);
+  the READMEs say to enable TFENGINE too. tfengine is one of Taffer's packs for mod sharing (MG_OURS).
+
 ### Engine feature: the settings page (proxy v52, tfengine.kpf 0.2.0; 16 December 2026)
 
 **Built, reviewed and tested in game (run t1: the test copy, co-op on); branch engine-split, not committed.** The game has no settings system for mods (base.kpf's modmenu.rcss / moddialog.rcss are empty override files like modscript.lua), so the page is the engine's own: Extras gets a "Taffer's Engine" link (tfengine.kpf's copy of main_extras.rml, one link added) to menu/tfe_settings.rml, which takes Taffer's Co-op's settings view look (the Options frame, rows "name ‹ value ›", Left/Right to change, PgUp/PgDn or the bumpers for tabs).
@@ -491,8 +516,9 @@ Generic Dark network messages for doors, frob/pick-up, object create/destroy, so
 - `make_skins.py`: the partner skins (needs numpy + Pillow, reads `mods/thiefee.kpf`): recoloured mesh copies and textures into `tfcoop/mesh/`, the skin table `tfcoop/sq_scripts/zz_coop_skins.nut` and the Settings page choices in `coop.lua`; `previews <run tag>` cuts the Settings pictures (`tfcoop/local/menu/skins/`) from a `coop_run.ps1 <tag> menu test=skins avanim phases=23` run. `mods-src/build.py` packages `mesh/`.
 - `tools/tg.ps1`: the test harness (keys, mouse, window pictures, log waits) that `coop_run.ps1` and the other test scripts load; it only sends input to the game's own window. Moved here from `_dromed/tools/` (14 December 2026), where a forwarder now loads this one for the older tools. Its scratch files (`tools/tg_*`) are ignored.
 - `menutest.ps1`, `step1test.ps1`, `modtest.ps1`: step 0 menu tests, proxy-alone check, install path + single-player regression (tfcoop.kpf enabled in cam_mod.ini, backup restored).
-- `tfe_core.c`, `tfe_fixes.c` (v46): the engine layer under co-op, #included by `dxgi_proxy.c` first. The core (log, addresses, code patches, services, console commands, `CoreWrap`, the settings file tfengine.txt) and the engine features every player gets (Mods-page pictures, the overlay destroy fix, the shop icon fix, the shop sort and row tags, the menu-file route, the settings page's state and `tfe_set`) or that co-op asks for (the menu folder). Nothing in them uses co-op's state.
-- `tfengine/` (v50-v52): the files of the mod Taffer's Engine (`tfengine.kpf`, zipped without `art_src/`): `menu/pre_shop.rml` + `rcss/tfe_shop.rcss` (the shop page), `menu/tfe_settings.rml` + `lua/tfe_settings.lua` + `rcss/tfe_settings.rcss` (the settings page), `menu/main_extras.rml` (the Extras link), `menu/assets/tfe_ribbon.png` (from `art_src/ribbon.py`).
+- `engine/` (v53): Taffer's Engine, the submodule (taffer-thief-engine): `tfe_core.c`, `tfe_fixes.c`, `tfe_sigs.c` / `tfe_sigs.h`, `tfe_main.c` (the engine-only build), `sigs/make_sigs.py`, `tfengine/`. Before v53 the engine files were here:
+- `tfe_core.c`, `tfe_fixes.c` (v46-v52, now in engine/): the engine layer under co-op, #included by `dxgi_proxy.c` first. The core (log, addresses, code patches, services, console commands, `CoreWrap`, the settings file tfengine.txt) and the engine features every player gets (Mods-page pictures, the overlay destroy fix, the shop icon fix, the shop sort and row tags, the menu-file route, the settings page's state and `tfe_set`) or that co-op asks for (the menu folder). Nothing in them uses co-op's state.
+- `tfengine/` (v50-v52, now in engine/): the files of the mod Taffer's Engine (`tfengine.kpf`, zipped without `art_src/`): `menu/pre_shop.rml` + `rcss/tfe_shop.rcss` (the shop page), `menu/tfe_settings.rml` + `lua/tfe_settings.lua` + `rcss/tfe_settings.rcss` (the settings page), `menu/main_extras.rml` (the Extras link), `menu/assets/tfe_ribbon.png` (from `art_src/ribbon.py`).
 - `dxgi_proxy.c`, `tfc_stub.asm`: the proxy. Forwards all `dxgi.dll` exports to the system DLL; co-op only acts when the tfcoop mod is enabled or the command line contains `-multiplayer`. It finds every game address by byte pattern first (`tfc_sigs.c`, patterns in `tfc_sigs.h` from `sigs/make_sigs.py`) and checks the code bytes before touching anything; if any address isn't found, co-op stays off. Logs to `Saved Games\Nightdive Studios\Thief Remastered\tfcoop_<pid>.log`.
   Build in a VS 2022 x64 prompt (`vcvars64.bat`):
   `ml64 /nologo /c /Fo tfc_stub.obj tfc_stub.asm`

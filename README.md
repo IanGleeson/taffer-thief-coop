@@ -30,10 +30,10 @@ Experimental. The current version is 0.14.0. Everything has been tested with two
 ## Installing
 
 1. Download `tfcoop-<version>.zip` from the [releases](https://github.com/IanGleeson/taffer-thief-coop/releases).
-2. Unpack it into the game folder, e.g. `...\steamapps\common\Thief The Dark Project Remastered\`. It adds `dxgi.dll` and a `local` folder next to `Thief1Remastered.exe`, and `tfcoop.kpf` to the `mods` folder.
-3. Start the game, open Extras > Mods, select TFCOOP under Available Mods, click Add, then Apply, and restart the game.
+2. Unpack it into the game folder, e.g. `...\steamapps\common\Thief The Dark Project Remastered\`. It adds `dxgi.dll` and a `local` folder next to `Thief1Remastered.exe`, and `tfcoop.kpf` and `tfengine.kpf` to the `mods` folder.
+3. Start the game, open Extras > Mods, select TFCOOP under Available Mods, click Add, do the same for TFENGINE (Taffer's Engine's shop and settings pages; co-op works without it), then Apply, and restart the game.
 
-To remove it, delete `dxgi.dll`, the `local` folder and `mods\tfcoop.kpf`.
+To remove it, delete `dxgi.dll`, the `local` folder, `mods\tfcoop.kpf` and `mods\tfengine.kpf`.
 
 ## Playing
 
@@ -58,7 +58,7 @@ The download puts a file called `dxgi.dll` in the game folder, which Windows loa
   - The shop's lists are sorted by type, then in the order the campaign first offers each item.
   - With the small mod Taffer's Engine (`tfengine.kpf`) enabled: Taffer's Economy's saved gold and the fence's cuts in boxes beside Cash, a ribbon on Black Market offers, and a settings page under Extras > Taffer's Engine. Without it, the same settings are in `tfengine.txt`.
 - With a game version it doesn't recognise, co-op stays off, and so does each of those fixes whose code has moved; the settings page's Engine tab shows which ones are on.
-- All of its source is in this repository (`dxgi_proxy.c` and the files it includes: `tfe_core.c` and `tfe_fixes.c` are the engine part, the `tfc_*.c` files are co-op's), and you can build it yourself; see [Building](#building).
+- All of its source is open, and you can build it yourself; see [Building](#building). The engine part is [Taffer's Engine](https://github.com/IanGleeson/taffer-thief-engine), in its own repository (the `engine/` folder here); co-op's own code is `dxgi_proxy.c` and the `tfc_*.c` files.
 
 ## Known limitations
 
@@ -70,15 +70,17 @@ The download puts a file called `dxgi.dll` in the game folder, which Windows loa
 
 ## Building
 
+- Clone with `git clone --recurse-submodules` (or run `git submodule update --init` after cloning): the engine is the submodule `engine/`.
 - The proxy, in a Visual Studio 2022 x64 prompt (`vcvars64.bat`):
   `ml64 /nologo /c /Fo tfc_stub.obj tfc_stub.asm`, then
   `cl /nologo /O2 /W3 /LD dxgi_proxy.c tfc_stub.obj /Fe:dxgi.dll /link /NOLOGO`
 - The download: `python -I package.py` writes `dist/tfcoop-<version>.zip` (it uses `build.py` from [taffer-thief-mods](https://github.com/IanGleeson/taffer-thief-mods)).
+- After a game update: the engine's addresses are remade in its repository; co-op's with the same tool and its own list: `python -I engine/sigs/make_sigs.py <old build dir> <new build dir> --write --list <full path of sigs/sigs.txt> --out tfc_sigs.h --prefix SIG`. `sigs/test_sigs.c` checks both tables against a build offline.
 
 ## Development
 
 - [docs/devlog.md](docs/devlog.md): the development log. Every version, how it was tested, what was found on the way, the files in this repository, and the lessons learned.
-- [tfengine/](tfengine/): the files of Taffer's Engine (`tfengine.kpf`): the shop page, the settings page and the Extras link. The kpf is a zip of the folder's contents, `art_src/` left out.
+- [engine/](https://github.com/IanGleeson/taffer-thief-engine): Taffer's Engine (submodule): the engine's code, its address table, and its mod `tfengine.kpf` (the shop page, the settings page, the Extras link).
 - [analysis/](analysis/): notes on single topics (the network timing, pickups, the other players' animations, climbing, the menu, four players).
 - `coop_run.ps1` (two copies) and `mpn_run.ps1` (three or four) with `tools/tg.ps1`: the test runs, copies of the game on one PC driven by script.
 

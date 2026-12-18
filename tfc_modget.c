@@ -27,7 +27,7 @@
 #define MG_PLAN_MAX 65536
 
 static const char *const MG_GAME[] = { "thiefee", "t1rsfx", "t1fixed", "ttm_hd", "tfcoop", NULL };   // never sent
-static const char *const MG_OURS[] = { "tftools", "tfecon", "tfmusic", "tfmaps", "tfwheel", "tfvis", "tfroutes", "tfupgr", NULL };
+static const char *const MG_OURS[] = { "tftools", "tfecon", "tfmusic", "tfmaps", "tfwheel", "tfvis", "tfroutes", "tfupgr", "tfengine", NULL };
 
 static int MgIn(const char *const *l, const char *n) { for (; *l; l++) if (!_stricmp(*l, n)) return 1; return 0; }
 
