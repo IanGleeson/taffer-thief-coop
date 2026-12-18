@@ -12,7 +12,9 @@ edges in overlay items (v69), docs/scripts.md. Plugin interface still 3: co-op's
 role (settings page, what other mods add to the menus), the two overlay fixes, the shop sort line and shopSort=0
 removed (no longer the engine's).
 - Built: tfcoop.dll and dxgi.dll with no warnings; sigs/test_sigs on the current build: both tables found, all at their
-  hints, co-op's engine entries ok. Not yet run in the game with co-op (coop_run).
+  hints, co-op's engine entries ok. Run v68a (coop_run menu, two copies, File 6): "Taffer's Co-op v56 (tfcoop.dll on
+  Taffer's Engine 1.7.0)" in both, both engine logs with v68 and v69 in, both in the mission, the partner arrow and
+  distance drawn as before; 0 ERROR.
 
 ### Built on Taffer's Engine 1.6.0 (tfcoop 0.19.0; 18 December 2026)
 
