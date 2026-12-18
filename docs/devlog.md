@@ -6,7 +6,7 @@ The working notes behind the mod: what each version does, how it was tested and 
 
 ### The engine in its own repository (proxy v53; 16-18 December 2026)
 
-**Built and checked offline; not run in the game yet; branch engine-repo, pushed.** User's plan: Taffer's Engine
+**Built, checked offline and run in the game (u1 engine-only, v53a co-op); branch engine-repo, pushed.** User's plan: Taffer's Engine
 as the base layer (its own repo and download), co-op on top of it, later a plugin interface (research:
 taffer-thief-engine's analysis/engine-plugins.md).
 - Taffer's Engine is https://github.com/IanGleeson/taffer-thief-engine (first commit 1e95ab3, 16 December): tfe_core.c,
@@ -28,6 +28,13 @@ taffer-thief-engine's analysis/engine-plugins.md).
   number, COOP_PROXY_VERSION 53, and the start-up line names both ("tfcoop proxy v53 (Taffer's Engine 1.0.0)"). The
   co-op download carries mods/tfengine.kpf (package.py takes engine/package.py's kpf_bytes; checked: 10 files, 1.0.0);
   the READMEs say to enable TFENGINE too. tfengine is one of Taffer's packs for mod sharing (MG_OURS).
+- Test u1 (18 December, the test copy, co-op out of the mod list, Taffer's Engine 1.0.0's own dxgi.dll): log
+  tfengine_<pid>.log "Taffer's Engine 1.0.0 loaded", 21 engine addresses at their hints, every feature in, tfe_set
+  added, 0 ERROR; Extras > Taffer's Engine > Engine: "What Taffer's Engine 1.0.0 does", all On; Bafford's shop (New
+  Game; the user's File 1 is mid-mission in Return to the Cathedral now): the page served, sorted, ribbons on the Black
+  Market rows. Test v53a (coop_run menu, two copies, File 6): both "tfcoop proxy v53 (Taffer's Engine 1.0.0)", both
+  tables found, the client joined through the Co-op pages, both in the mission, 0 ERROR in either log. coop_run.ps1
+  now also removes <test copy>\tfengine (the settings page's state, left by the run).
 
 ### Engine feature: the settings page (proxy v52, tfengine.kpf 0.2.0; 16 December 2026)
 

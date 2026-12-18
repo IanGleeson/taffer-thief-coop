@@ -1343,7 +1343,7 @@ try {
   Get-Process -Name Thief1Remastered -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.Id -Force; $_.WaitForExit(10000) | Out-Null }   # closed before the files go (the proxy rewrites local\)
   Start-Sleep -Milliseconds 300
   Remove-Item "$G\steam_appid.txt", "$G\dxgi.dll", "$SG\tfcoop_nopause.txt", "$SG\tfcoop_latejoin_spike.txt" -Force -ErrorAction SilentlyContinue
-  Remove-Item "$G\res", "$G\local" -Recurse -Force -ErrorAction SilentlyContinue
+  Remove-Item "$G\res", "$G\local", "$G\tfengine" -Recurse -Force -ErrorAction SilentlyContinue   # v53: tfengine = the engine settings page's state
   Remove-Item "$SG\saves\game0020.sav", "$SG\saves\game0021.sav" -Force -ErrorAction SilentlyContinue   # hidden co-op slots (client's copy, host's relay)
   Remove-Item "$SG\tfcoop_slowsend.txt", "$SG\tfcoop_kit*.txt", "$SG\tfcoop_testlink.txt", "$SG\tfcoop_netsim.txt", "$SG\tfcoop_bmseed.txt" -Force -ErrorAction SilentlyContinue
   if (Test-Path $GEAR) { "gear file at the end:"; Get-Content $GEAR | Select-Object -First 4 }
