@@ -3,7 +3,8 @@
 #   menu:  start the session through the Co-op pages (Host / Join / Load Game) instead of console commands
 #   probe: also install the probe scripts (on-screen/log probe, door and loot watch)
 # Installs for the run only, and removes afterwards: dxgi.dll, steam_appid.txt (2nd copy), res\ (the tfcoop
-# package staged by build.py, the test script tests\zz_coop_tests.nut, the probe), local\ (the co-op menu). Launch option: -multiplayer only
+# package staged by build.py, the test script tests\zz_coop_tests.nut, the probe), tfengine\ (the engine's plugin and page files); the
+# candidate tfcoop.kpf (with the co-op pages) replaces the test copy's for the run. Launch option: -multiplayer only
 # (the proxy patches what -local / -lg-unset no_network / -lg-set net_media=lan used to do).
 $tag = $args[0]; $nopause = ($args -contains 'nopause'); $probe = ($args -contains 'probe'); $menu = ($args -contains 'menu')
 $wait = 0; foreach ($opt in $args) { if ("$opt" -match '^wait=(\d+)$') { $wait = [int]$Matches[1] } }   # wait=N: watch both copies N more seconds (shots every 10 s)
@@ -101,6 +102,11 @@ function OpenCoop([int]$id) {
 if (Get-Process -Name Thief1Remastered -ErrorAction SilentlyContinue) { "Thief already running - abort"; exit 1 }
 if (Test-Path "$G\res") { "res\ already exists - abort (the run stages the tfcoop package there)"; exit 1 }
 if (Test-Path "$G\local") { "local\ already exists - abort (the run installs the co-op menu there)"; exit 1 }
+# v55: the candidate tfcoop.kpf replaces the test copy's for the run (restored after): only in a test copy, and never over
+# a backup a killed run left behind
+$KPF = "$G\mods\tfcoop.kpf"; $KPFB = "$Q\tfcoop.kpf.$tag.bak"; $hadKpf = Test-Path $KPF
+if ($G -eq $SRC) { "no test copy (D:\ThiefTest) - co-op runs swap tfcoop.kpf, so they only run in one: python -I mods-src/_coop/make_testgame.py"; exit 1 }
+if (Test-Path $KPFB) { "a tfcoop.kpf backup from an earlier run is still there ($KPFB) - put it back in $G\mods first"; exit 1 }
 Copy-Item "$SRC\mods-src\_coop\dxgi.dll" "$G\dxgi.dll" -Force
 New-Item -ItemType Directory "$G\tfengine\plugins" -Force | Out-Null; Copy-Item "$SRC\mods-src\_coop\tfcoop.dll" "$G\tfengine\plugins\tfcoop.dll" -Force   # v54: dxgi.dll = Taffer's Engine, co-op = its plugin
 [System.IO.File]::WriteAllText("$G\steam_appid.txt", "4200960")
@@ -154,7 +160,17 @@ if ($args -contains 'mods') { & python -I "$SRC\mods-src\build.py" stage tptools
 # the driven tests and test-run logging (not in the package): tests\zz_coop_tests.nut, its __WHERE__ marks filled in as build.py does
 & python -I -c "import sys; sys.path.insert(0, sys.argv[1]); import build; open(sys.argv[3], 'wb').write(build.content(sys.argv[2]))" "$SRC\mods-src" "$SRC\mods-src\_coop\tests\zz_coop_tests.nut" "$G\res\sq_scripts\zz_coop_tests.nut"
 if (-not (Test-Path "$G\res\sq_scripts\zz_coop_tests.nut")) { "WARNING: tests\zz_coop_tests.nut not installed - no driven test or test logging in this run" }
-Copy-Item "$SRC\mods-src\_coop\tfcoop\local" "$G\local" -Recurse
+# v55: the co-op pages are in tfcoop.kpf: the candidate kpf goes into the test copy's mods\ for the run (its own copy back
+# afterwards; deleted first, never written into: test-copy files may be hardlinks), and the staged res\menu goes, so the
+# pages and their pictures come from mods/tfcoop as in a player's game
+if ($hadKpf) {
+  Copy-Item $KPF $KPFB -Force
+  if (-not (Test-Path $KPFB)) { "the test copy's tfcoop.kpf couldn't be backed up - abort"; exit 1 }
+  Remove-Item $KPF -Force
+  if (Test-Path $KPF) { "the test copy's tfcoop.kpf couldn't be removed (in use?) - abort"; exit 1 }
+}
+& python -I "$SRC\mods-src\_coop\package.py" --kpf $KPF | Out-Null
+Remove-Item "$G\res\menu" -Recurse -Force -ErrorAction SilentlyContinue
 # gold=own|shared|split: the host's shop money setting (both copies read this file; the host's applies)
 Remove-Item "$SG\tfcoop_kit*.txt" -ErrorAction SilentlyContinue
 $GEAR = "$SG\tfcoop_gear_5.txt"; $GEARB = "$Q\tfcoop_gear_5.$tag.bak"; $hadGear = Test-Path $GEAR; if ($hadGear) { Copy-Item $GEAR $GEARB -Force }   # the test save's (slot 5)
@@ -1341,10 +1357,12 @@ try {
   "=== tfcoop client ($B):"; CoopLog $B
   if ($probe) { foreach ($k in 'A','B') { "=== probe ${k}:"; Get-Content "$SG\coop_probe_$k.txt" -ErrorAction SilentlyContinue | Select-Object -First 40 } }
 } finally {
-  Get-Process -Name Thief1Remastered -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.Id -Force; $_.WaitForExit(10000) | Out-Null }   # closed before the files go (the proxy rewrites local\)
+  Get-Process -Name Thief1Remastered -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.Id -Force; $_.WaitForExit(10000) | Out-Null }   # closed before the files go (the proxy rewrites tfengine\tfcoop)
   Start-Sleep -Milliseconds 300
   Remove-Item "$G\steam_appid.txt", "$G\dxgi.dll", "$SG\tfcoop_nopause.txt", "$SG\tfcoop_latejoin_spike.txt" -Force -ErrorAction SilentlyContinue
-  Remove-Item "$G\res", "$G\local", "$G\tfengine" -Recurse -Force -ErrorAction SilentlyContinue   # v53: tfengine = the engine settings page's state
+  Remove-Item "$G\res", "$G\local", "$G\tfengine" -Recurse -Force -ErrorAction SilentlyContinue   # v53: tfengine = the engine settings page's state (v55: and the co-op page's files)
+  if (Test-Path $KPFB) { Remove-Item $KPF -Force -ErrorAction SilentlyContinue; Copy-Item $KPFB $KPF -Force; Remove-Item $KPFB -Force }   # v55: the test copy's own tfcoop.kpf
+  elseif (-not $hadKpf) { Remove-Item $KPF -Force -ErrorAction SilentlyContinue }   # it had none: the candidate goes
   Remove-Item "$SG\saves\game0020.sav", "$SG\saves\game0021.sav" -Force -ErrorAction SilentlyContinue   # hidden co-op slots (client's copy, host's relay)
   Remove-Item "$SG\tfcoop_slowsend.txt", "$SG\tfcoop_kit*.txt", "$SG\tfcoop_testlink.txt", "$SG\tfcoop_netsim.txt", "$SG\tfcoop_bmseed.txt" -Force -ErrorAction SilentlyContinue
   if (Test-Path $GEAR) { "gear file at the end:"; Get-Content $GEAR | Select-Object -First 4 }

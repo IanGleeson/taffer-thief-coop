@@ -30,10 +30,10 @@ Experimental. The current version is 0.15.0. Everything has been tested with two
 ## Installing
 
 1. Download `tfcoop-<version>.zip` from the [releases](https://github.com/IanGleeson/taffer-thief-coop/releases).
-2. Unpack it into the game folder, e.g. `...\steamapps\common\Thief The Dark Project Remastered\`. It adds `dxgi.dll` (Taffer's Engine), `tfengine\plugins\tfcoop.dll` (co-op) and a `local` folder next to `Thief1Remastered.exe`, and `tfcoop.kpf` and `tfengine.kpf` to the `mods` folder.
+2. Unpack it into the game folder, e.g. `...\steamapps\common\Thief The Dark Project Remastered\`. It adds `dxgi.dll` (Taffer's Engine) and `tfengine\plugins\tfcoop.dll` (co-op) next to `Thief1Remastered.exe`, and `tfcoop.kpf` (with the Co-op page) and `tfengine.kpf` to the `mods` folder. The `local` folder that versions before 0.17.0 added can be deleted.
 3. Start the game, open Extras > Mods, select TFCOOP under Available Mods, click Add, do the same for TFENGINE (Taffer's Engine's shop and settings pages; co-op works without it), then Apply, and restart the game.
 
-To remove co-op only, delete `tfengine\plugins\tfcoop.dll`, the `local` folder and `mods\tfcoop.kpf`. To remove Taffer's Engine too, delete `dxgi.dll`, the `tfengine` folder and `mods\tfengine.kpf`.
+To remove co-op only, delete `tfengine\plugins\tfcoop.dll`, `tfengine\tfcoop` and `mods\tfcoop.kpf`. To remove Taffer's Engine too, delete `dxgi.dll`, the `tfengine` folder and `mods\tfengine.kpf`.
 
 ## Playing
 
@@ -50,7 +50,7 @@ The download puts a file called `dxgi.dll` in the game folder, which Windows loa
 
 - The Remastered game still contains the original engine's network code, switched off. `tfcoop.dll` switches it back on and adds what Thief never had: starting a session from the menu, sending the host's save to the other players, and keeping the games running when one player opens a menu or leaves.
 - `dxgi.dll` passes everything Windows expects from it on to the system's own copy, so the game's graphics work as before.
-- They change the game only in memory while the game runs, never the game's files. They write their own files only: logs (`tfcoop_<number>.log`, `tfengine_<number>.log`), settings (`tfengine.txt` among them) and other working files, and the received copy of the host's save (a hidden save slot, `saves\game0020.sav`) in the game's Saved Games folder, the Co-op page's state in `local\tfcoop`, and the engine settings page's state in `tfengine`.
+- They change the game only in memory while the game runs, never the game's files. They write their own files only: logs (`tfcoop_<number>.log`, `tfengine_<number>.log`), settings (`tfengine.txt` among them) and other working files, and the received copy of the host's save (a hidden save slot, `saves\game0020.sav`) in the game's Saved Games folder, and the Co-op page's and the engine settings page's state in `tfengine`.
 - With co-op enabled or not, Taffer's Engine also fixes some of the game's own problems and adds a few things every player gets:
   - Extras > Mods shows each mod's picture (the game shows its default picture for every mod in the mods folder).
   - Removing a script overlay item, such as a mod's HUD icon, no longer blanks or swaps the picture of another.

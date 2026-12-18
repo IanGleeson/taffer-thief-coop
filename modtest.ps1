@@ -1,5 +1,5 @@
 # Install-path test in the TEST COPY of the game (make_testgame.py; TFCOOP_GAME, default D:\ThiefTest): the package as
-# players get it (dxgi.dll + local\ menu + mods\tfcoop.kpf), tfcoop enabled in cam_mod.ini, NO launch options. Checks
+# players get it (dxgi.dll + tfengine\plugins\tfcoop.dll + mods\tfcoop.kpf with the co-op pages), tfcoop enabled in cam_mod.ini, NO launch options. Checks
 # that the proxy switches itself on, then plays single player (regression). Never touches the real game folder.
 # Shared with the real game: Saved Games (cam_mod.ini is backed up and put back; the test save and quick.sav must not change).
 # usage: modtest.ps1 <tag>
@@ -21,10 +21,10 @@ Copy-Item $INI $BAK -Force
 $text = [System.IO.File]::ReadAllText($INI)
 if ($text -notmatch '(?m)^mod_path .*kpf:/mods/tfcoop') { $text = $text -replace '(?m)^mod_path kpf:/mods/', 'mod_path kpf:/mods/tfcoop+kpf:/mods/'; [System.IO.File]::WriteAllText($INI, $text) }
 "mod_path now: " + (Select-String -Path $INI -Pattern '^mod_path ').Line
+Remove-Item "$G\mods\tfcoop.kpf" -Force -ErrorAction SilentlyContinue   # v55: never written into (test-copy files may be hardlinks)
 & python -I "$SRC\mods-src\_coop\package.py" --kpf "$G\mods\tfcoop.kpf"
 Copy-Item "$SRC\mods-src\_coop\dxgi.dll" "$G\dxgi.dll" -Force
 New-Item -ItemType Directory "$G\tfengine\plugins" -Force | Out-Null; Copy-Item "$SRC\mods-src\_coop\tfcoop.dll" "$G\tfengine\plugins\tfcoop.dll" -Force   # v54: dxgi.dll = Taffer's Engine, co-op = its plugin
-Copy-Item "$SRC\mods-src\_coop\tfcoop\local" "$G\local" -Recurse
 [System.IO.File]::WriteAllText("$G\steam_appid.txt", "4200960")   # started from the exe
 $logsBefore = @(Get-ChildItem "$SG\tfcoop_*.log" -ErrorAction SilentlyContinue | ForEach-Object { $_.Name })
 $env:TG_ARGS = $null

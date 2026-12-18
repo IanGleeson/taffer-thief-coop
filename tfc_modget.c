@@ -13,7 +13,7 @@
 // the files' bytes together (the acknowledgements and the window don't restart per file). Files go to the cache.
 //
 // Then the page switches (tfcoop.mods_use in modscript.lua). It runs the console commands this file writes to
-// local\tfcoop\modplan.lua, in two steps, because the game holds a mounted mod's file open:
+// tfengine\tfcoop\modplan.lua, in two steps, because the game holds a mounted mod's file open:
 //   use1: mod_remove for each mod whose file changes, then mod_apply (the game lets go of those files);
 //   use2: the files swapped (the one in mods\ goes to the cache under its own size, the host's version comes in), every
 //         entry of the list removed and the host's added in reverse order (mod_add puts a mod at the top), then mod_apply
@@ -23,7 +23,7 @@
 // menu outside a session - also retried each second there until the proxy answers, for a restart after a crash).
 
 #define MG_DIR      "tfcoop_mods"
-#define MG_PLAN     "local\\tfcoop\\modplan.lua"
+#define MG_PLAN     "tfengine\\tfcoop\\modplan.lua"
 #define MG_PLAN_MAX 65536
 
 static const char *const MG_GAME[] = { "thiefee", "t1rsfx", "t1fixed", "ttm_hd", "tfcoop", NULL };   // never sent
@@ -544,7 +544,7 @@ static int MgCurrentLine(char *line, size_t n)
     return ok;
 }
 
-// tfcoop_modplan <step> <nonce> (the page, modscript.lua tfcoop.mod_run): writes local\tfcoop\modplan.lua - the console
+// tfcoop_modplan <step> <nonce> (the page, modscript.lua tfcoop.mod_run): writes tfengine\tfcoop\modplan.lua - the console
 // commands for the step, and whether anything was to be done (active) or what failed. Steps: use1, use2 (switch to the
 // host's list), back1, back2 (the player's own again), back3 (own.txt goes, once back2's commands have run), done (logs).
 static void __cdecl CmdModPlan(const char *arg)

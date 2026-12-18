@@ -3,8 +3,7 @@
 The zip mirrors the game folder, so players unpack it straight into it:
     dxgi.dll            Taffer's Engine (built from engine/, the submodule; v54)
     tfengine/plugins/tfcoop.dll   Taffer's Co-op, a plugin of the engine (switches itself on when the mod is enabled)
-    local/menu/...      the Co-op page (tfcoop.dll mounts <game>/local)
-    mods/tfcoop.kpf     scripts and data (enable in Extras > Mods)
+    mods/tfcoop.kpf     scripts, data and the Co-op page (menu/: Taffer's Engine serves it; enable in Extras > Mods)
     mods/tfengine.kpf   Taffer's Engine's menu pages (engine/tfengine, as its own package.py builds it; enable TFENGINE)
     Taffer's Co-op README.txt, Taffer's Engine README.txt
 
@@ -76,11 +75,6 @@ def main():
     with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
         z.write(dll, 'dxgi.dll')
         z.write(plugin, 'tfengine/plugins/tfcoop.dll')
-        local = os.path.join(ROOT, 'local')
-        for dirpath, _, files in os.walk(local):
-            for f in sorted(files):
-                ap = os.path.join(dirpath, f)
-                z.write(ap, os.path.relpath(ap, ROOT).replace(os.sep, '/'))
         z.writestr(zipfile.ZipInfo('mods/tfcoop.kpf', date_time=DATE), kpf_bytes())
         z.writestr(zipfile.ZipInfo('mods/tfengine.kpf', date_time=DATE), engine_kpf_bytes())   # v53: Taffer's Engine's pages
         z.write(os.path.join(ROOT, 'README.txt'), "Taffer's Co-op README.txt")
@@ -96,7 +90,9 @@ def main():
 if __name__ == '__main__':
     if len(sys.argv) == 3 and sys.argv[1] == '--kpf':   # just the kpf, to that path (modtest.ps1: the test copy's mods\)
         checked()
-        open(sys.argv[2], 'wb').write(kpf_bytes())
+        tmp = sys.argv[2] + '.new'   # v55: written beside it and moved over it: an existing file (a test copy's may be a hardlink) is replaced, never written into
+        open(tmp, 'wb').write(kpf_bytes())
+        os.replace(tmp, sys.argv[2])
         print(f'{sys.argv[2]}: kpf written')
     else:
         main()

@@ -16,7 +16,7 @@
 // ordinary loopback socket for the same control channel.
 //
 // The menu talks to us with Kex console commands (registered in tfcoop.c):
-//   tfcoop_ui <key>      the co-op page's id; we write our state to local\tfcoop\state_<key>.lua, which the
+//   tfcoop_ui <key>      the co-op page's id; we write our state to tfengine\tfcoop\state_<key>.lua, which the
 //                        page reads with dofile about four times a second
 //   tfcoop_page 0|1      the page was hidden / shown (the partner sees "on the Co-op page")
 //   tfcoop_host          listen for a partner
@@ -1811,24 +1811,24 @@ static void WriteState(void)   // session thread; takes the lock itself
         return;
     }
     if (!key[0]) return;
-    CreateDirectoryA("local", NULL);
-    CreateDirectoryA("local\\tfcoop", NULL);
+    CreateDirectoryA("tfengine", NULL);   // v55: the co-op page's files (was local\tfcoop)
+    CreateDirectoryA("tfengine\\tfcoop", NULL);
     char path[MAX_PATH];
-    _snprintf_s(path, sizeof path, _TRUNCATE, "local\\tfcoop\\state_%s.lua", key);
+    _snprintf_s(path, sizeof path, _TRUNCATE, "tfengine\\tfcoop\\state_%s.lua", key);
     if (!WriteWholeFile(path, body, (DWORD)strlen(body))) Log("session: could not write %s (%lu)", path, GetLastError());
 }
 
 static void CleanOldStateFiles(void)   // leftovers of earlier runs (the page key changes every start)
 {
     WIN32_FIND_DATAA fd;
-    HANDLE h = FindFirstFileA("local\\tfcoop\\state_*", &fd);
+    HANDLE h = FindFirstFileA("tfengine\\tfcoop\\state_*", &fd);
     if (h == INVALID_HANDLE_VALUE) return;
     FILETIME now; GetSystemTimeAsFileTime(&now);
     ULONGLONG n = ((ULONGLONG)now.dwHighDateTime << 32) | now.dwLowDateTime;
     do {
         ULONGLONG t = ((ULONGLONG)fd.ftLastWriteTime.dwHighDateTime << 32) | fd.ftLastWriteTime.dwLowDateTime;
         if (n > t && n - t > 10ull * 60 * 10000000) {   // 10 minutes without an update
-            char p[MAX_PATH]; _snprintf_s(p, sizeof p, _TRUNCATE, "local\\tfcoop\\%s", fd.cFileName);
+            char p[MAX_PATH]; _snprintf_s(p, sizeof p, _TRUNCATE, "tfengine\\tfcoop\\%s", fd.cFileName);
             DeleteFileA(p);
         }
     } while (FindNextFileA(h, &fd));
@@ -2729,7 +2729,6 @@ static DWORD WINAPI SessionThread(LPVOID unused)
     WakeOpen();   // v21
     SesPaths();
     CleanOldStateFiles();
-    DeleteFileA(MS_OUT);   // the menu script another run copied (tfc_fmget.c): made again for this run's campaign and mods
     FmPartsClean();
     ModCachePrune();   // the host's mods: old versions in Saved Games\tfcoop_mods (tfc_modget.c)
     for (int i = 0; i < TFC_MAX_PEERS; i++) { g_peers[i].rx = NULL; PeerClear(&g_peers[i]); }   // phase 2: every slot free
@@ -2742,7 +2741,7 @@ static DWORD WINAPI SessionThread(LPVOID unused)
     SesUnlock();
     BuildHello(g_myHello, sizeof g_myHello, "");
     Log("session: ready (saved games %s, game %s); my hello: %s", g_savedGames, g_gameDir, g_myHello);
-    DeleteFileA("local\\tfcoop\\invite.lua");   // v18: an old run's invite
+    DeleteFileA("tfengine\\tfcoop\\invite.lua");   // v18: an old run's invite
     {   // v19: link/partner files a crashed or closed game left (two copies on one PC: only ones idle for 2 minutes)
         static const char *const pats[] = { "tfcoop_link_p*.txt", "tfcoop_partner_p*.txt", "tfcoop_link_p*.txt.*.tmp", "tfcoop_partner_p*.txt.*.tmp",
                                             "tfcoop_players_p*.txt", "tfcoop_kit_p*.txt", "tfcoop_bmseed.txt" };   // batch D; phase 2

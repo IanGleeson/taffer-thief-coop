@@ -1310,15 +1310,15 @@ static void OpenScan(void)   // tunnel thread, while the Join page searches
 }
 
 // --- invites (Steam callbacks run on the game thread) ---------------------------------------------------------
-static void InviteFileWrite(void)   // local\tfcoop\invite.lua, read by the main menu (tunnel thread)
+static void InviteFileWrite(void)   // tfengine\tfcoop\invite.lua, read by the main menu (tunnel thread)
 {
     int seq; uint64_t lobby; char key[8];
     TunLock(); seq = T.inviteSeq; lobby = T.inviteLobby; strcpy_s(key, sizeof key, T.inviteKey); T.inviteWritten = seq; TunUnlock();
     char body[140];   // v40: "steam:<lobby> <key>" (tfcoop_join takes the key as its second word)
     _snprintf_s(body, sizeof body, _TRUNCATE, "tfc_invite = { seq = %d, pid = %lu, lobby = \"steam:%llu%s%s\" }\n", seq, GetCurrentProcessId(), (unsigned long long)lobby,
                 key[0] ? " " : "", key);
-    CreateDirectoryA("local", NULL); CreateDirectoryA("local\\tfcoop", NULL);
-    WriteWholeFile("local\\tfcoop\\invite.lua", body, (DWORD)strlen(body));
+    CreateDirectoryA("tfengine", NULL); CreateDirectoryA("tfengine\\tfcoop", NULL);
+    WriteWholeFile("tfengine\\tfcoop\\invite.lua", body, (DWORD)strlen(body));
     SesLock(); S.dirty = 1; SesUnlock();
 }
 

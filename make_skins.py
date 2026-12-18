@@ -13,7 +13,7 @@ index range; only the name is changed.
     python mods-src/_coop/make_skins.py previews <run tag>   (Settings-page pictures from a test=skins run)
 
 Output: tfcoop/mesh/<model>.bin/.cal, tfcoop/mesh/txt16/<tex>.png/.mtl, tfcoop/sq_scripts/zz_coop_skins.nut (the
-skin table) and the Settings page choices in tfcoop/local/menu/lua/coop.lua.
+skin table) and the Settings page choices in tfcoop/menu/lua/coop.lua.
 """
 import io
 import os
@@ -109,11 +109,11 @@ def recolour(rgba, hue, sat, bright, mode='cool'):
 
 def previews(tag):
     """Settings-page pictures from a test=skins run (coop_run.ps1 <tag> menu test=skins avanim phases=23): each skin's
-    sword shot and bow shot side by side -> tfcoop/local/menu/skins/<key>.png (shown under the skin row)."""
+    sword shot and bow shot side by side -> tfcoop/menu/skins/<key>.png (shown under the skin row)."""
     from PIL import ImageEnhance
     runs = os.path.join(os.environ['TEMP'], 'tfcoop_runs')
     keys = [o[0] if c == 'original' else o[0] + '_' + c for o in OUTFITS for c in ['original'] + o[8]]
-    out = os.path.join(PKG, 'local', 'menu', 'skins')
+    out = os.path.join(PKG, 'menu', 'skins')
     os.makedirs(out, exist_ok=True)
     n = len(keys)
     for i, k in enumerate(keys):
@@ -215,9 +215,9 @@ def main():
         for k, name, sw, bw, tags, t0, t1 in rows:
             f.write('    ["%s", "%s", "%s", "%s", "%s", "%s", "%s"],\n' % (k, name.replace('"', '\\"'), sw, bw, tags, t0, t1))
         f.write('];\n')
-    # the Settings page's choices (tfcoop/local/menu/lua/coop.lua, between the skins markers): the outfit, the colour,
+    # the Settings page's choices (tfcoop/menu/lua/coop.lua, between the skins markers): the outfit, the colour,
     # and the colours each outfit takes
-    lua = os.path.join(PKG, 'local', 'menu', 'lua', 'coop.lua')
+    lua = os.path.join(PKG, 'menu', 'lua', 'coop.lua')
     t = open(lua, encoding='utf-8').read()
     a = t.index('    -- skins (written by make_skins.py)\n'); b = t.index('    -- end skins\n')
     outfits = ', '.join('{ "%s", "%s" }' % (o[0], o[1].replace('"', '\\"')) for o in OUTFITS)

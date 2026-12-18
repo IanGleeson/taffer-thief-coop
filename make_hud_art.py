@@ -13,10 +13,10 @@
     (engine 0x4510D0 compares texel coordinates with it), so a sheet denser than the screen loses its right and bottom
     parts: at 4K the screen has 4.5 pixels per unit, at 1080p 2.25. The script picks the densest sheet the screen can
     take (the proxy reports the window's scale as quest value tp_coop_hudscale).
-    ../local/menu/assets/coop_buttontile_single.png   the menu frame for a page with ONE button (Settings: Done):
+    ../menu/assets/coop_buttontile_single.png   the menu frame for a page with ONE button (Settings: Done):
                             the game's top tile's upper half over its bottom tile's lower half (@2x, base.kpf). A lone
                             main_link is "first last" and the game's .last rule (bottom tile) left it without a top
-    ../local/menu/assets/coop_popup_one.png   the orange message box with ONE wide button frame (v38), for co-op dialogs
+    ../menu/assets/coop_popup_one.png   the orange message box with ONE wide button frame (v38), for co-op dialogs
                             with a single link: the game's two-button box (@2x) with the divider between its two frames
                             replaced by a straight piece of the left frame (its junction bolts go with it)
 """
@@ -166,7 +166,7 @@ def single_button_tile():
     h = top.height // 2
     tile = bottom.copy()
     tile.paste(top.crop((0, 0, top.width, h)), (0, 0))
-    out = os.path.join(os.path.dirname(OUT), 'local', 'menu', 'assets')
+    out = os.path.join(os.path.dirname(OUT), 'menu', 'assets')
     os.makedirs(out, exist_ok=True)
     tile.save(os.path.join(out, 'coop_buttontile_single.png'), optimize=True)
     print('single button tile', tile.size)
@@ -187,7 +187,7 @@ def single_button_popup():
         for xx in (x, gap_w - 1 - x):
             mask.paste(a, (xx, 0, xx + 1, piece.height))
     box.paste(piece, (gap_x, y0), mask)
-    out = os.path.join(os.path.dirname(OUT), 'local', 'menu', 'assets')
+    out = os.path.join(os.path.dirname(OUT), 'menu', 'assets')
     os.makedirs(out, exist_ok=True)
     box.save(os.path.join(out, 'coop_popup_one.png'), optimize=True)
     print('one-button popup', box.size)

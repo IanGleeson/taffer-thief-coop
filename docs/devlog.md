@@ -4,6 +4,36 @@ The working notes behind the mod: what each version does, how it was tested and 
 
 ## Status by step
 
+### The Co-op page in tfcoop.kpf, no more <game>\local (v55, tfcoop 0.17.0; 18 December 2026)
+
+**Built and run in the game (v55a); branch menu-kpf, not committed.** Taffer's Engine 1.2.0 reads menu files from
+every enabled mod and runs every mod's modscript.lua (its devlog), so co-op's pages moved into its kpf.
+- tfcoop/local/menu -> tfcoop/menu (build.py packs menu/ into the kpf): the page, dialogs, Lua, rcss, pictures. Picture
+  paths are absolute (/mods/tfcoop/menu/assets/..., /mods/tfcoop/menu/skins/...): textures load through the renderer,
+  not the file route.
+- Gone: the -local mount patch (tfc_local.c, MenuFolderMount, sig RVA_LOCAL_CHECK); the RmlUi Open hook that cleared the
+  fan mission root for co-op's files (OursLocal, RmlOpenWrap, MenuOpenHook, sig RVA_FM_ROOT: mods' files now win over a
+  campaign's anyway); the copy of the modscript.lua co-op's hid (ModScriptOut, MS_OUT other_modscript.lua,
+  tfcoop_modscript in both consoles, ModScriptAtStart). tfc_sigs.h regenerated (172 entries, only those two less).
+- The page's files: <game>\tfengine\tfcoop (was local\tfcoop): state_<key>.lua, proxy.lua, fmcur.lua, modplan.lua,
+  invite.lua. modscript.lua's hiding block removed; it runs after the game's / campaign's copy now (as it did after the
+  copy before).
+- Download: no local/ folder; READMEs say an old one can be deleted. coop_run / mpn_run put the candidate tfcoop.kpf in
+  the test copy's mods\ for the run (deleted first, never written into; the test copy's own back afterwards) and drop
+  the staged res\menu, so pages and pictures come from mods/tfcoop as for players; modtest deletes before writing.
+- Run v55a (coop_run menu, two copies, File 6): "Taffer's Co-op v55 (tfcoop.dll on Taffer's Engine 1.2.0)", coop.rml /
+  coop.rcss / coop.lua "served from tfcoop", modscript.lua "put together from the game's and 1 mod(s)", Host / Join /
+  Load Game / Ready / Start, both in the mission; 0 ERROR in all four logs; the lobby identical to v54a's; the test
+  copy's tfcoop.kpf back; the test save unchanged. Every fixed picture path and the 25 skin pictures checked in the kpf;
+  the Your Thief previews and the one-button popups weren't on screen in the run.
+- Review fixes: co-op checks the engine is 1.2.0 or later (logs and tells the Co-op page; an older one can't serve the
+  page); make_skins.py / make_hud_art.py write to tfcoop/menu; step1test.ps1 (copied a dxgi.dll into the real game folder
+  to check the -local mount) removed; coop_run / mpn_run refuse to swap tfcoop.kpf outside the test copy or over a
+  backup a killed run left, check the backup and the delete, and remove the candidate when the copy had none;
+  package.py --kpf writes beside the file and moves it over (never into it). The engine now runs the campaign's
+  modscript.lua first and then the mods from the bottom of the list up, so tfcoop (listed first) runs last again and
+  wraps what the others set up, as before.
+
 ### Co-op as a plugin of Taffer's Engine (v54, tfcoop 0.16.0; 18 December 2026)
 
 **Built, reviewed, checked offline and run in the game (v54a); branch plugin, not committed.** User's plan (16 December):
@@ -549,7 +579,7 @@ Generic Dark network messages for doors, frob/pick-up, object create/destroy, so
 - `tfc_session.c`: the session control channel, #included by `tfcoop.c`.
 - `make_skins.py`: the partner skins (needs numpy + Pillow, reads `mods/thiefee.kpf`): recoloured mesh copies and textures into `tfcoop/mesh/`, the skin table `tfcoop/sq_scripts/zz_coop_skins.nut` and the Settings page choices in `coop.lua`; `previews <run tag>` cuts the Settings pictures (`tfcoop/local/menu/skins/`) from a `coop_run.ps1 <tag> menu test=skins avanim phases=23` run. `mods-src/build.py` packages `mesh/`.
 - `tools/tg.ps1`: the test harness (keys, mouse, window pictures, log waits) that `coop_run.ps1` and the other test scripts load; it only sends input to the game's own window. Moved here from `_dromed/tools/` (14 December 2026), where a forwarder now loads this one for the older tools. Its scratch files (`tools/tg_*`) are ignored.
-- `menutest.ps1`, `step1test.ps1`, `modtest.ps1`: step 0 menu tests, proxy-alone check, install path + single-player regression (tfcoop.kpf enabled in cam_mod.ini, backup restored).
+- `menutest.ps1`, `modtest.ps1`: step 0 menu tests, install path (v55: `step1test.ps1`, the proxy-alone check of the -local mount, removed) + single-player regression (tfcoop.kpf enabled in cam_mod.ini, backup restored).
 - `engine/` (v53): Taffer's Engine, the submodule (taffer-thief-engine): `tfe_core.c`, `tfe_plugins.c` and `tfe_api.h` (v54: the plugin interface co-op runs on), `tfe_fixes.c`, `tfe_sigs.c` / `tfe_sigs.h`, `tfe_main.c` (the dxgi.dll), `sigs/make_sigs.py`, `tfengine/`. Before v53 the engine files were here:
 - `tfe_core.c`, `tfe_fixes.c` (v46-v52, now in engine/): the engine layer under co-op, #included by `dxgi_proxy.c` first. The core (log, addresses, code patches, services, console commands, `CoreWrap`, the settings file tfengine.txt) and the engine features every player gets (Mods-page pictures, the overlay destroy fix, the shop icon fix, the shop sort and row tags, the menu-file route, the settings page's state and `tfe_set`) or that co-op asks for (the menu folder). Nothing in them uses co-op's state.
 - `tfengine/` (v50-v52, now in engine/): the files of the mod Taffer's Engine (`tfengine.kpf`, zipped without `art_src/`): `menu/pre_shop.rml` + `rcss/tfe_shop.rcss` (the shop page), `menu/tfe_settings.rml` + `lua/tfe_settings.lua` + `rcss/tfe_settings.rcss` (the settings page), `menu/main_extras.rml` (the Extras link), `menu/assets/tfe_ribbon.png` (from `art_src/ribbon.py`).

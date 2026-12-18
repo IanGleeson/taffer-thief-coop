@@ -55,15 +55,14 @@
 #include <tlhelp32.h>
 #include <stdlib.h>
 #include <stddef.h>   // v30: offsetof
-#define COOP_PROXY_VERSION 54   // co-op's own number (v54: tfcoop.dll; the engine has its own version, api->engineVersion)
-#define COOP_VERSION_TEXT "0.16.0"   // v54: Taffer's Co-op's version (tfcoop/modinfo.json; package.py checks they agree)
+#define COOP_PROXY_VERSION 55   // co-op's own number (v54: tfcoop.dll; v55: its pages in tfcoop.kpf; the engine has its own version)
+#define COOP_VERSION_TEXT "0.17.0"   // v54: Taffer's Co-op's version (tfcoop/modinfo.json; package.py checks they agree)
 #include "tfe_api.h"    // v54: Taffer's Engine's plugin interface (engine/, built with /I engine)
 #include "tfc_sigs.h"   // v26: co-op's game addresses by byte pattern (sigs/make_sigs.py, sigs/sigs.txt; v53: the engine's are in tfe_sigs.h)
 #pragma comment(lib, "advapi32.lib")
 
 #include "tfc_engine.c"  // v54: the engine's interface under co-op's names
 #include "tfc_sigs.c"    // v53: co-op's address table on the engine's resolver, SigsExe (co-op's verdict)
-#include "tfc_local.c"   // v53: the <game>\local menu folder (MenuFolderMount, out of tfe_fixes.c)
 
 // v40: the join check is "players < limit" with the host counted (decompiled, devlog v21); System Shock 2 writes its 4
 // for four players in all. 4-player research (phase 0, 15 December 2026): 4 players plus one slot of slack (a player
@@ -1416,15 +1415,14 @@ static DarkCmd g_cmds[] = {   // v40: sized by its entries
     { "tfcoop_hold_death", 5, 0, (void *)CmdHoldDeath, "Co-op: 1 keeps the mission going while the local player is dead", 0xFFFFFFFFull },
     { "tfcoop_revive",     0, 0, (void *)CmdRevive,    "Co-op: bring the dead local player back to standing", 0xFFFFFFFFull },
     { "tfcoop_unfade",     0, 0, (void *)CmdUnfade,    "Co-op: lift the death fade-out (dead player watching the other)", 0xFFFFFFFFull },
-    { "tfcoop_ui",         5, 0, (void *)CmdUi,        "Co-op menu: page key (state file local/tfcoop/state_<key>.lua)", 0xFFFFFFFFull },
+    { "tfcoop_ui",         5, 0, (void *)CmdUi,        "Co-op menu: page key (state file tfengine/tfcoop/state_<key>.lua)", 0xFFFFFFFFull },
     { "tfcoop_host",       0, 0, (void *)CmdHost,      "Co-op menu: wait for a partner (TCP 5069)", 0xFFFFFFFFull },
     { "tfcoop_join",       5, 0, (void *)CmdJoin,      "Co-op menu: connect to a host: tfcoop_join <code | steam:<lobby> | address[:port]> [code]", 0xFFFFFFFFull },
     { "tfcoop_start",      5, 0, (void *)CmdStart,     "Co-op menu (host): tfcoop_start save:<slot> | mission:<n>:<difficulty>:<loot>", 0xFFFFFFFFull },
     { "tfcoop_leave",      0, 0, (void *)CmdLeave,     "Co-op menu: end the session", 0xFFFFFFFFull },
     { "tfcoop_fmget",      0, 0, (void *)CmdFmGet,     "Co-op menu (client): download the host's fan mission (after a campaign mismatch)", 0xFFFFFFFFull },
     { "tfcoop_menureload", 0, 0, (void *)CmdMenuReload, "Co-op menu: reload every menu document on the next frame (after loading a campaign)", 0xFFFFFFFFull },
-    { "tfcoop_fmcur",      0, 0, (void *)CmdFmCur,     "Co-op menu: write the game's campaign now to local/tfcoop/fmcur.lua", 0xFFFFFFFFull },
-    { "tfcoop_modscript",  0, 0, (void *)CmdModScript, "Co-op menu: copy the modscript.lua that ours hides (fan mission or mod) for ours to run", 0xFFFFFFFFull },
+    { "tfcoop_fmcur",      0, 0, (void *)CmdFmCur,     "Co-op menu: write the game's campaign now to tfengine/tfcoop/fmcur.lua", 0xFFFFFFFFull },
     { "tfcoop_mission",    5, 0, (void *)CmdInfo,      "Co-op (mission script): the mission being played, shown on the Co-op pages", 0xFFFFFFFFull },
     { "tfcoop_final",      5, 0, (void *)CmdFinal,     "Co-op (mission script): 1 when completing this mission ends the campaign (MISSFLAG.STR \"end\")", 0xFFFFFFFFull },
     { "tfcoop_loadslot",   5, 0, (void *)CmdLoadSlot,  "Co-op: load hidden co-op slot 20-29 (also from inside a mission)", 0xFFFFFFFFull },
@@ -1460,7 +1458,6 @@ static void KexStart(void) { char a[256]; KexArgs(a, sizeof a); CmdStart(a); }
 static void KexLeave(void) { CmdLeave(); }
 static void KexFmGet(void) { CmdFmGet(); }   // fan mission downloads (tfc_fmget.c)
 static void KexMenuReload(void) { CmdMenuReload(); }
-static void KexModScript(void) { CmdModScript(); }
 static void KexFmCur(void) { CmdFmCur(); }
 static void KexModPlan(void) { char a[64]; KexArgs(a, sizeof a); CmdModPlan(a); }   // the host's mods (tfc_modget.c)
 // tfcoop_note nosave|noload: the menu refused a save/load; the mission script shows why on the HUD
@@ -1553,7 +1550,7 @@ static void KexKitArm(void)
 }
 static KexCmd g_kexCmds[] = {   // v40: sized by its entries
     { "tfcoop_ui", NULL, KexUi, NULL }, { "tfcoop_host", NULL, KexHost, NULL }, { "tfcoop_join", NULL, KexJoin, NULL },
-    { "tfcoop_start", NULL, KexStart, NULL }, { "tfcoop_leave", NULL, KexLeave, NULL }, { "tfcoop_fmget", NULL, KexFmGet, NULL }, { "tfcoop_menureload", NULL, KexMenuReload, NULL }, { "tfcoop_modscript", NULL, KexModScript, NULL }, { "tfcoop_fmcur", NULL, KexFmCur, NULL }, { "tfcoop_modplan", NULL, KexModPlan, NULL },{ "tfcoop_note", NULL, KexNote, NULL },
+    { "tfcoop_start", NULL, KexStart, NULL }, { "tfcoop_leave", NULL, KexLeave, NULL }, { "tfcoop_fmget", NULL, KexFmGet, NULL }, { "tfcoop_menureload", NULL, KexMenuReload, NULL }, { "tfcoop_fmcur", NULL, KexFmCur, NULL }, { "tfcoop_modplan", NULL, KexModPlan, NULL },{ "tfcoop_note", NULL, KexNote, NULL },
     { "tfcoop_log", NULL, KexLog, NULL }, { "tfcoop_page", NULL, KexPage, NULL }, { "tfcoop_info", NULL, KexInfo, NULL }, { "tfcoop_ready", NULL, KexReady, NULL },
     { "tfcoop_set", NULL, KexSet, NULL }, { "tfcoop_copy", NULL, KexCopy, NULL }, { "tfcoop_scan", NULL, KexScan, NULL },
     { "tfcoop_loadslot", NULL, KexLoadSlot, NULL },
@@ -1574,7 +1571,6 @@ static int RegisterKexCommands(void)   // game thread only, once. v54: 2 = kept 
     else Log("commands: Kex console not reachable - the co-op menu can't talk to the proxy");
     return r;
 }
-static void ModScriptOnMenus(int event, void *data, void *user) { (void)event; (void)data; (void)user; ModScriptAtStart(); }
 
 // v9: in a co-op session only the host saves (the client's mission is a copy of the host's save), and nobody
 // loads during a co-op mission (the partner's copy wouldn't follow). The menu's save/load go through Lua
@@ -1621,10 +1617,7 @@ static void WrapSaveCommands(void)   // game thread, once
 
 static void RegisterCommands(void)   // game thread only
 {
-    // the menu script ours hides, if the menus loaded before the commands existed (tfc_fmget.c); v54: with the commands
-    // still waiting for the menus (the engine adds them then), it runs then too
-    if (RegisterKexCommands() == 2) g_api->On(g_self, TFE_EV_MENUS, ModScriptOnMenus, NULL);
-    else ModScriptAtStart();
+    RegisterKexCommands();   // v55: no menu script of another mod to copy any more (the engine runs every mod's modscript.lua)
     TunRegisterCallbacks();   // v18: Steam invites, "Join Game", networking session requests
     __try { WrapSaveCommands(); } __except (EXCEPTION_EXECUTE_HANDLER) { Log("commands: wrapping quick save/load faulted"); }
     g_cmdsRegistered = 1;
@@ -2713,7 +2706,7 @@ static int InstallConvHook(unsigned char *img)
     return 1;
 }
 
-// v19: <game>\local\tfcoop\proxy.lua = what the proxy found at start-up, for the Co-op page:
+// v19: <game>\tfengine\tfcoop\proxy.lua (v55; was local\tfcoop) = what the proxy found at start-up, for the Co-op page:
 // tfc_proxy = { v = 19, ok = true|false, why = "<text for the player>" }. Rewritten at every start, so an old
 // run's problem doesn't linger.
 static char g_proxyProblem[600];
@@ -2721,11 +2714,11 @@ static void ProxyStatusWrite(void)
 {
     if (!g_gameDir[0]) return;
     char path[MAX_PATH], body[1400], q[1300];
-    _snprintf_s(path, sizeof path, _TRUNCATE, "%s\\local", g_gameDir);
-    if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) return;   // no menu pages to read it
-    _snprintf_s(path, sizeof path, _TRUNCATE, "%s\\local\\tfcoop", g_gameDir);
+    _snprintf_s(path, sizeof path, _TRUNCATE, "%s\\tfengine", g_gameDir);   // v55: the co-op page's files (was local\tfcoop)
     CreateDirectoryA(path, NULL);
-    _snprintf_s(path, sizeof path, _TRUNCATE, "%s\\local\\tfcoop\\proxy.lua", g_gameDir);
+    _snprintf_s(path, sizeof path, _TRUNCATE, "%s\\tfengine\\tfcoop", g_gameDir);
+    CreateDirectoryA(path, NULL);
+    _snprintf_s(path, sizeof path, _TRUNCATE, "%s\\tfengine\\tfcoop\\proxy.lua", g_gameDir);
     LuaStr(q, sizeof q, g_proxyProblem);
     _snprintf_s(body, sizeof body, _TRUNCATE, "tfc_proxy = { v = 19, ok = %s, why = %s }\n", g_proxyProblem[0] ? "false" : "true", q);
     if (!WriteWholeFile(path, body, (DWORD)strlen(body))) Log("start-up: could not write %s (%lu)", path, GetLastError());
@@ -4031,6 +4024,10 @@ static void CoopStart(int viaArg, int viaMod)
     unsigned char *img = g_exe;
     Log("Taffer's Co-op v%d (tfcoop.dll on Taffer's Engine %s) loaded (%s), image base %p", COOP_PROXY_VERSION, g_api->engineVersion, viaMod ? "tfcoop mod enabled" : "-multiplayer", img);
     Log("start-up: Saved Games folder %s", SaveDir());
+    if (g_engineOld) {   // v55
+        Log("ERROR start-up: Taffer's Engine %s is too old for this co-op (1.2.0 or later serves the Co-op page from tfcoop.kpf)", g_api->engineVersion);
+        ProxyProblem("Taffer's Co-op needs the dxgi.dll that comes with it (Taffer's Engine 1.2.0 or later). Unpack the whole download into the game folder again.");
+    }
     if (g_pathLossy) {   // v40
         Log("ERROR start-up: a folder path has characters outside this PC's code page ('?' above) - co-op can't use it");
         ProxyProblem("Co-op can't use your Saved Games or game folder: its path has characters that the older Windows file functions co-op uses can't read. "
@@ -4040,9 +4037,7 @@ static void CoopStart(int viaArg, int viaMod)
     // v19/v26: every address is found first (by pattern, tfc_sigs.c). The hooks below check only a few bytes
     // each; at a wrong address those could still match, and the game would crash at the first damage.
     if (!SigsExe()) {
-        Log("start-up: this game build's code isn't all where co-op expects it - co-op off, nothing of co-op's patched but the menu folder (the engine features go in on their own)");
-        __try { MenuFolderMount(img); }   // the Co-op page says why (tfc_local.c)
-        __except (EXCEPTION_EXECUTE_HANDLER) { }
+        Log("start-up: this game build's code isn't all where co-op expects it - co-op off, nothing of co-op's patched (the Co-op page, in tfcoop.kpf, says why)");
         ProxyProblem("This Thief update changed the game more than this version of Taffer's Co-op can follow, so co-op is off until the mod is updated. "
                      "Everything else in the game works as normal.");
         return;
@@ -4050,9 +4045,6 @@ static void CoopStart(int viaArg, int viaMod)
     g_img = img;   // v19: set before any hook can run (the combat hooks read it)
     ProxyStatusWrite();   // ok, until something below says otherwise
     __try {
-        int mount = MenuFolderMount(img);   // the Co-op pages (tfc_local.c)
-        if (mount == 0) Log("start-up: no local folder next to the exe - not mounting it (the Co-op menu pages are missing)");
-        if (mount < 0) ok = 0;
         ok &= EarlyPatch(img + RVA_NONET_CTOR, NONET_OLD, NONET_NEW, sizeof NONET_OLD, "no_network (constructor)");
         ok &= EarlyPatch(img + RVA_NONET_INIT, NONET_OLD, NONET_NEW, sizeof NONET_OLD, "no_network (Init)");
         {   // v26: old displacement as found, the new one points at this build's "lan"
@@ -4062,7 +4054,6 @@ static void CoopStart(int viaArg, int viaMod)
             if (memcmp(img + RVA_LAN_STR, "lan", 4) != 0) { Log("start-up: net_media default: no \"lan\" where expected - not patching"); ok = 0; }
             else ok &= EarlyPatch(at, mo, mn, sizeof mo, "net_media default lan");
         }
-        MenuOpenHook();   // campaign check: a fan mission's menu files don't hide the co-op menu's (tfc_fmget.c)
         ok &= EarlyPatch(img + RVA_JOIN_WAITFLAG, JOINFLAG_OLD, JOINFLAG_NEW, sizeof JOINFLAG_OLD, "join: player-table wait (v18)");
         g_leavePatched = EarlyPatch(img + RVA_LEAVE_ENDS, LEAVEENDS_OLD, LEAVEENDS_NEW, sizeof LEAVEENDS_OLD, "net: a guest leaving doesn't end the host's session (v42)");
         ok &= EarlyPatch(img + RVA_ACK_COMPARE, ACKCMP_OLD, ACKCMP_NEW, sizeof ACKCMP_OLD, "acks: sequence wrap (v18)");
@@ -4104,6 +4095,10 @@ __declspec(dllexport) int TfePluginLoad(const TfeApi *api, TfePlugin *self)
     if (api->version < TFE_API_VERSION || api->size < sizeof(TfeApi)) return 0;   // an older engine: nothing changed
     EngineLink(api, self);   // tfc_engine.c
     api->SetInfo(self, "Taffer's Co-op", COOP_VERSION_TEXT);
+    {   // v55 (review): the Co-op page is in tfcoop.kpf, which only Taffer's Engine 1.2.0 or later serves
+        int maj = 0, min = 0;
+        if (sscanf_s(api->engineVersion, "%d.%d", &maj, &min) < 2 || maj < 1 || (maj == 1 && min < 2)) g_engineOld = 1;
+    }
     const char *cmd = GetCommandLineA();
     int viaArg = cmd && strstr(cmd, "-multiplayer") != NULL;
     int viaMod = CoopModEnabled();

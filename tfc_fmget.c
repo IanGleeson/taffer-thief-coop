@@ -399,54 +399,6 @@ static void __cdecl CmdFmGet(void)
 // next frame, the way a language change does (RVA_MENU_RELOAD: the Options module's per-frame update), so the menus
 // take the campaign's own files. The page's own kex.reload_all_documents ran inside the page's event and crashed the
 // game (runs fg1, fg4: a freed document's lookup).
-// The co-op menu's own files, whatever campaign is loaded. The game's RmlUi file interface (kexShock2RmlFileInterface,
-// Open = vtable +0x08, 0x1EE1A0) first tries "<fan mission root minus kpf:/>/<path>" when the root (RVA_FM_ROOT)
-// starts with "kpf:/" - as it does after a campaign is loaded while the game runs (fm_path becomes "kpf:/fms", 0x49FD10)
-// - and only then the plain path. So a fan mission that ships menu/lua/modscript.lua (or any file of ours) hid ours
-// (runs fw1, ft1: no Co-op button). The slot points at RmlOpenWrap: for a file that exists in <game>\local (ours) the
-// root's first byte is 0 for the call, so only the plain lookup runs and local\ wins as it does with no fan mission;
-// everything else, the campaign's own files included, goes through unchanged. Research: scratchpad lookup_re.md.
-typedef uintptr_t (*RmlOpenFn)(void *self, const void *path);
-static RmlOpenFn volatile g_rmlOpen;
-
-static int OursLocal(const char *p, size_t n)   // a file of the co-op menu (<game>\local\<path>)
-{
-    while (n && (*p == '/' || *p == '\\')) { p++; n--; }
-    if (!n || n > 200) return 0;
-    char path[MAX_PATH];
-    _snprintf_s(path, sizeof path, _TRUNCATE, "local\\%.*s", (int)n, p);
-    for (char *c = path; *c; c++) if (*c == '/') *c = '\\';
-    DWORD a = GetFileAttributesA(path);
-    return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
-}
-
-static uintptr_t RmlOpenWrap(void *self, const void *str)   // game thread (RmlUi)
-{
-    const char *p = NULL; size_t n = 0;
-    __try {   // std::string (MSVC x64): +0 the chars (inline while the capacity is under 16) or a pointer, +0x10 size, +0x18 capacity
-        n = *(const size_t *)((const char *)str + 0x10);
-        size_t cap = *(const size_t *)((const char *)str + 0x18);
-        p = cap > 15 ? *(const char *const *)str : (const char *)str;
-    } __except (EXCEPTION_EXECUTE_HANDLER) { p = NULL; }
-    if (p && OursLocal(p, n)) {
-        volatile char *root = (volatile char *)(g_img + RVA_FM_ROOT);
-        char first = root[0];
-        if (first) { root[0] = 0; uintptr_t h = g_rmlOpen(self, str); root[0] = first; return h; }
-    }
-    return g_rmlOpen(self, str);
-}
-
-static int MenuOpenHook(void)   // start-up, once the addresses are known
-{
-    // v54: the engine's shared slot (api->HookSlot): the engine's own menu-file hook went in first and runs after this one
-    if (!g_api->HookSlot(g_self, (void **)(g_img + RVA_RMLFILE_VT + 8), (void *)RmlOpenWrap, (void *volatile *)&g_rmlOpen, "co-op menu files (RmlUi Open)")) {
-        Log("start-up: the RmlUi file interface can't be hooked - a fan mission's menu files may hide the co-op menu's");
-        return 0;
-    }
-    Log("start-up: the co-op menu's files win over a fan mission's (RmlUi Open hooked)");
-    return 1;
-}
-
 static void __cdecl CmdMenuReload(void)
 {
     if (!g_img) return;
@@ -525,7 +477,7 @@ static void WsPump(void)   // session thread, every pass
 
 static void WsGetStop(void) { if (g_wsGetId) { Log("fmget: no longer waiting for Workshop item %llu (Steam carries on)", (unsigned long long)g_wsGetId); g_wsGetId = 0; } }
 
-// Console: tfcoop_fmcur (the page, after loading a campaign): local\tfcoop\fmcur.lua says the game's campaign now
+// Console: tfcoop_fmcur (the page, after loading a campaign): tfengine\tfcoop\fmcur.lua says the game's campaign now
 // (tfc_fmcur, "" = the original one) and, for a test, the campaign the host should load (coop_run campA=)
 static void __cdecl CmdFmCur(void)
 {
@@ -535,96 +487,6 @@ static void __cdecl CmdFmCur(void)
     for (char *c = name; *c; c++) if (*c == '"' || *c == '\\') *c = '_';
     for (char *c = test; *c; c++) if (*c == '"' || *c == '\\') *c = '_';
     int n = _snprintf_s(t, sizeof t, _TRUNCATE, "tfc_fmcur = \"%s\"\ntfc_fmtest = \"%s\"\n", name, test);
-    if (n > 0) WriteWholeFile("local\\tfcoop\\fmcur.lua", t, (DWORD)n);
+    if (n > 0) WriteWholeFile("tfengine\\tfcoop\\fmcur.lua", t, (DWORD)n);
 }
 
-// --- the menu script tfcoop hides -------------------------------------------------------------------------------------
-// tfcoop's local\menu\lua\modscript.lua replaces the file of that name in the active fan mission or in another mod: the
-// game loads one (search order: res\, the fan mission, mod_path in order). The one that would have run is copied to
-// local\tfcoop\other_modscript.lua and ours runs it first (TTM's sets its own menu background). The menus ask for it
-// every time they load (tfcoop_modscript, from our modscript.lua); the copy is redone when the campaign or the mod list
-// changed. A compressed entry can't be read here (the game's kpfs and ours are stored): logged, not run.
-#define MS_ENTRY "menu/lua/modscript.lua"
-#define MS_OUT   "local\\tfcoop\\other_modscript.lua"
-static char g_msKey[TFC_MODPATH_MAX + 300];   // game thread: what the copy was made for
-static volatile LONG g_msAsked;               // the menus asked at least once
-
-// base: a .kpf/.zip, or a folder; 1 = found (*data malloc'd)
-static int MsFrom(const char *base, const char *what, char **data, DWORD *size, char *from, size_t fn)
-{
-    size_t k = strlen(base);
-    if (k > 4 && (_stricmp(base + k - 4, ".kpf") == 0 || _stricmp(base + k - 4, ".zip") == 0)) {
-        int r = ZipReadStored(base, MS_ENTRY, data, size, 1u << 20);
-        if (r == -1) Log("menu script: %s has a modscript.lua, but compressed - it can't run beside ours", what);
-        if (r != 1) return 0;
-    } else {
-        char path[MAX_PATH]; _snprintf_s(path, sizeof path, _TRUNCATE, "%s\\menu\\lua\\modscript.lua", base);
-        if (!ReadWholeFile(path, data, size)) return 0;
-    }
-    strncpy_s(from, fn, what, _TRUNCATE);
-    return 1;
-}
-
-static void ModScriptOut(int force)   // game thread
-{
-    char name[256], line[TFC_MODPATH_MAX] = "", key[sizeof g_msKey];
-    FmName(name, sizeof name);
-    {
-        char ini[MAX_PATH], *t = NULL; DWORD sz = 0;
-        _snprintf_s(ini, sizeof ini, _TRUNCATE, "%s\\cam_mod.ini", g_savedGames);
-        if (ReadWholeFile(ini, &t, &sz)) { ModPathLine(t, line, sizeof line); free(t); }
-    }
-    _snprintf_s(key, sizeof key, _TRUNCATE, "%s|%s", name, line);
-    if (!force && !strcmp(key, g_msKey)) return;
-    strcpy_s(g_msKey, sizeof g_msKey, key);
-    char *data = NULL, from[200] = "", base[MAX_PATH], what[200]; DWORD size = 0;
-    if (WsId(name)) {   // a Workshop one: the file Steam installed
-        char file[MAX_PATH]; WsInstalled(WsId(name), file, sizeof file);
-        _snprintf_s(what, sizeof what, _TRUNCATE, "the Workshop fan mission %s", name + 9);
-        if (file[0]) MsFrom(file, what, &data, &size, from, sizeof from);
-    } else if (name[0]) {   // the fan mission: its file in fms\, or its folder
-        char file[128]; unsigned long long b;
-        _snprintf_s(what, sizeof what, _TRUNCATE, "the fan mission %s", name);
-        if (FmFileFind(name, file, sizeof file, &b)) _snprintf_s(base, sizeof base, _TRUNCATE, "%s\\fms\\%s", g_gameDir, file);
-        else _snprintf_s(base, sizeof base, _TRUNCATE, "%s\\fms\\%s", g_gameDir, name);
-        MsFrom(base, what, &data, &size, from, sizeof from);
-    }
-    for (char *ctx = NULL, *tok = data ? NULL : strtok_s(line, "+", &ctx); tok && !data; tok = strtok_s(NULL, "+", &ctx)) {   // the mods, in order
-        const char *m = tok;
-        if (_strnicmp(m, "kpf:/mods/", 10) == 0) m += 10; else continue;
-        if (_stricmp(m, "tfcoop") == 0) continue;
-        _snprintf_s(what, sizeof what, _TRUNCATE, "the mod %s", m);
-        _snprintf_s(base, sizeof base, _TRUNCATE, "%s\\mods\\%s.kpf", g_gameDir, m);
-        if (GetFileAttributesA(base) == INVALID_FILE_ATTRIBUTES) _snprintf_s(base, sizeof base, _TRUNCATE, "%s\\mods\\%s", g_gameDir, m);
-        MsFrom(base, what, &data, &size, from, sizeof from);
-    }
-    if (data) {
-        char head[300]; int hl = _snprintf_s(head, sizeof head, _TRUNCATE, "-- %s's menu/lua/modscript.lua, copied by Taffer's Co-op (its own file of that name hides this one)\n", from);
-        char *all = (char *)malloc((size_t)hl + size);
-        if (all) { memcpy(all, head, hl); memcpy(all + hl, data, size); WriteWholeFile(MS_OUT, all, (DWORD)(hl + size)); free(all); }
-        Log("menu script: %s's modscript.lua runs before ours (%lu bytes)", from, size);
-        free(data);
-    } else {
-        DeleteFileA(MS_OUT);
-        Log("menu script: no other modscript.lua (campaign \"%s\")", name);
-    }
-}
-
-// Console: tfcoop_modscript (our modscript.lua, every time the menus load, before it runs the copy)
-static void __cdecl CmdModScript(void)
-{
-    InterlockedExchange(&g_msAsked, 1);
-    ModScriptOut(0);
-}
-
-// The proxy's commands are added ~2 s into the game, about when the main menu first loads: if the menus asked before
-// the command existed, a copy made now reaches them by reloading them once (only when there is one to run)
-static void ModScriptAtStart(void)   // game thread, once the commands are registered
-{
-    if (g_msAsked) return;
-    ModScriptOut(1);
-    if (GetFileAttributesA(MS_OUT) != INVALID_FILE_ATTRIBUTES && g_img) {
-        *(volatile unsigned char *)(g_img + RVA_MENU_RELOAD) = 1;
-        Log("menu script: the menus loaded before our commands - reloading them once with it");
-    }
-}

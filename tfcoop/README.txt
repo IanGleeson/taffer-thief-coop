@@ -1,4 +1,4 @@
-TAFFER'S CO-OP  0.16.0  (experimental)
+TAFFER'S CO-OP  0.17.0  (experimental)
 =====================================
 
 WHAT IT DOES
@@ -254,17 +254,19 @@ KNOWN LIMITATIONS
 INSTALLING
   Unpack the download into the game folder, e.g.
     ...\steamapps\common\Thief The Dark Project Remastered\
-  It adds dxgi.dll (Taffer's Engine, which loads tfcoop.dll), the folders
-  "tfengine" (tfengine\plugins\tfcoop.dll) and "local" next to
+  It adds dxgi.dll (Taffer's Engine, which loads tfcoop.dll) and the
+  folder tfengine (tfengine\plugins\tfcoop.dll) next to
   Thief1Remastered.exe, and tfcoop.kpf and tfengine.kpf to the "mods"
-  folder. Unpack over an older version: its dxgi.dll is replaced. Then
-  start the game, open Extras > Mods, select TFCOOP under Available Mods,
-  click Add, do the same for TFENGINE (Taffer's Engine's shop and settings
-  pages; co-op works without it), then Apply, and restart the game.
+  folder. Unpack over an older version: its dxgi.dll is replaced, and the
+  "local" folder that versions before 0.17.0 put next to
+  Thief1Remastered.exe can be deleted. Then start the game, open Extras >
+  Mods, select TFCOOP under Available Mods, click Add, do the same for
+  TFENGINE (Taffer's Engine's shop and settings pages; co-op works without
+  it), then Apply, and restart the game.
 
-  Removing co-op only: delete tfengine\plugins\tfcoop.dll, the "local"
-  folder and mods\tfcoop.kpf. Removing Taffer's Engine too: delete
-  dxgi.dll, the "tfengine" folder and mods\tfengine.kpf.
+  Removing co-op only: delete tfengine\plugins\tfcoop.dll, the folder
+  tfengine\tfcoop and mods\tfcoop.kpf. Removing Taffer's Engine too:
+  delete dxgi.dll, the "tfengine" folder and mods\tfengine.kpf.
 
   With co-op enabled or not, Taffer's Engine also fixes a few of the
   game's own problems: Extras > Mods shows each mod's picture (the game

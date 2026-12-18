@@ -1,21 +1,12 @@
 -- Taffer's Co-op: menu hook.
--- base.kpf's menu/lua/modscript.lua is empty ("Mods can override this file"); the co-op DLL (tfcoop.dll)
--- mounts <game>\local so this copy replaces it. main.rml, main_extras.rml and tpl_dialog.rml load it,
--- so everything here must cope with running many times.
+-- base.kpf's menu/lua/modscript.lua is empty ("Mods can override this file"). v55: this one is in tfcoop.kpf, and
+-- Taffer's Engine (1.2.0) runs the game's or the fan mission's copy first, then every enabled mod's from the bottom of
+-- the mod list up (tfcoop, listed first, runs last and wraps what the others set up), so this copy no longer hides any
+-- of them. main.rml, main_extras.rml and tpl_dialog.rml load it, so everything here must
+-- cope with running many times. The co-op DLL's files for this page are in <game>\tfengine\tfcoop.
 
 -- Shared state, kept across documents (Lua globals persist between pages).
 tfcoop = tfcoop or { state = nil, seen_cmd = nil, wrapped = false }
-
--- This file hides any other menu/lua/modscript.lua: the active fan mission's or another mod's (the game loads one).
--- The proxy copies the one that would have run (tfcoop_modscript, tfc_fmget.c) and it runs here first, so its menu
--- changes stay (a fan mission's own background) and the co-op hooks below wrap them.
-if kex ~= nil and kex.execute ~= nil then
-    pcall(kex.execute, "tfcoop_modscript")
-    local ok, err = pcall(dofile, "local/tfcoop/other_modscript.lua")
-    if not ok and not string.find(tostring(err), "No such file", 1, true) and not string.find(tostring(err), "cannot open", 1, true) then
-        pcall(kex.execute, "tfcoop_log menu: ERROR in the other modscript.lua: " .. tostring(err))
-    end
-end
 
 -- Read the proxy's state file for this menu session. Returns the table or nil.
 function tfcoop.read_state()
@@ -23,7 +14,7 @@ function tfcoop.read_state()
         return nil
     end
     tfc_state = nil
-    local ok = pcall(dofile, "local/tfcoop/state_" .. tfcoop.key .. ".lua")
+    local ok = pcall(dofile, "tfengine/tfcoop/state_" .. tfcoop.key .. ".lua")
     if ok and tfc_state ~= nil then
         tfcoop.state = tfc_state
     end
@@ -35,7 +26,7 @@ end
 function tfcoop.fm_current()
     tfc_fmcur, tfc_fmtest = nil, nil
     pcall(kex.execute, "tfcoop_fmcur")
-    pcall(dofile, "local/tfcoop/fmcur.lua")
+    pcall(dofile, "tfengine/tfcoop/fmcur.lua")
     return tfc_fmcur, tfc_fmtest
 end
 
@@ -51,7 +42,7 @@ function tfcoop.fm_same(a, b)
 end
 
 -- The host's mods (tfc_modget.c): one step of a switch. The proxy writes the console commands for it to
--- local/tfcoop/modplan.lua (nonce: this call's, so a file left from before is never run); they run here, in order.
+-- tfengine/tfcoop/modplan.lua (nonce: this call's, so a file left from before is never run); they run here, in order.
 -- Returns ok, plan (plan.active: there was something to do; plan.fail: why it stopped).
 tfcoop.mod_nonce = tfcoop.mod_nonce or 0
 function tfcoop.mod_run(step)
@@ -59,7 +50,7 @@ function tfcoop.mod_run(step)
     local nonce = tostring(tfcoop.mod_nonce) .. "x" .. tostring(math.random(100000, 999999))
     tfc_modplan = nil
     pcall(kex.execute, "tfcoop_modplan " .. step .. " " .. nonce)
-    pcall(dofile, "local/tfcoop/modplan.lua")
+    pcall(dofile, "tfengine/tfcoop/modplan.lua")
     local p = tfc_modplan
     if type(p) ~= "table" or p.nonce ~= nonce then
         return false, nil
@@ -125,10 +116,10 @@ function tfcoop.mods_restore_idle()
     return tfcoop.mods_restore()
 end
 
--- v19: what the proxy found at start-up (local/tfcoop/proxy.lua): { ok = true|false, why = text }, or nil.
+-- v19: what the proxy found at start-up (tfengine/tfcoop/proxy.lua): { ok = true|false, why = text }, or nil.
 function tfcoop.read_proxy()
     tfc_proxy = nil
-    local ok = pcall(dofile, "local/tfcoop/proxy.lua")
+    local ok = pcall(dofile, "tfengine/tfcoop/proxy.lua")
     if ok and type(tfc_proxy) == "table" then
         return tfc_proxy
     end
@@ -1182,12 +1173,12 @@ if thief ~= nil and thief.refresh_stats ~= nil and not tfcoop.stats_wrapped then
     end
 end
 
--- v18: Steam invites. The proxy writes local/tfcoop/invite.lua when this copy was started for an invite
+-- v18: Steam invites. The proxy writes tfengine/tfcoop/invite.lua when this copy was started for an invite
 -- ("+connect_lobby") or an invite / "Join Game" arrives while it runs; the main menu opens the Co-op page,
 -- which joins. A tick on the main menu (kex.animate -> animationend) looks once a second.
 function tfcoop.invite_check()
     tfc_invite = nil
-    local ok = pcall(dofile, "local/tfcoop/invite.lua")
+    local ok = pcall(dofile, "tfengine/tfcoop/invite.lua")
     if not ok or tfc_invite == nil or tfc_invite.seq == nil then
         return
     end

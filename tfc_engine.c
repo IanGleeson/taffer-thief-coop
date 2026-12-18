@@ -16,6 +16,7 @@ static int g_verbose;   // v9: periodic diagnostics (test runs: -multiplayer or 
 static unsigned char *g_exe;       // the exe's image (Co-op's own g_img is set only once co-op's addresses checked out)
 static char g_gameDir[MAX_PATH];   // the game folder
 static int g_pathLossy;            // v40: a folder path has characters outside this PC's code page
+static int g_engineOld;            // v55: the engine is older than 1.2.0 (it can't serve the Co-op page from tfcoop.kpf)
 static const char *SaveDir(void) { return g_api->saveDir; }
 static int FlagFile(const char *name)
 {

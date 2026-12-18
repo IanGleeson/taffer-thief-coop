@@ -1,7 +1,7 @@
 -- Taffer's Co-op: the Co-op page (menu/coop.rml).
 --
 -- The page talks to the co-op DLL (tfcoop.dll) with console commands (kex.execute "tfcoop_...") and reads
--- the proxy's answers from local/tfcoop/state_<key>.lua about four times a second. Lua has no timers, so
+-- the proxy's answers from tfengine/tfcoop/state_<key>.lua about four times a second. Lua has no timers, so
 -- the poll is an animation that restarts itself (the same trick as base.kpf's dialog_saving.rml).
 -- The game's own net_host / net_client / net_leave run the actual game session.
 --
@@ -1867,7 +1867,7 @@ local function settings_view(doc, st)
         -- v17: a picture of the chosen look (make_skins.py previews: with a sword, and drawing a bow)
         local look = skin
         if colour ~= "original" then look = skin .. "_" .. colour end
-        rows = rows .. '<coop_skinprev><img src="/menu/skins/' .. look .. '.png" /><coop_frame /></coop_skinprev>'
+        rows = rows .. '<coop_skinprev><img src="/mods/tfcoop/menu/skins/' .. look .. '.png" /><coop_frame /></coop_skinprev>'
     end
     if set_html(doc, "coop_setrows", rows) and coop.cycled ~= nil then   -- the redraw lost the focus: back to that row
         focus(doc, "coop_row_" .. coop.cycled)

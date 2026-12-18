@@ -86,6 +86,11 @@ function WaitLog([int]$id, [long]$mark, [string]$re, [double]$secs, [string]$wha
 if (Get-Process -Name Thief1Remastered -ErrorAction SilentlyContinue) { "Thief already running - abort"; exit 1 }
 if (Test-Path "$G\res") { "res\ already exists - abort"; exit 1 }
 if ($menu -and (Test-Path "$G\local")) { "local\ already exists - abort"; exit 1 }
+# v55: the candidate tfcoop.kpf replaces the test copy's for the run (restored after): only in a test copy, and never over
+# a backup a killed run left behind
+$KPF = "$G\mods\tfcoop.kpf"; $KPFB = "$Q\tfcoop.kpf.$tag.bak"; $hadKpf = Test-Path $KPF
+if ($G -eq $SRC) { "no test copy (D:\ThiefTest) - co-op runs swap tfcoop.kpf, so they only run in one: python -I mods-src/_coop/make_testgame.py"; exit 1 }
+if (Test-Path $KPFB) { "a tfcoop.kpf backup from an earlier run is still there ($KPFB) - put it back in $G\mods first"; exit 1 }
 Remove-Item "$SG\tfcoop_*.log" -ErrorAction SilentlyContinue
 $TS = "$SG\saves\game0005.sav"; $TSB = "$Q\game0005.sav.$tag.bak"; Copy-Item $TS $TSB -Force; $tsHash = (Get-FileHash $TS).Hash
 $QS = "$SG\saves\quick.sav"; $QSB = "$Q\quick.sav.$tag.bak"; $hadQs = Test-Path $QS; if ($hadQs) { Copy-Item $QS $QSB -Force; $qsHash = (Get-FileHash $QS).Hash }
@@ -96,7 +101,17 @@ New-Item -ItemType Directory "$G\tfengine\plugins" -Force | Out-Null; Copy-Item 
 & python -I "$SRC\mods-src\build.py" stage _coop/tfcoop "$G\res" | Out-Null
 & python -I -c "import sys; sys.path.insert(0, sys.argv[1]); import build; open(sys.argv[3], 'wb').write(build.content(sys.argv[2]))" "$SRC\mods-src" "$SRC\mods-src\_coop\tests\zz_coop_tests.nut" "$G\res\sq_scripts\zz_coop_tests.nut"
 [System.IO.File]::WriteAllText("$G\res\sq_scripts\zz_coop_testcfg.nut", "::TFC_TEST <- `"$test`";`r`n")
-if ($menu) { Copy-Item "$SRC\mods-src\_coop\tfcoop\local" "$G\local" -Recurse }
+# v55: the co-op pages are in tfcoop.kpf: the candidate kpf goes into the test copy's mods\ for the run (its own copy back
+# afterwards; deleted first, never written into: test-copy files may be hardlinks), and the staged res\menu goes, so the
+# pages and their pictures come from mods/tfcoop as in a player's game
+if ($hadKpf) {
+  Copy-Item $KPF $KPFB -Force
+  if (-not (Test-Path $KPFB)) { "the test copy's tfcoop.kpf couldn't be backed up - abort"; exit 1 }
+  Remove-Item $KPF -Force
+  if (Test-Path $KPF) { "the test copy's tfcoop.kpf couldn't be removed (in use?) - abort"; exit 1 }
+}
+& python -I "$SRC\mods-src\_coop\package.py" --kpf $KPF | Out-Null
+Remove-Item "$G\res\menu" -Recurse -Force -ErrorAction SilentlyContinue
 $CFG = "$SG\tp_coop.json"; $CFGB = "$Q\tp_coop.json.$tag.bak"; $hadCfg = Test-Path $CFG; if ($hadCfg) { Copy-Item $CFG $CFGB -Force }
 $sets = @(); foreach ($opt in $args) { if ("$opt" -match '^(gold|shop|confirmLoad|lateJoin|onDeath|watchView|respawnAt|respawnDelay)=(\w+)$') {
   $sk = $Matches[1]; $sv = $Matches[2]   # (a second -match below would overwrite $Matches)
@@ -335,7 +350,9 @@ try {
   if ($hadCfg) { Copy-Item $CFGB $CFG -Force } else { Remove-Item $CFG -Force -ErrorAction SilentlyContinue }
   Remove-Item "$G\steam_appid.txt", "$G\dxgi.dll" -Force -ErrorAction SilentlyContinue
   Remove-Item "$G\res", "$G\tfengine" -Recurse -Force -ErrorAction SilentlyContinue   # v54: tfengine\plugins\tfcoop.dll
-  if ($menu) { Remove-Item "$G\local" -Recurse -Force -ErrorAction SilentlyContinue; Remove-Item "$SG\tfcoop_recent.txt" -Force -ErrorAction SilentlyContinue }
+  if ($menu) { Remove-Item "$SG\tfcoop_recent.txt" -Force -ErrorAction SilentlyContinue }
+  if (Test-Path $KPFB) { Remove-Item $KPF -Force -ErrorAction SilentlyContinue; Copy-Item $KPFB $KPF -Force; Remove-Item $KPFB -Force }   # v55: the test copy's own tfcoop.kpf
+  elseif (-not $hadKpf) { Remove-Item $KPF -Force -ErrorAction SilentlyContinue }   # it had none: the candidate goes
   Remove-Item "$SG\tfcoop_testlink.txt" -Force -ErrorAction SilentlyContinue
   Remove-Item "$SG\saves\game0020.sav", "$SG\saves\game0021.sav", "$SG\tfcoop_kit*.txt" -Force -ErrorAction SilentlyContinue
   if ($hadGear) { Copy-Item $GEARB $GEAR -Force } else { Remove-Item $GEAR -Force -ErrorAction SilentlyContinue }

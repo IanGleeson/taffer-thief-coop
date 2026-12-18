@@ -67,7 +67,6 @@ enum {
     SIG_RVA_PHYS_ALT,
     SIG_RVA_PHYS_RESUME,
     SIG_RVA_KEX_ASSERT,
-    SIG_RVA_LOCAL_CHECK,
     SIG_RVA_NONET_CTOR,
     SIG_RVA_NONET_INIT,
     SIG_RVA_MEDIA_DEFAULT,
@@ -107,7 +106,6 @@ enum {
     SIG_RVA_ACH_MAIN,
     SIG_RVA_CURRENT_FM,
     SIG_RVA_MENU_RELOAD,
-    SIG_RVA_FM_ROOT,
     SIG_RVA_THROW_OBJ,
     SIG_RVA_DROP_FORCE,
     SIG_RVA_FROB_SEND,
@@ -251,7 +249,6 @@ static const SigDef g_sigDefs[SIG_COUNT] = {
     { "RVA_PHYS_ALT", 0, 0, 0, "33 FF 39 7B 1C 0F 8E ?? ?? ?? ?? 8B F7 44 8B F7", 0, 0, 0, 0, 0, 0, 0x518186u, 0, 0x518186u },
     { "RVA_PHYS_RESUME", 0, 0, 0, "F3 0F 10 00 0F 2F 05 ?? ?? ?? ?? 76 0A F2 0F 10 05 ?? ?? ?? ??", 0, 0, 0, 0, 0, 0, 0x518157u, 0, 0x518157u },
     { "RVA_KEX_ASSERT", 0, 0, 0, "40 55 53 56 57 41 54 41 56 41 57 48 8D AC 24 C0 F7 FF FF", 0, 0, 0, 0, 0, 0, 0x13DA20u, 0, 0x13DA20u },
-    { "RVA_LOCAL_CHECK", 0, 0, 0, "0F 84 ?? ?? ?? ?? 8B 05 ?? ?? ?? ?? 0F BA E0 08 73 17", 0, 0, 0, 0, 0, 0, 0x15E78Eu, 0, 0x15E78Eu },
     { "RVA_NONET_CTOR", 0, 0, 0, "74 1A 8B 45 48 0F AF 05 ?? ?? ?? ?? 48 63 C8 48 03 0D ?? ?? ?? ??", 0, 0, 0, 0, 0, 0, 0x4AD6AFu, 0, 0x4AD6AFu },
     { "RVA_NONET_INIT", 0, 0, 0, "74 1A 8B 45 28 0F AF 05 ?? ?? ?? ?? 48 63 C8 48 03 0D ?? ?? ?? ??", 0, 0, 0, 0, 0, 0, 0x4AAC51u, 0, 0x4AAC51u },
     { "RVA_MEDIA_DEFAULT", 0, 0, 0, "F2 0F 10 05 ?? ?? ?? ?? F2 41 0F 11 07 0F B6 05 ?? ?? ?? ??", 0, 0, 0, 0, 0, 0, 0x4AACF5u, 0, 0x4AACF5u },
@@ -291,7 +288,6 @@ static const SigDef g_sigDefs[SIG_COUNT] = {
     { "RVA_ACH_MAIN", 0, 0, 0, "40 53 48 83 EC 20 33 DB 48 8D 05 ?? ?? ?? ?? 8B CB", 0, 0, 0, 0, 0, 0, 0x3875E0u, 0, 0x3875E0u },
     { "RVA_CURRENT_FM", 0, 1, 0, "48 8D 05 ?? ?? ?? ?? 8B CB 38 0D ?? ?? ?? ?? 48 0F 45 C8", 3, 7, 0, "4C 8D 35 ?? ?? ?? ?? 33 DB 8B C3 38 05 ?? ?? ?? ??", 3, 7, 0x3875E8u, 0x4A3EA4u, 0x19E8430u },
     { "RVA_MENU_RELOAD", 0, 1, 0, "80 3D ?? ?? ?? ?? 00 74 25 C6 05 ?? ?? ?? ?? 00", 2, 7, 0, "C6 05 ?? ?? ?? ?? 00 E8 ?? ?? ?? ?? 48 8B 08 48 8B 51 18", 2, 7, 0x29C26Cu, 0x29C275u, 0x193BF0Fu },
-    { "RVA_FM_ROOT", 0, 1, 0, "48 8D 05 ?? ?? ?? ?? 41 8B FC 44 38 25 ?? ?? ?? ??", 3, 7, 0, "48 8D 0D ?? ?? ?? ?? 44 8B C3 44 38 05 ?? ?? ?? ??", 3, 7, 0x1EE510u, 0x37727Eu, 0x19E8530u },
     { "RVA_THROW_OBJ", 0, 0, 0, "48 8B C4 48 89 58 08 48 89 70 10 48 89 78 18 55 41 54 41 55 41 56 41 57 48 8D 68 A8", 0, 0, 0, 0, 0, 0, 0x420540u, 0, 0x420540u },
     { "RVA_DROP_FORCE", 0, 1, 0, "0F 2F 15 ?? ?? ?? ?? 72 0D F3 0F 10 05 ?? ?? ?? ??", 3, 7, 0, "F3 44 0F 10 0D ?? ?? ?? ?? F3 0F 5A C0 44 0F 29 6C 24 40", 5, 9, 0x35AD40u, 0x415A07u, 0xDAE1B8u },
     { "RVA_FROB_SEND", 0, 0, 0, "48 8B C4 48 89 58 18 55 56 57 41 56 41 57 48 83 EC 50", 0, 0, 0, 0, 0, 0, 0x461CE0u, 0, 0x461CE0u },
@@ -429,7 +425,6 @@ static unsigned g_rva[SIG_COUNT];
 #define RVA_PHYS_ALT (g_rva[SIG_RVA_PHYS_ALT])
 #define RVA_PHYS_RESUME (g_rva[SIG_RVA_PHYS_RESUME])
 #define RVA_KEX_ASSERT (g_rva[SIG_RVA_KEX_ASSERT])
-#define RVA_LOCAL_CHECK (g_rva[SIG_RVA_LOCAL_CHECK])
 #define RVA_NONET_CTOR (g_rva[SIG_RVA_NONET_CTOR])
 #define RVA_NONET_INIT (g_rva[SIG_RVA_NONET_INIT])
 #define RVA_MEDIA_DEFAULT (g_rva[SIG_RVA_MEDIA_DEFAULT])
@@ -469,7 +464,6 @@ static unsigned g_rva[SIG_COUNT];
 #define RVA_ACH_MAIN (g_rva[SIG_RVA_ACH_MAIN])
 #define RVA_CURRENT_FM (g_rva[SIG_RVA_CURRENT_FM])
 #define RVA_MENU_RELOAD (g_rva[SIG_RVA_MENU_RELOAD])
-#define RVA_FM_ROOT (g_rva[SIG_RVA_FM_ROOT])
 #define RVA_THROW_OBJ (g_rva[SIG_RVA_THROW_OBJ])
 #define RVA_DROP_FORCE (g_rva[SIG_RVA_DROP_FORCE])
 #define RVA_FROB_SEND (g_rva[SIG_RVA_FROB_SEND])

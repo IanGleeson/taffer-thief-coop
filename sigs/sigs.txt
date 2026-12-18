@@ -63,7 +63,6 @@ RVA_PHYS_SITE              0x0516D27  exe
 RVA_PHYS_ALT               0x0516D66  exe
 RVA_PHYS_RESUME            0x0516D37  exe
 RVA_KEX_ASSERT             0x013D6F0  exe
-RVA_LOCAL_CHECK            0x015E45E  exe  # mount: je past the <game>\local mount when -local is absent
 RVA_NONET_CTOR             0x04AC28F  exe  # cNetManager ctor: je when no_network is not defined
 RVA_NONET_INIT             0x04A9831  exe  # netman Init: same check
 RVA_MEDIA_DEFAULT          0x04A98D5  exe  # netman Init: movsd xmm0,[rip+X] loads the default "internet"
@@ -103,7 +102,6 @@ RVA_ACH_SRV_OBJ            0x14B2118  exe  # the cAchievementSrv instance (its v
 RVA_ACH_MAIN               0x0386320  exe  # vtable +0x38: 1 in The Dark Project campaign (the knockout checks need it)
 RVA_CURRENT_FM             0x19E52C0  exe  # char[256]: the active fan mission (SetCurrentFM 0x4A2F50, modmanager.cpp); "" = the original campaign, "workshop:<id>" for a Workshop one
 RVA_MENU_RELOAD           0x1938EBF  exe  # byte: 1 = the Options module's per-frame update (kexShock2RmlModuleOptions vt+0x40, 0x29B470) reloads every menu document next frame, as for a language change, and clears it
-RVA_FM_ROOT                0x19E53C0  exe  # char[0x204]: the active fan mission's file root (SetCurrentFM): "fms/x.kpf" from -fm, "kpf:/fms/<stem>" after a runtime load
 RVA_THROW_OBJ              0x041F280  exe  # bool (thrower, obj, float force): place a carried object in front of the thrower
 RVA_DROP_FORCE             0x0DAC010  exe  # float: the Drop key's force
 RVA_FROB_SEND              0x0460A20  exe
