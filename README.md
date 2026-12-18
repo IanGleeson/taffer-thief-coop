@@ -4,7 +4,7 @@
 
 Two to four players play the campaign of Thief: The Dark Project Remastered together, each on their own PC, from one mission to the next. One player hosts and loads a save or starts a new game; the others join through a Steam invite, the lobby code, the list of public games or the host's address.
 
-Experimental. The current version is 0.18.0. Everything has been tested with two, three and four copies of the game on one PC; playing over the internet hasn't been tested yet.
+Experimental. The current version is 0.19.0. Everything has been tested with two, three and four copies of the game on one PC; playing over the internet hasn't been tested yet.
 
 **[Download the latest release](https://github.com/IanGleeson/taffer-thief-coop/releases)**
 

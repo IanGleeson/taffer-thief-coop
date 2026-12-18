@@ -56,7 +56,7 @@
 #include <stdlib.h>
 #include <stddef.h>   // v30: offsetof
 #define COOP_PROXY_VERSION 56   // co-op's own number (v54: tfcoop.dll; v55: its pages in tfcoop.kpf; v56: built on plugin interface 3 (engine 1.5.0); the engine has its own version)
-#define COOP_VERSION_TEXT "0.18.0"   // v54: Taffer's Co-op's version (tfcoop/modinfo.json; package.py checks they agree)
+#define COOP_VERSION_TEXT "0.19.0"   // v54: Taffer's Co-op's version (tfcoop/modinfo.json; package.py checks they agree)
 #include "tfe_api.h"    // v54: Taffer's Engine's plugin interface (engine/, built with /I engine)
 #include "tfc_sigs.h"   // v26: co-op's game addresses by byte pattern (sigs/make_sigs.py, sigs/sigs.txt; v53: the engine's are in tfe_sigs.h)
 #pragma comment(lib, "advapi32.lib")

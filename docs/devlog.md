@@ -4,6 +4,14 @@ The working notes behind the mod: what each version does, how it was tested and 
 
 ## Status by step
 
+### Built on Taffer's Engine 1.6.0 (tfcoop 0.19.0; 18 December 2026)
+
+The submodule engine/ moves to 00df372 (engine 1.6.0: 1024 overlay bitmaps, another mod's dxgi.dll after the engine,
+overlay items keep their pictures when a frame skips them and through the pause menu, uncompressed 32-bit .dds); co-op's
+own code is unchanged (still v56, interface 3). READMEs: Smart App Control, another mod's dxgi.dll beside co-op.
+- Run v57a (coop_run menu, two copies, File 6): "Taffer's Co-op v56 (tfcoop.dll on Taffer's Engine 1.6.0)" in both, both
+  in the mission, 0 ERROR. Earlier with this engine (its own devlog): a pause during co-op (cp1) keeps each copy's items.
+
 ### Built on Taffer's Engine 1.5.0 (v56, tfcoop 0.18.0; 18 December 2026)
 
 The submodule engine/ moves to ce957d5 (engine 1.5.0: the shop from the mods' shop.json, settings for mods and plugins,
