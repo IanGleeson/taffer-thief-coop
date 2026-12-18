@@ -250,6 +250,13 @@ KNOWN LIMITATIONS
     and a few mission-specific achievements for the other players.
   - Connecting over the internet hasn't been tested yet either; everything
     else was tested with two, three and four copies of the game on one PC.
+  - Windows 11's Smart App Control blocks DLLs that aren't signed, and
+    neither dxgi.dll nor tfcoop.dll is. With it on, Windows may refuse to
+    load them, and Co-op is missing from the main menu. The setting is in
+    Windows Security > App & browser control > Smart App Control.
+  - Another mod that is also a dxgi.dll, such as ReShade, can be used
+    beside co-op: rename its dxgi.dll to dxgi_chain.dll. Taffer's Engine's
+    README.txt says which ones have been tried.
 
 INSTALLING
   Unpack the download into the game folder, e.g.

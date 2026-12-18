@@ -67,6 +67,8 @@ The download puts a file called `dxgi.dll` in the game folder, which Windows loa
 - A player who joins a running mission while their old game is still listed on the host's side (up to about a minute after it was lost) waits until the host's game lets go of the old one.
 - The game pauses until every player is in the mission.
 - Not tested yet: playing over the internet (with two players or more), a fan mission's own maps in co-op, gongs, and a few mission-specific achievements for the other players.
+- Windows 11's Smart App Control blocks DLLs that aren't signed, and neither `dxgi.dll` nor `tfcoop.dll` is. With it on, Windows may refuse to load them, and co-op is missing from the main menu. See [Taffer's Engine's README](https://github.com/IanGleeson/taffer-thief-engine#smart-app-control).
+- Another mod that is also a `dxgi.dll`, such as ReShade, can be used beside co-op: rename it `dxgi_chain.dll`. Which ones have been tried, and how they did, is in [Taffer's Engine's README](https://github.com/IanGleeson/taffer-thief-engine#other-dxgidll-mods).
 
 ## Building
 
