@@ -278,8 +278,12 @@ INSTALLING
   With co-op enabled or not, Taffer's Engine also fixes a few of the
   game's own problems: Extras > Mods shows each mod's picture (the game
   shows its default picture for every mod in the mods folder), removing a
-  mod's HUD icon no longer blanks the picture of another, and shop rows
-  scrolled in with the mouse wheel get their pictures. It also sorts the
+  mod's HUD icon no longer blanks the picture of another, mods can show
+  256 overlay items (HUD icons and the like) instead of 64 and load 1024
+  pictures for them instead of 128, an item keeps its picture when a mod
+  skips drawing it or the pause menu opens, uncompressed 32-bit .dds
+  textures get their own colours, and shop rows scrolled in with the
+  mouse wheel get their pictures. It also sorts the
   shop's lists by type; to keep the game's own order, put shopSort=0 in
   tfengine.txt in the folder named under Logs below. With a game version
   it doesn't recognise, co-op stays off, and so does each fix whose code
