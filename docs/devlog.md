@@ -4,6 +4,16 @@ The working notes behind the mod: what each version does, how it was tested and 
 
 ## Status by step
 
+### The engine submodule at Taffer's Engine 1.7.0 with v68 / v69 (18 December 2026; not released)
+
+engine/ moves from 00df372 (1.6.0) to f595473: 1.7.0 (the shop opened to mods; the engine's own shop sort, boxes and
+ribbon moved to Taffer's Tweaks and Taffer's Economy), overlay handlers taken away safely while they run (v68), soft
+edges in overlay items (v69), docs/scripts.md. Plugin interface still 3: co-op's code unchanged. READMEs: TFENGINE's
+role (settings page, what other mods add to the menus), the two overlay fixes, the shop sort line and shopSort=0
+removed (no longer the engine's).
+- Built: tfcoop.dll and dxgi.dll with no warnings; sigs/test_sigs on the current build: both tables found, all at their
+  hints, co-op's engine entries ok. Not yet run in the game with co-op (coop_run).
+
 ### Built on Taffer's Engine 1.6.0 (tfcoop 0.19.0; 18 December 2026)
 
 The submodule engine/ moves to 00df372 (engine 1.6.0: 1024 overlay bitmaps, another mod's dxgi.dll after the engine,

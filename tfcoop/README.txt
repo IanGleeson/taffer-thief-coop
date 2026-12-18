@@ -268,8 +268,9 @@ INSTALLING
   "local" folder that versions before 0.17.0 put next to
   Thief1Remastered.exe can be deleted. Then start the game, open Extras >
   Mods, select TFCOOP under Available Mods, click Add, do the same for
-  TFENGINE (Taffer's Engine's shop and settings pages; co-op works without
-  it), then Apply, and restart the game.
+  TFENGINE (Taffer's Engine's settings page, and what other mods add to
+  the menus through it; co-op works without it), then Apply, and restart
+  the game.
 
   Removing co-op only: delete tfengine\plugins\tfcoop.dll, the folder
   tfengine\tfcoop and mods\tfcoop.kpf. Removing Taffer's Engine too:
@@ -281,11 +282,11 @@ INSTALLING
   mod's HUD icon no longer blanks the picture of another, mods can show
   256 overlay items (HUD icons and the like) instead of 64 and load 1024
   pictures for them instead of 128, an item keeps its picture when a mod
-  skips drawing it or the pause menu opens, uncompressed 32-bit .dds
-  textures get their own colours, and shop rows scrolled in with the
-  mouse wheel get their pictures. It also sorts the
-  shop's lists by type; to keep the game's own order, put shopSort=0 in
-  tfengine.txt in the folder named under Logs below. With a game version
+  skips drawing it or the pause menu opens, items made from pictures with
+  soft edges or shadows keep them, a mod can take one of its overlay
+  handlers away at any time (the game could crash), uncompressed 32-bit
+  .dds textures get their own colours, and shop rows scrolled in with the
+  mouse wheel get their pictures. With a game version
   it doesn't recognise, co-op stays off, and so does each fix whose code
   has moved.
 

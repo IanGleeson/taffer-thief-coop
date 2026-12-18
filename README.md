@@ -31,7 +31,7 @@ Experimental. The current version is 0.19.0. Everything has been tested with two
 
 1. Download `tfcoop-<version>.zip` from the [releases](https://github.com/IanGleeson/taffer-thief-coop/releases).
 2. Unpack it into the game folder, e.g. `...\steamapps\common\Thief The Dark Project Remastered\`. It adds `dxgi.dll` (Taffer's Engine) and `tfengine\plugins\tfcoop.dll` (co-op) next to `Thief1Remastered.exe`, and `tfcoop.kpf` (with the Co-op page) and `tfengine.kpf` to the `mods` folder. The `local` folder that versions before 0.17.0 added can be deleted.
-3. Start the game, open Extras > Mods, select TFCOOP under Available Mods, click Add, do the same for TFENGINE (Taffer's Engine's shop and settings pages; co-op works without it), then Apply, and restart the game.
+3. Start the game, open Extras > Mods, select TFCOOP under Available Mods, click Add, do the same for TFENGINE (Taffer's Engine's settings page, and what other mods add to the menus through it; co-op works without it), then Apply, and restart the game.
 
 To remove co-op only, delete `tfengine\plugins\tfcoop.dll`, `tfengine\tfcoop` and `mods\tfcoop.kpf`. To remove Taffer's Engine too, delete `dxgi.dll`, the `tfengine` folder and `mods\tfengine.kpf`.
 
@@ -53,11 +53,10 @@ The download puts a file called `dxgi.dll` in the game folder, which Windows loa
 - They change the game only in memory while the game runs, never the game's files. They write their own files only: logs (`tfcoop_<number>.log`, `tfengine_<number>.log`), settings (`tfengine.txt` among them) and other working files, and the received copy of the host's save (a hidden save slot, `saves\game0020.sav`) in the game's Saved Games folder, and the Co-op page's and the engine settings page's state in `tfengine`.
 - With co-op enabled or not, Taffer's Engine also fixes some of the game's own problems and adds a few things every player gets:
   - Extras > Mods shows each mod's picture (the game shows its default picture for every mod in the mods folder).
-  - Removing a script overlay item, such as a mod's HUD icon, no longer blanks or swaps the picture of another. Mods' scripts can have 256 overlay items instead of 64 and load 1024 pictures for them instead of 128, all of them get their pictures even when many are made at once, and an item keeps its picture when a mod skips drawing it for a while or the pause menu opens.
+  - Removing a script overlay item, such as a mod's HUD icon, no longer blanks or swaps the picture of another. Mods' scripts can have 256 overlay items instead of 64 and load 1024 pictures for them instead of 128, all of them get their pictures even when many are made at once, and an item keeps its picture when a mod skips drawing it for a while or the pause menu opens. Items made from pictures with soft edges or shadows keep them (the game kept little more than the fully opaque pixels), and a mod can take one of its overlay handlers away at any time (the game could crash).
   - Uncompressed 32-bit `.dds` textures (used by some texture packs and Thief II material) load with their own colours; the game swapped red and blue in them and could crash.
   - Shop rows scrolled into view with the mouse wheel get their item pictures.
-  - The shop's lists are sorted by type, then by price (or in the order the campaign first offers each item).
-  - With the small mod Taffer's Engine (`tfengine.kpf`) enabled: Taffer's Economy's saved gold and the fence's cuts in boxes beside Cash, a ribbon on Black Market offers, shop rows tight enough to fit more on screen, and a settings page under Extras > Taffer's Engine, where other mods' settings appear too. Without it, the same settings are in `tfengine.txt`.
+  - With the small mod Taffer's Engine (`tfengine.kpf`) enabled: a settings page under Extras > Taffer's Engine, where other mods' settings appear, and other mods can add to the menus and the shop (Taffer's Tweaks sorts the shop and fits more rows on screen, Taffer's Economy shows its saved gold and the fence's cuts beside Cash). Without it, the settings are in `tfengine.txt`.
 - With a game version it doesn't recognise, co-op stays off, and so does each of those fixes whose code has moved; the settings page's Engine tab shows which ones are on.
 - All of the source is open, and you can build both yourself; see [Building](#building). Taffer's Engine is in its own repository (the `engine/` folder here); co-op's own code is `tfcoop.c` and the `tfc_*.c` files.
 
@@ -85,7 +84,7 @@ The download puts a file called `dxgi.dll` in the game folder, which Windows loa
 ## Development
 
 - [docs/devlog.md](docs/devlog.md): the development log. Every version, how it was tested, what was found on the way, the files in this repository, and the lessons learned.
-- [engine/](https://github.com/IanGleeson/taffer-thief-engine): Taffer's Engine (submodule): the engine's code and plugin interface, its address table, and its mod `tfengine.kpf` (the shop page, the settings page, the Extras link).
+- [engine/](https://github.com/IanGleeson/taffer-thief-engine): Taffer's Engine (submodule): the engine's code and plugin interface, its address table, and its mod `tfengine.kpf` (the settings page, the shop page other mods add to, the Extras link).
 - [analysis/](analysis/): notes on single topics (the network timing, pickups, the other players' animations, climbing, the menu, four players).
 - `coop_run.ps1` (two copies) and `mpn_run.ps1` (three or four) with `tools/tg.ps1`: the test runs, copies of the game on one PC driven by script.
 
