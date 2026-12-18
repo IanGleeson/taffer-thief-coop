@@ -4,6 +4,14 @@ The working notes behind the mod: what each version does, how it was tested and 
 
 ## Status by step
 
+### Built on Taffer's Engine 1.5.0 (v56, tfcoop 0.18.0; 18 December 2026)
+
+The submodule engine/ moves to ce957d5 (engine 1.5.0: the shop from the mods' shop.json, settings for mods and plugins,
+256 overlay items, overlay pictures past 15 a frame) and tfcoop.dll is built on plugin interface 3, so it needs an engine
+of 1.5.0 or later (the download carries it). No change in co-op's own code apart from the version numbers.
+- Run v56a (coop_run menu, two copies, File 6): "Taffer's Co-op v56 (tfcoop.dll on Taffer's Engine 1.5.0)" in both, both
+  in the mission (players=2, avatars, HUD compass and name tag), 0 ERROR in both co-op and both engine logs.
+
 ### The Co-op page in tfcoop.kpf, no more <game>\local (v55, tfcoop 0.17.0; 18 December 2026)
 
 **Built and run in the game (v55a); branch menu-kpf, not committed.** Taffer's Engine 1.2.0 reads menu files from

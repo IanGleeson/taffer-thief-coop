@@ -4,7 +4,7 @@
 
 Two to four players play the campaign of Thief: The Dark Project Remastered together, each on their own PC, from one mission to the next. One player hosts and loads a save or starts a new game; the others join through a Steam invite, the lobby code, the list of public games or the host's address.
 
-Experimental. The current version is 0.15.0. Everything has been tested with two, three and four copies of the game on one PC; playing over the internet hasn't been tested yet.
+Experimental. The current version is 0.18.0. Everything has been tested with two, three and four copies of the game on one PC; playing over the internet hasn't been tested yet.
 
 **[Download the latest release](https://github.com/IanGleeson/taffer-thief-coop/releases)**
 
@@ -53,10 +53,10 @@ The download puts a file called `dxgi.dll` in the game folder, which Windows loa
 - They change the game only in memory while the game runs, never the game's files. They write their own files only: logs (`tfcoop_<number>.log`, `tfengine_<number>.log`), settings (`tfengine.txt` among them) and other working files, and the received copy of the host's save (a hidden save slot, `saves\game0020.sav`) in the game's Saved Games folder, and the Co-op page's and the engine settings page's state in `tfengine`.
 - With co-op enabled or not, Taffer's Engine also fixes some of the game's own problems and adds a few things every player gets:
   - Extras > Mods shows each mod's picture (the game shows its default picture for every mod in the mods folder).
-  - Removing a script overlay item, such as a mod's HUD icon, no longer blanks or swaps the picture of another.
+  - Removing a script overlay item, such as a mod's HUD icon, no longer blanks or swaps the picture of another. Mods' scripts can have 256 overlay items instead of 64, and all of them get their pictures even when many are made at once.
   - Shop rows scrolled into view with the mouse wheel get their item pictures.
-  - The shop's lists are sorted by type, then in the order the campaign first offers each item.
-  - With the small mod Taffer's Engine (`tfengine.kpf`) enabled: Taffer's Economy's saved gold and the fence's cuts in boxes beside Cash, a ribbon on Black Market offers, and a settings page under Extras > Taffer's Engine. Without it, the same settings are in `tfengine.txt`.
+  - The shop's lists are sorted by type, then by price (or in the order the campaign first offers each item).
+  - With the small mod Taffer's Engine (`tfengine.kpf`) enabled: Taffer's Economy's saved gold and the fence's cuts in boxes beside Cash, a ribbon on Black Market offers, shop rows tight enough to fit more on screen, and a settings page under Extras > Taffer's Engine, where other mods' settings appear too. Without it, the same settings are in `tfengine.txt`.
 - With a game version it doesn't recognise, co-op stays off, and so does each of those fixes whose code has moved; the settings page's Engine tab shows which ones are on.
 - All of the source is open, and you can build both yourself; see [Building](#building). Taffer's Engine is in its own repository (the `engine/` folder here); co-op's own code is `tfcoop.c` and the `tfc_*.c` files.
 
