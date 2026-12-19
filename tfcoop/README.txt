@@ -219,6 +219,28 @@ PLAYING
   A fan mission's own menu look (its main menu background) shows with
   co-op on too.
 
+  Plugins (DLLs in tfengine\plugins, for Taffer's Engine) are checked
+  too. A plugin that changes the game needs the same build on every PC;
+  one that only changes what you see or how you play (Taffer's Tweaks)
+  is your own and never stops a join. When the plugins are all that
+  differs, the box offers to set your next start of the game up like the
+  host's: plugins you have are switched on for it, ones the host doesn't
+  run are left out of it, and the game restarts and joins again by
+  itself. Your own choices on the Plugins tab (Extras > Taffer's Engine)
+  count again the start after.
+  A plugin is a program with full access to your PC, so one you don't
+  have only comes from the host when all of these are true:
+  - Accept plugins is on in your Settings (Connection). It is off
+    unless you turn it on;
+  - the host is one of your Steam friends and you joined through Steam
+    (an invite, the friends list or their code). Never from a game in
+    the Public list, or one joined by address;
+  - you said yes to the list that names each file, its size and its
+    SHA-256 (a check sum), before anything is downloaded.
+  A downloaded plugin stays in tfengine\plugins_downloaded, switched off.
+  The Plugins tab lists it with the player it came from: switch it on
+  there to use it on your own, or Remove it.
+
 CONNECTING OVER THE INTERNET
   With Steam, nothing needs setting up: an invite or the join code goes
   through Steam, which links each player's game with the host's directly

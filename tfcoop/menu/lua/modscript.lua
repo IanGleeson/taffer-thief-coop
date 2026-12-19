@@ -109,6 +109,9 @@ end
 local MODS_BUSY = { connecting = true, handshake = true, downloading = true, fmready = true, ready = true, loading = true,
     waiting = true, playing = true, sending = true, listening = true }
 function tfcoop.mods_restore_idle()
+    if tfcoop.rejoin_pending() ~= nil then   -- 0.23.0: back after a restart for the host's plugins: the join comes first (the host's mods stay)
+        return false
+    end
     local st = tfcoop.read_state()
     if st ~= nil and (st.peer or MODS_BUSY[st.phase or ""]) then
         return false
@@ -1216,8 +1219,39 @@ function tfcoop.test_campaign_tick()
     end
 end
 
+-- 0.23.0: back after a restart for a host's plugins (tfc_plugget.c): the main menu opens the Co-op page and joins that
+-- game again, as for a Steam invite (tfengine/tfcoop/rejoin.lua, written once at start-up)
+-- This copy's own pending rejoin, asked of its own co-op DLL (tfcoop_rejoinget answers in rejoin.lua with our nonce: two
+-- copies of the game sharing a folder each hear only their own). Returns target, seq; nil while there is none, or before
+-- co-op's commands exist (they come about two seconds after the menu: a Co-op page pushed earlier never showed, run pl1).
+tfcoop.rejoin_nonce = tfcoop.rejoin_nonce or 0
+function tfcoop.rejoin_pending()
+    tfcoop.rejoin_nonce = tfcoop.rejoin_nonce + 1
+    local nonce = tostring(tfcoop.rejoin_nonce) .. "x" .. tostring(math.random(100000, 999999))
+    tfc_rejoin = nil
+    pcall(kex.execute, "tfcoop_rejoinget " .. nonce)
+    pcall(dofile, "tfengine/tfcoop/rejoin.lua")
+    local r = tfc_rejoin
+    if type(r) ~= "table" or r.nonce ~= nonce or r.target == nil or r.target == "" then
+        return nil
+    end
+    return r.target, r.seq
+end
+function tfcoop.rejoin_check()
+    local target, seq = tfcoop.rejoin_pending()
+    if target == nil or (seq or 0) <= (tfcoop.rejoin_seen or 0) then
+        return
+    end
+    tfcoop.rejoin_seen = seq
+    tfcoop.invite_pending = target
+    kex.execute("tfcoop_rejoined")
+    kex.execute("tfcoop_log main menu: back after the restart for the host's plugins, joining " .. tostring(target))
+    kex.push_menu("coop.rml")
+end
+
 function tfcoop.invite_tick(el)
     pcall(tfcoop.invite_check)
+    pcall(tfcoop.rejoin_check)
     if not tfcoop.mods_checked then   -- after a crash or quit while switched: the proxy's commands come a moment after the menu
         pcall(tfcoop.mods_restore_idle)
     end

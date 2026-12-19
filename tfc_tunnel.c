@@ -845,6 +845,16 @@ static int TunKeyOk(uint64_t from, const char *key)
     __try { rel = (ST.ok && StFriends()) ? ST.FriendRel(ST.fr, from) : 0; } __except (EXCEPTION_EXECUTE_HANDLER) { rel = 0; }
     return rel == 3;   // k_EFriendRelationshipFriend
 }
+// v58 (plugins, tfc_plugget.c): a client's host is on this player's Steam friends list, as Steam says (the test link counts
+// as one). 0 for anyone else, and for an address join (no Steam identity there: the caller checks S.via too).
+static int TunHostFriend(void)
+{
+    if (T.kind == TK_TEST) return 1;
+    if (T.kind != TK_STEAM || !T.k[0].peer) return 0;
+    int rel = 0;
+    __try { rel = (ST.ok && StFriends()) ? ST.FriendRel(ST.fr, T.k[0].peer) : 0; } __except (EXCEPTION_EXECUTE_HANDLER) { rel = 0; }
+    return rel == 3;   // k_EFriendRelationshipFriend
+}
 // v40: a sender whose key was wrong gets no answer for a second (one guess a second each)
 static int KeyFailRecent(uint64_t from)
 {

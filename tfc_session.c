@@ -43,7 +43,7 @@
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "user32.lib")
 
-#define TFC_PROTO       11   // v45: M_VO (Garrett's lines sent as lines, not as sound); v44: the host's mods (hello modsend, want=mods:..., tfc_modget.c); v43: M_READYME/M_READYALL (lobby ready check), the LAN answer's players + info fields; phase 2 (4 players): M_SEAT, M_ME, M_ROSTER, M_LOOT with a count; v27: M_CFG; v28: its 0xFFFF "not shared" count; v37: M_RELOAD; v40: the join key (hello, tunnel HELLO, codes, LAN answer); v42: M_NETGO (joining a running mission)
+#define TFC_PROTO       12   // v58: the hello's plugins / plugsend, want=plugins:..., M_PLUG (Taffer's Engine plugins, tfc_plugget.c); v45: M_VO (Garrett's lines sent as lines, not as sound); v44: the host's mods (hello modsend, want=mods:..., tfc_modget.c); v43: M_READYME/M_READYALL (lobby ready check), the LAN answer's players + info fields; phase 2 (4 players): M_SEAT, M_ME, M_ROSTER, M_LOOT with a count; v27: M_CFG; v28: its 0xFFFF "not shared" count; v37: M_RELOAD; v40: the join key (hello, tunnel HELLO, codes, LAN answer); v42: M_NETGO (joining a running mission)
 #define TFC_PORT         5069
 #define TFC_LAN_PORT     5070
 #define TFC_COOP_SLOT    20
@@ -74,7 +74,8 @@ enum { M_HELLO = 1, M_START_SAVE = 2, /* 3 was M_START_MISSION, never sent (v40:
        M_FMACK = 35,      // client -> host: uint64 bytes written so far
        M_READYME = 36,    // v43 client -> host: int 1 = ready in the lobby, 0 = not
        M_READYALL = 37,   // v43 host -> clients: "<seat>:<0|1>," per client (S.ready); the host itself needs no flag
-       M_VO = 38 };       // v45 both ways: int schema - one of Garrett's lines played here; the others play it through their
+       M_VO = 38,
+       M_PLUG = 39 };     // v58 both ways: a message of another plugin's (tfcoop_api.h; tfc_plugget.c): to, from, channel, data       // v45 both ways: int schema - one of Garrett's lines played here; the others play it through their
                           // own voice-over system (the host passes a client's on to the other clients)
        // M_LJOPEN: 4-player batch, host -> the clients already in the game: a player joins our running mission -
                           // their game lets new players in too (each copy's synch closed it, net+1C8; otherwise a client's
@@ -82,7 +83,7 @@ enum { M_HELLO = 1, M_START_SAVE = 2, /* 3 was M_START_MISSION, never sent (v40:
                           // M_PSTATS: phase 2b host -> clients: another client's mission stats, "<seat>\n<name>\n<stats>" (the stats page)
 #define TFC_MAX_PEERS    3   // phase 2: clients on the host (4 players); a client has one peer, the host
 enum { R_NONE = 0, R_HOST = 1, R_CLIENT = 2 };
-#define TFC_PRE_HELLO_MAX  32768   // v19: before the handshake passes, nothing bigger than a hello is taken (v44: a hello with modsend and want)
+#define TFC_PRE_HELLO_MAX  49152   // v19: before the handshake passes, nothing bigger than a hello is taken (v44: a hello with modsend and want)
 #define TFC_MODPATH_MAX    8192    // v26: the mod_path line (the game takes up to 63 paths since the 12 Dec 2026 update)
 #define TFC_MODS_MAX       6144    // v26: the hello's mod list, name:bytes for each of up to 63 mods
 #define TFC_VERS_MAX       4096    // v33: the hello's modver list, name:version for the mods that have one
@@ -194,6 +195,16 @@ static struct {
     char modSum[600];   // what the fix does, a sentence for the mismatch box
     int modFlow, modDoneSeq;
     char shareMods[4];   // host's choice: on = every mod it can send, off = only Taffer's packs (tp_coop.json shareMods)
+    // v58 Taffer's Engine plugins (tfc_plugget.c), client: the offer "plugins" (in fmOffer) - plugGet the files to download
+    // (name:sha256:bytes,...), plugPlan the next start's choices ("on <name> installed|<sha256>" / "off <name>" lines),
+    // plugAsk the files the player is asked about (name|version|bytes|sha256;...), plugFrom the host's name; plugReadySeq:
+    // set up, the page asks for the restart. acceptPlugins: this player's choice (default off). rejoin: after such a
+    // restart, the game to join (rejoinSeq counts them)
+    char plugGet[2048], plugPlan[2048], plugAsk[2048], plugFrom[64];
+    int plugReadySeq;
+    char acceptPlugins[4];
+    char rejoin[200];
+    int rejoinSeq;
     // v43 lobby: ready = "<seat>:<0|1>," per client (host: built from its peers; client: the host's M_READYALL);
     // pl = "<players>/<max>" (host, for the open games list and the LAN answer); readyReq/readyWant: tfcoop_ready
     char ready[64], pl[8];
@@ -611,6 +622,7 @@ static void SettingsLoad(void)   // session thread, at start
     strcpy_s(S.confirm, sizeof S.confirm, "off");        // v37: a host's load during a mission goes ahead without asking
     strcpy_s(S.lateJoin, sizeof S.lateJoin, "ask");      // v42: the host is asked before anyone joins a running mission
     strcpy_s(S.shareMods, sizeof S.shareMods, "on");     // the host sends a joiner any mod it lacks (tfc_modget.c)
+    strcpy_s(S.acceptPlugins, sizeof S.acceptPlugins, "off");   // v58: no plugin comes from a host unless this player says so
     S.maxPlayers = 4;                                    // phase 2: the host and up to three clients
     char path[MAX_PATH], *t = NULL; DWORD n = 0; double v;
     SettingsPath(path, sizeof path);
@@ -632,6 +644,7 @@ static void SettingsLoad(void)   // session thread, at start
     if (JsonStr(t, "confirmLoad", s, sizeof s) && (!strcmp(s, "on") || !strcmp(s, "off"))) strcpy_s(S.confirm, sizeof S.confirm, s);
     if (JsonStr(t, "lateJoin", s, sizeof s) && LateJoinOk(s)) strcpy_s(S.lateJoin, sizeof S.lateJoin, s);   // v42
     if (JsonStr(t, "shareMods", s, sizeof s) && (!strcmp(s, "on") || !strcmp(s, "off"))) strcpy_s(S.shareMods, sizeof S.shareMods, s);
+    if (JsonStr(t, "acceptPlugins", s, sizeof s) && (!strcmp(s, "on") || !strcmp(s, "off"))) strcpy_s(S.acceptPlugins, sizeof S.acceptPlugins, s);   // v58
     if (JsonNum(t, "respawnDelay", &v) && v >= 3 && v <= 300) S.respawnDelay = (int)v;   // the range the Settings page offers
     if (JsonNum(t, "maxPlayers", &v) && v >= 2 && v <= 4) S.maxPlayers = (int)v;          // phase 2
     if (JsonNum(t, "watchDistance", &v) && v >= 1 && v <= 50) { S.watchDistance = v; S.haveDistance = 1; }
@@ -657,13 +670,13 @@ static void ShareReread(void)   // lock held
 static void SettingsSave(void)   // lock held
 {
     ShareReread();
-    char body[1100], path[MAX_PATH], extra[120] = "";
+    char body[1200], path[MAX_PATH], extra[120] = "";
     if (S.haveDistance) _snprintf_s(extra, sizeof extra, _TRUNCATE, ",\n    \"watchDistance\": %g", S.watchDistance);
     if (S.haveHeight) { size_t at = strlen(extra); _snprintf_s(extra + at, sizeof extra - at, _TRUNCATE, ",\n    \"watchHeight\": %g", S.watchHeight); }
     _snprintf_s(body, sizeof body, _TRUNCATE,
         "{\n  \"_about\": \"Written by the Co-op page (Settings). Values here are laid over the mod's own config/tp_coop.json.\",\n"
-        "  \"settings\": {\n    \"onDeath\": \"%s\",\n    \"respawnDelay\": %d,\n    \"respawnAt\": \"%s\",\n    \"watchView\": \"%s\",\n    \"gold\": \"%s\",\n    \"shop\": \"%s\",\n    \"partnerMarker\": \"%s\",\n    \"partnerDistance\": \"%s\",\n    \"skin\": \"%s\",\n    \"colour\": \"%s\",\n    \"upnp\": \"%s\",\n    \"listing\": \"%s\",\n    \"shareSettings\": \"%s\",\n    \"confirmLoad\": \"%s\",\n    \"lateJoin\": \"%s\",\n    \"shareMods\": \"%s\",\n    \"maxPlayers\": %d%s\n  }\n}\n",
-        S.onDeath, S.respawnDelay, S.respawnAt, S.watchView, S.gold, S.shop, S.marker, S.dist, S.skin, S.colour, S.upnp, S.listing, S.share, S.confirm, S.lateJoin, S.shareMods, S.maxPlayers, extra);
+        "  \"settings\": {\n    \"onDeath\": \"%s\",\n    \"respawnDelay\": %d,\n    \"respawnAt\": \"%s\",\n    \"watchView\": \"%s\",\n    \"gold\": \"%s\",\n    \"shop\": \"%s\",\n    \"partnerMarker\": \"%s\",\n    \"partnerDistance\": \"%s\",\n    \"skin\": \"%s\",\n    \"colour\": \"%s\",\n    \"upnp\": \"%s\",\n    \"listing\": \"%s\",\n    \"shareSettings\": \"%s\",\n    \"confirmLoad\": \"%s\",\n    \"lateJoin\": \"%s\",\n    \"shareMods\": \"%s\",\n    \"acceptPlugins\": \"%s\",\n    \"maxPlayers\": %d%s\n  }\n}\n",
+        S.onDeath, S.respawnDelay, S.respawnAt, S.watchView, S.gold, S.shop, S.marker, S.dist, S.skin, S.colour, S.upnp, S.listing, S.share, S.confirm, S.lateJoin, S.shareMods, S.acceptPlugins, S.maxPlayers, extra);
     SettingsPath(path, sizeof path);
     if (!WriteWholeFile(path, body, (DWORD)strlen(body))) Log("settings: could not write %s", path);
     else Log("settings: %s %d %s %s, gold %s, shop %s", S.onDeath, S.respawnDelay, S.respawnAt, S.watchView, S.gold, S.shop);
@@ -815,6 +828,8 @@ static void FmField(char *out, size_t n);   // campaign check (below, with the o
 static volatile LONG g_fmWant;   // client: the next join asks for the host's fan mission (1, tfcoop_fmget, tfc_fmget.c) or mods (2, tfc_modget.c)
 static int MgSendable(const char *name, unsigned long long *bytes, int shareAll);   // tfc_modget.c
 static void MgWantLine(char *out, size_t n);                                         // tfc_modget.c
+static void PgWantLine(char *out, size_t n);                                         // tfc_plugget.c (v58)
+static void PgHelloLists(char *list, size_t ln, char *send, size_t sn);              // tfc_plugget.c (v58)
 
 static char g_helloShare[4];   // v44: the shareMods the last hello was built with (a host rebuilds it for a joiner when it changed)
 // keepMods (v44): the mods and versions of the last hello (S.modsMine / S.versMine) instead of cam_mod.ini, which says what
@@ -877,9 +892,12 @@ static void BuildHelloEx(char *out, size_t n, const char *key, int keepMods)   /
     // v40: key = the key a client joins with (a host's hello has none: it goes out only after the client's passed)
     if (g_fmWant == 1) strcpy_s(want, sizeof want, "want=fm\n");   // no session, the host's fan mission (tfc_fmget.c)
     else if (g_fmWant == 2) MgWantLine(want, sizeof want);          // no session, some of the host's mods (tfc_modget.c)
+    else if (g_fmWant == 3) PgWantLine(want, sizeof want);          // v58: no session, some of the host's plugins (tfc_plugget.c)
+    static char plugs[TFC_MODS_MAX], psend[TFC_MODS_MAX];
+    PgHelloLists(plugs, sizeof plugs, psend, sizeof psend);
     // modsend: the mods this copy sends a joiner that lacks them (a host's hello; tfc_modget.c)
-    _snprintf_s(out, n, _TRUNCATE, "proto=%d\nexe=%s\nfm=%s\nmods=%s\nname=%s\nmodver=%s\nkey=%s\nmodsend=%s\n%s", TFC_PROTO, exe, fm, mods, S.myName, vers, key,
-                send, want);
+    _snprintf_s(out, n, _TRUNCATE, "proto=%d\nexe=%s\nfm=%s\nmods=%s\nname=%s\nmodver=%s\nkey=%s\nmodsend=%s\nplugins=%s\nplugsend=%s\n%s", TFC_PROTO, exe, fm, mods, S.myName, vers, key,
+                send, plugs, psend, want);
 }
 static void BuildHello(char *out, size_t n, const char *key) { BuildHelloEx(out, n, key, 0); }
 
@@ -1013,6 +1031,7 @@ static int FmSame(const char *mine, const char *theirs, char *why, size_t n)
 }
 
 // Returns 1 when compatible; otherwise writes a reason for the page.
+static int PgSame(const char *mine, const char *theirs, char *diff, size_t n);   // tfc_plugget.c (v58)
 static int CompareHello(const char *mine, const char *theirs, char *why, size_t n)
 {
     static char a[TFC_MODS_MAX], b[TFC_MODS_MAX];   // session thread only
@@ -1058,6 +1077,14 @@ static int CompareHello(const char *mine, const char *theirs, char *why, size_t 
         _snprintf_s(why, n, _TRUNCATE, "Mod lists differ: %s. Both players need the same mods, in the same order (Extras > Mods).", diff);
         return 0;
     }
+    {   // v58: the plugins every player needs (tfc_plugget.c)
+        char diff[200];
+        HelloField(mine, "plugins", a, sizeof a); HelloField(theirs, "plugins", b, sizeof b);
+        if (!PgSame(a, b, diff, sizeof diff)) {
+            _snprintf_s(why, n, _TRUNCATE, "Plugins differ: %s. Both players need the same plugins (Extras > Taffer's Engine > Plugins).", diff);
+            return 0;
+        }
+    }
     return 1;
 }
 
@@ -1068,7 +1095,7 @@ static int CompareHello(const char *mine, const char *theirs, char *why, size_t 
 static SOCKET g_listen = INVALID_SOCKET;
 static SOCKET g_lanHost = INVALID_SOCKET, g_lanScan = INVALID_SOCKET;
 static ULONGLONG g_lastTx, g_lastPing, g_lastScan;
-static char g_myHello[TFC_MODS_MAX * 3 + TFC_VERS_MAX + 1024];   // v44: mods, modsend, want
+static char g_myHello[TFC_MODS_MAX * 5 + TFC_VERS_MAX + 1024];   // v44: mods, modsend, want; v58: plugins, plugsend
 static int g_sentKind;   // host: what the last start was (1 save, 3 relay of a fresh mission, 4 a load for both)
 static volatile int g_expectSaveLoad;   // host: the next mission start is a co-op save load (no relay)
 static int g_goSlot;
@@ -1368,6 +1395,7 @@ static void GearKeep(const char *name, char *gear)   // SesLock held; takes gear
 }
 // v40 (audit 2.7): what one game's players left behind must not reach the next. Phase 2: the session-wide part (when
 // the last peer goes); a peer's own state goes with its slot (PeerClear).
+static void PgReset(void);   // tfc_plugget.c (v58)
 static void PartnerStateReset(void)
 {
     g_sentKind = 0; g_goSlot = 0;
@@ -1379,6 +1407,7 @@ static void PartnerStateReset(void)
     S.roster[0] = 0; S.myNumSent = 0;
     S.dirty = 1;
     SesUnlock();
+    PgReset();   // v58: plugin messages waiting go nowhere now
 }
 
 static void CloseConn(void)   // the current peer's connection
@@ -1427,6 +1456,7 @@ static void CloseAll(void)
 
 #include "tfc_fmget.c"   // fan mission downloads
 #include "tfc_modget.c"  // the host's mods
+#include "tfc_plugget.c" // v58: Taffer's Engine plugins (the join check, downloads from a friend's game, the restart, messages)
 
 static void LocalAddrs(char *out, size_t n)
 {
@@ -1733,6 +1763,10 @@ static void WriteState(void)   // session thread; takes the lock itself
     PutStr(body, sizeof body, "confirmLoad", S.confirm);   // v37
     PutStr(body, sizeof body, "lateJoin", S.lateJoin);     // v42
     PutStr(body, sizeof body, "shareMods", S.shareMods);   // the host's mods (tfc_modget.c)
+    PutStr(body, sizeof body, "acceptPlugins", S.acceptPlugins);   // v58: plugins (tfc_plugget.c)
+    PutStr(body, sizeof body, "plugask", S.plugAsk); PutStr(body, sizeof body, "plugget", S.plugGet); PutStr(body, sizeof body, "plugfrom", S.plugFrom);
+    Put(body, sizeof body, "plugready = %d, rejoinseq = %d, ", S.plugReadySeq, S.rejoinSeq);
+    PutStr(body, sizeof body, "rejoin", S.rejoin);
     Put(body, sizeof body, "modflow = %s, moddone = %d, ", S.modFlow ? "true" : "false", S.modDoneSeq);
     PutStr(body, sizeof body, "modget", S.modGet);
     PutStr(body, sizeof body, "modsum", S.modSum);
@@ -2081,7 +2115,7 @@ static int MsgAllowed(int type, int peer, int role)
         return role == R_CLIENT;   // from the host
     case M_READY: case M_GEAR: case M_LOADFAIL: case M_ME: case M_READYME:
         return role == R_HOST;     // from the client
-    case M_BYE: case M_STATE: case M_LOOT: case M_LOOTLIVE: case M_SHOP: case M_STATS: case M_STIM: case M_CREDIT: case M_VO:
+    case M_BYE: case M_STATE: case M_LOOT: case M_LOOTLIVE: case M_SHOP: case M_STATS: case M_STIM: case M_CREDIT: case M_VO: case M_PLUG:
         return 1;                  // both ways
     default:
         return 0;                  // v40: no such message (3, the old M_START_MISSION, among them)
@@ -2195,7 +2229,7 @@ static void HandleMsg(int type, const char *p, unsigned len)
         return;
     }
     if (type == M_HELLO) {
-        static char theirs[TFC_MODS_MAX * 3 + TFC_VERS_MAX + 1024], mods[TFC_MODS_MAX], vers[TFC_VERS_MAX];   // session thread only
+        static char theirs[TFC_MODS_MAX * 5 + TFC_VERS_MAX + 1024], mods[TFC_MODS_MAX], vers[TFC_VERS_MAX];   // session thread only
         char why[300], name[64];
         unsigned m = len < sizeof theirs - 1 ? len : (unsigned)sizeof theirs - 1;
         memcpy(theirs, p, m); theirs[m] = 0;
@@ -2235,6 +2269,7 @@ static void HandleMsg(int type, const char *p, unsigned len)
                 static char want[TFC_MODS_MAX + 8]; HelloField(theirs, "want", want, sizeof want);
                 if (!strcmp(want, "fm")) { FmServeBegin(name[0] ? name : "A player"); return; }
                 if (!strncmp(want, "mods:", 5)) { ModServeBegin(name[0] ? name : "A player", want + 5); return; }
+                if (!strncmp(want, "plugins:", 8)) { PlugServeBegin(name[0] ? name : "A player", want + 8); return; }   // v58 (tfc_plugget.c)
             }
             {   // v42: a player arriving while we play a mission joins it only if the setting allows
                 int ing; char lj[8]; SesLock(); ing = S.ingame; strcpy_s(lj, sizeof lj, S.lateJoin); SesUnlock();
@@ -2291,7 +2326,7 @@ static void HandleMsg(int type, const char *p, unsigned len)
             RecentAdd(ra, CUR.name);
         }
         SesUnlock();
-        if (!ok && SesRole() == R_CLIENT) { FmOfferSet(g_myHello, theirs); ModOfferSet(g_myHello, theirs); }   // what the page can offer when only the campaign or only the mods differ
+        if (!ok && SesRole() == R_CLIENT) { FmOfferSet(g_myHello, theirs); ModOfferSet(g_myHello, theirs); PlugOfferSet(g_myHello, theirs); }   // v58: plugins   // what the page can offer when only the campaign or only the mods differ
         if (!ok) { CloseConnGently(); return; }   // v32: gently, so the other side reads our hello and says why too
         if (ljBusy) {
             char t[200], me[64]; SesLock(); strcpy_s(me, sizeof me, S.myName); SesUnlock();
@@ -2475,6 +2510,7 @@ static void HandleMsg(int type, const char *p, unsigned len)
         if (host) { int from = g_cur; FOR_PEERS(if (g_cur != from) SendMsg(M_SHOP, t, (unsigned)strlen(t))); }   // phase 2: one stock for everyone
         return;
     }
+    if (type == M_PLUG) { PgIncoming(p, len); return; }   // v58: another plugin's message (tfc_plugget.c)
     if (type == M_VO && len >= 4) {   // v45: one of Garrett's lines another player's game played: ours plays it too
         int schema; memcpy(&schema, p, 4);
         SesLock(); int host = S.role == R_HOST; if (S.nVoIn < 8) S.voIn[S.nVoIn++] = schema; SesUnlock();
@@ -2778,6 +2814,7 @@ static DWORD WINAPI SessionThread(LPVOID unused)
     }
     TunStartThread();   // v18: catches "+connect_lobby" on the command line (launched for a Steam invite)
     UpnpStartupCleanup();
+    PgRejoinRead();   // v58: back after a restart for a host's plugins: the menu joins that game
     ULONGLONG lastWrite = 0;
     for (;;) {
         // requests from the console commands
@@ -2789,6 +2826,7 @@ static DWORD WINAPI SessionThread(LPVOID unused)
         S.reqHost = S.reqJoin = S.reqLeave = S.reqStart = 0;
         SesUnlock();
         int peersUp = PeersOpen();
+        if (peersUp) PgPump();   // v58: other plugins' messages (tfc_plugget.c)
         if (g_cfgActive && SesRole() == R_CLIENT && peersUp && GetTickCount64() - g_cfgBeat > 60000) CfgWriteList();   // v27 heartbeat
         if (endHow && peersUp) {
             SendAllMsg(M_END, &endHow, sizeof endHow);
@@ -2934,7 +2972,7 @@ static DWORD WINAPI SessionThread(LPVOID unused)
                 if (r == 1) {
                     TunView tv; TunGetView(&tv);
                     ConnTake(s);
-                    if (g_fmWant) { CUR.fm = 2; CUR.fmKind = g_fmWant == 2; }   // a download (tfc_fmget.c, tfc_modget.c)
+                    if (g_fmWant) { CUR.fm = 2; CUR.fmKind = g_fmWant == 2 ? 1 : g_fmWant == 3 ? 2 : 0; }   // a download (tfc_fmget.c, tfc_modget.c, v58 tfc_plugget.c)
                     SendMsg(M_HELLO, g_myHello, (unsigned)strlen(g_myHello));
                     strcpy_s(CUR.via, sizeof CUR.via, tv.kind == TK_TEST ? "test" : "steam");
                     strcpy_s(CUR.addr, sizeof CUR.addr, tv.kind == TK_TEST ? "test link" : "Steam");
@@ -2950,7 +2988,7 @@ static DWORD WINAPI SessionThread(LPVOID unused)
             if (s == INVALID_SOCKET) { SesLock(); SesSet("failed", "%s", why); SesUnlock(); }
             else {
                 ConnTake(s);
-                if (g_fmWant) { CUR.fm = 2; CUR.fmKind = g_fmWant == 2; }   // a download (tfc_fmget.c, tfc_modget.c)
+                if (g_fmWant) { CUR.fm = 2; CUR.fmKind = g_fmWant == 2 ? 1 : g_fmWant == 3 ? 2 : 0; }   // a download (tfc_fmget.c, tfc_modget.c, v58 tfc_plugget.c)
                 SendMsg(M_HELLO, g_myHello, (unsigned)strlen(g_myHello));
                 strcpy_s(CUR.addr, sizeof CUR.addr, ip); strcpy_s(CUR.via, sizeof CUR.via, "direct");
                 SesLock(); SesSet("handshake", "Connected, checking versions..."); strcpy_s(S.peerAddr, sizeof S.peerAddr, ip); strcpy_s(S.via, sizeof S.via, "direct"); SesUnlock();
@@ -3221,7 +3259,9 @@ static void __cdecl CmdJoin(const char *arg)
     S.reqJoin = 1;
     S.fmOffer[0] = 0; S.fmWs = 0; S.modFlow = 0;   // a join from the page: no download offer until its handshake says so
     S.modGet[0] = S.modSwap[0] = S.modTarget[0] = S.modSum[0] = S.modWs[0] = 0;   // (v44: nor an old host's list to switch to)
+    S.plugGet[0] = S.plugPlan[0] = S.plugAsk[0] = 0;   // v58: nor an old host's plugins
     SesUnlock();
+    InterlockedExchange(&g_joinOpen, InterlockedExchange(&g_joinOpenNext, 0));   // v58: the page said whether it is from the public list
     InterlockedExchange(&g_fmWant, 0);
     SesWake();
 }
@@ -3340,7 +3380,8 @@ static void __cdecl CmdSet(const char *arg)   // key=value, checked
     }
     else if (!strcmp(k, "listing") && (!strcmp(v, "listed") || !strcmp(v, "unlisted"))) strcpy_s(S.listing, sizeof S.listing, v);   // v29: the lobby follows within a second
     else if (!strcmp(k, "lateJoin") && LateJoinOk(v)) strcpy_s(S.lateJoin, sizeof S.lateJoin, v);   // v42
-    else if (!strcmp(k, "shareMods") && (!strcmp(v, "on") || !strcmp(v, "off"))) strcpy_s(S.shareMods, sizeof S.shareMods, v);   // the next joiner's hello says it
+    else if (!strcmp(k, "shareMods") && (!strcmp(v, "on") || !strcmp(v, "off"))) strcpy_s(S.shareMods, sizeof S.shareMods, v);
+    else if (!strcmp(k, "acceptPlugins") && (!strcmp(v, "on") || !strcmp(v, "off"))) strcpy_s(S.acceptPlugins, sizeof S.acceptPlugins, v);   // v58: the next join's offer   // the next joiner's hello says it
     else if (!strcmp(k, "maxPlayers") && atoi(v) >= 2 && atoi(v) <= 4) S.maxPlayers = atoi(v);   // phase 2 (those already in stay)
     else ok = 0;
     if (ok) { SettingsSave(); S.reqSettings = 1; S.dirty = 1; }

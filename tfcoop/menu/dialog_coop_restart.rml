@@ -1,0 +1,16 @@
+<rml>
+    <!-- Taffer's Co-op 0.23.0: the host's plugins are set up for the next start; the game restarts and joins again
+         (coop.plug_restart), or the player keeps their own plugins (coop.plug_not_now). tfc_plugget.c -->
+    <head>
+        <link type="text/template" href="tpl_dialog.rml" />
+        <link type="text/rcss" href="rcss/coop.rcss" />
+    </head>
+    <body template="dialog" class="message orange" onload="coop.fill_restart(document)">
+        <dialog_title>Restart</dialog_title>
+        <dialog_message><span id="coop_restart_text"></span></dialog_message>
+        <dialog_links>
+            <dialog_link onclick="kex.close_dialog(); coop.plug_not_now()">Not now</dialog_link>
+            <dialog_link onclick="kex.close_dialog(); coop.plug_restart()" autofocus>Restart Game</dialog_link>
+        </dialog_links>
+    </body>
+</rml>

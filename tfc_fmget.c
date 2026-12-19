@@ -22,6 +22,10 @@ static volatile LONG g_wsReq;     // a Workshop download asked by the page (game
 static int ModServeNext(void);
 static void ModInfo(const char *p, unsigned len);
 static void ModFileEnd(unsigned crc);
+static int PlugServeNext(void);                  // v58: plugins (tfc_plugget.c), fmKind 2
+static void PlugInfo(const char *p, unsigned len);
+static void PlugFileEnd(unsigned crc);
+static void PgApply(void);
 static void ModReady(const char *msg);
 static void ModAfterFiles(void);
 
@@ -250,7 +254,7 @@ static void FmServePump(void)   // host, the current peer: pieces while the wind
         DWORD want = (DWORD)(CUR.fmFileEnd - CUR.fmPos > TFC_FM_CHUNK ? TFC_FM_CHUNK : CUR.fmFileEnd - CUR.fmPos), got = 0;
         if (!ReadFile(CUR.fmHandle, buf, want, &got, NULL) || got != want) {
             Log("fmget: ERROR reading %s at %llu (%lu)", CUR.fmName, CUR.fmPos, GetLastError());
-            const char *t = CUR.fmKind ? "The host's game couldn't read one of its mods." : "The host's game couldn't read its fan mission.";
+            const char *t = CUR.fmKind == 2 ? "The host's game couldn't read one of its plugins." : CUR.fmKind ? "The host's game couldn't read one of its mods." : "The host's game couldn't read its fan mission.";
             SendMsg(M_BUSY, t, (unsigned)strlen(t));
             CloseConn();
             return;
@@ -261,7 +265,7 @@ static void FmServePump(void)   // host, the current peer: pieces while the wind
     }
     if (!CUR.fmDone && CUR.fmPos >= CUR.fmFileEnd) {
         SendMsg(M_FMEND, &CUR.fmCrc, 4);
-        if (CUR.fmKind && CUR.fmQ[0]) { Log("modget: %s sent to %s (CRC %08X)", CUR.fmName, CUR.name, CUR.fmCrc); ModServeNext(); return; }   // the next mod
+        if (CUR.fmKind && CUR.fmQ[0]) { Log("modget: %s sent to %s (CRC %08X)", CUR.fmName, CUR.name, CUR.fmCrc); if (CUR.fmKind == 2) PlugServeNext(); else ModServeNext(); return; }   // the next mod (v58: or plugin)
         CUR.fmDone = 1;
         Log("fmget: all of %s sent to %s (CRC %08X) - waiting for them to close", CUR.fmName, CUR.name, CUR.fmCrc);
     }
@@ -273,7 +277,7 @@ static void FmServeEnd(void)
     char who[64], file[128]; int done = CUR.fmDone && CUR.fmAck >= CUR.fmSize;
     strcpy_s(who, sizeof who, CUR.name[0] ? CUR.name : "The other player"); strcpy_s(file, sizeof file, CUR.fmName);
     Log("fmget: %s %s (%llu of %llu bytes acknowledged)", who, done ? "has the whole file" : "stopped downloading", CUR.fmAck, CUR.fmSize);
-    const char *what = CUR.fmKind ? "your mods" : "your fan mission";
+    const char *what = CUR.fmKind == 2 ? "your plugins" : CUR.fmKind ? "your mods" : "your fan mission";
     CloseConn();
     SesLock(); SesSet(S.peer ? NULL : "listening", done ? "%s has downloaded %s." : "%s stopped downloading %s.", who, what); SesUnlock();
 }
@@ -289,6 +293,7 @@ static void FmFail(const char *why)   // client, the current (download) connecti
 
 static void FmInfo(const char *p, unsigned len)   // client: M_FMINFO
 {
+    if (CUR.fmKind == 2) { PlugInfo(p, len); return; }   // v58: one of the host's plugins (tfc_plugget.c)
     if (CUR.fmKind) { ModInfo(p, len); return; }   // one of the host's mods (tfc_modget.c)
     char t[300]; unsigned m = len < sizeof t - 1 ? len : (unsigned)sizeof t - 1;
     memcpy(t, p, m); t[m] = 0;
@@ -350,6 +355,7 @@ static void FmEnd(const char *p, unsigned len)   // client: M_FMEND
         return;
     }
     CloseHandle(CUR.fmHandle); CUR.fmHandle = NULL;
+    if (CUR.fmKind == 2) { PlugFileEnd(crc); return; }   // v58: one of the host's plugins (tfc_plugget.c)
     if (CUR.fmKind) { ModFileEnd(crc); return; }   // one of the host's mods (tfc_modget.c)
     char part[MAX_PATH], final[MAX_PATH];
     FmPartPath(CUR.fmName, part, sizeof part);
@@ -385,13 +391,16 @@ static void __cdecl CmdFmGet(void)
     SesLock();
     int ws = !strcmp(S.fmOffer, "wsget") || !strcmp(S.fmOffer, "wsupd");
     int mods = !strcmp(S.fmOffer, "mods");   // the host's mods (tfc_modget.c)
+    int plugs = !strcmp(S.fmOffer, "plugins");   // v58: the host's plugins (tfc_plugget.c)
+    int plugsHere = plugs && !S.plugGet[0];       // every copy is here: only the next start's choices
     int cached = mods && !S.modGet[0];       // every file is here already: nothing to download from the host
-    int ok = ws || ((!strcmp(S.fmOffer, "get") || mods) && S.joinAddr[0]);
+    int ok = ws || ((!strcmp(S.fmOffer, "get") || mods || plugs) && S.joinAddr[0]);
     SesUnlock();
     if (ws) { InterlockedExchange(&g_wsReq, 1); SesWake(); return; }   // from Steam, not the host
     if (!ok) { Log("fmget: tfcoop_fmget without an offer - ignored"); return; }
     if (cached) { InterlockedExchange(&g_wsReq, 2); SesWake(); return; }   // v57: the session thread: Workshop mods, else the switch
-    InterlockedExchange(&g_fmWant, mods ? 2 : 1);   // before the join is asked for: its hello says what it wants
+    if (plugsHere) { PgApply(); return; }   // v58: nothing to download: the next start's choices, then the restart
+    InterlockedExchange(&g_fmWant, mods ? 2 : plugs ? 3 : 1);   // before the join is asked for: its hello says what it wants
     SesLock(); S.reqJoin = 1; SesUnlock();
     SesWake();
 }

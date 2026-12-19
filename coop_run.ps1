@@ -14,6 +14,11 @@ $G = if ($env:TFCOOP_GAME) { $env:TFCOOP_GAME } elseif (Test-Path 'D:\ThiefTest\
 if ($G -ne $SRC) { $env:TFCOOP_GAME = $G }   # tg start and mp2 launchB start this copy's exe
 "game folder for this run: $G"
 $T = "$SRC\mods-src\_coop\tools\tg.ps1"
+# v58: TFCOOP_SRC = another checkout of this repository (a git worktree) whose co-op package, kpf and tests the run uses;
+# TFCOOP_DLLS = the folder with the dxgi.dll, tfcoop.dll (and for plugtest coop_ping.dll) to install (default: that checkout)
+$CO = if ($env:TFCOOP_SRC) { $env:TFCOOP_SRC } else { "$SRC\mods-src\_coop" }
+$DL = if ($env:TFCOOP_DLLS) { $env:TFCOOP_DLLS } else { $CO }
+if ($env:TFCOOP_SRC) { $env:TFCOOP_MODS_SRC = "$SRC\mods-src"; "co-op sources: $CO; DLLs: $DL" }
 $Q = Join-Path $env:TEMP 'tfcoop_runs'          # screenshots
 New-Item -ItemType Directory -Force $Q | Out-Null
 $M = "$SRC\mods-src\_coop\mp2.ps1"   # NOTE: PowerShell names ignore case - never use $m, $t, $q, $g for anything else
@@ -107,8 +112,12 @@ if (Test-Path "$G\local") { "local\ already exists - abort (the run installs the
 $KPF = "$G\mods\tfcoop.kpf"; $KPFB = "$Q\tfcoop.kpf.$tag.bak"; $hadKpf = Test-Path $KPF
 if ($G -eq $SRC) { "no test copy (D:\ThiefTest) - co-op runs swap tfcoop.kpf, so they only run in one: python -I mods-src/_coop/make_testgame.py"; exit 1 }
 if (Test-Path $KPFB) { "a tfcoop.kpf backup from an earlier run is still there ($KPFB) - put it back in $G\mods first"; exit 1 }
-Copy-Item "$SRC\mods-src\_coop\dxgi.dll" "$G\dxgi.dll" -Force
-New-Item -ItemType Directory "$G\tfengine\plugins" -Force | Out-Null; Copy-Item "$SRC\mods-src\_coop\tfcoop.dll" "$G\tfengine\plugins\tfcoop.dll" -Force   # v54: dxgi.dll = Taffer's Engine, co-op = its plugin
+Copy-Item "$DL\dxgi.dll" "$G\dxgi.dll" -Force
+New-Item -ItemType Directory "$G\tfengine\plugins" -Force | Out-Null; Copy-Item "$DL\tfcoop.dll" "$G\tfengine\plugins\tfcoop.dll" -Force   # v54: dxgi.dll = Taffer's Engine, co-op = its plugin
+# v58 plugtest: the example plugin coop_ping.dll runs on the host; the client starts without it (TFE_TEST_SKIP), allows
+# plugins (acceptPlugins on), and downloads it (TFCOOP_PLUGGET_MISS; plugnodl: switched on from the shared folder instead)
+$plugTest = $args -contains 'plugtest'
+if ($plugTest) { Copy-Item "$DL\coop_ping.dll" "$G\tfengine\plugins\coop_ping.dll" -Force; "plugtest: coop_ping.dll installed" }
 [System.IO.File]::WriteAllText("$G\steam_appid.txt", "4200960")
 Remove-Item "$SG\tfcoop_*.log" -ErrorAction SilentlyContinue
 Remove-Item "$SG\tfcoop_last.txt", "$SG\tfcoop_recent.txt" -ErrorAction SilentlyContinue   # empty address field: the run types it
@@ -116,6 +125,8 @@ if ($args -contains 'recentseed') { [System.IO.File]::WriteAllText("$SG\tfcoop_r
 $CFG = "$SG\tp_coop.json"; $CFGB = "$Q\tp_coop.json.$tag.bak"; $hadCfg = Test-Path $CFG; if ($hadCfg) { Copy-Item $CFG $CFGB -Force }   # the Settings page writes it
 # v29 openlist: the host lists its game (open games list); the client's Join page should find it (same account: greyed "your own game")
 if ($args -contains 'openlist') { [System.IO.File]::WriteAllText($CFG, '{ "settings": { "listing": "listed" } }') }
+if ($plugTest) { [System.IO.File]::WriteAllText($CFG, '{ "settings": { "acceptPlugins": "' + $(if ($args -contains 'noaccept') { 'off' } else { 'on' }) + '" } }') }   # v58 (shared by both copies; only a client reads it)
+$PGD = "$SG\tfcoop_mods\plugins"; $pgdHad = @(Get-ChildItem $PGD -File -ErrorAction SilentlyContinue | ForEach-Object { $_.Name })
 $TS = "$SG\saves\game0005.sav"; $TSB = "$Q\game0005.sav.$tag.bak"; Copy-Item $TS $TSB -Force; $tsHash = (Get-FileHash $TS).Hash   # the test save (File 6) must never change
 # campaign check: fm=<name>: that fan mission keeps its saves in saves\<name>. With none there the main menu has no
 # Continue, every button moves up one and the menu checks (and New Game = second button) miss. A copy of the test
@@ -155,10 +166,10 @@ $MGD = "$SG\tfcoop_mods"; $mgdHad = @(Get-ChildItem $MGD -File -ErrorAction Sile
 function ModPathLine { ((Get-Content $CMI) | Where-Object { $_ -match '^\s*mod_path\s' } | Select-Object -First 1) }
 $QS = "$SG\saves\quick.sav"; $QSB = "$Q\quick.sav.$tag.bak"; $hadQs = Test-Path $QS; if ($hadQs) { Copy-Item $QS $QSB -Force; $qsHash = (Get-FileHash $QS).Hash }   # the user's own quick save: put back after the run
 # the tfcoop package (as build.py would put it in the kpf) + the co-op menu
-& python -I "$SRC\mods-src\build.py" stage _coop/tfcoop "$G\res" | Out-Null
+& python -I "$SRC\mods-src\build.py" stage $(if ($env:TFCOOP_SRC) { "$CO\tfcoop" } else { '_coop/tfcoop' }) "$G\res" | Out-Null
 if ($args -contains 'mods') { & python -I "$SRC\mods-src\build.py" stage tptools "$G\res" | Out-Null; "mods: tptools staged (the working tree's tools, not the installed kpf)" }
 # the driven tests and test-run logging (not in the package): tests\zz_coop_tests.nut, its __WHERE__ marks filled in as build.py does
-& python -I -c "import sys; sys.path.insert(0, sys.argv[1]); import build; open(sys.argv[3], 'wb').write(build.content(sys.argv[2]))" "$SRC\mods-src" "$SRC\mods-src\_coop\tests\zz_coop_tests.nut" "$G\res\sq_scripts\zz_coop_tests.nut"
+& python -I -c "import sys; sys.path.insert(0, sys.argv[1]); import build; open(sys.argv[3], 'wb').write(build.content(sys.argv[2]))" "$SRC\mods-src" "$CO\tests\zz_coop_tests.nut" "$G\res\sq_scripts\zz_coop_tests.nut"
 if (-not (Test-Path "$G\res\sq_scripts\zz_coop_tests.nut")) { "WARNING: tests\zz_coop_tests.nut not installed - no driven test or test logging in this run" }
 # v55: the co-op pages are in tfcoop.kpf: the candidate kpf goes into the test copy's mods\ for the run (its own copy back
 # afterwards; deleted first, never written into: test-copy files may be hardlinks), and the staged res\menu goes, so the
@@ -169,7 +180,7 @@ if ($hadKpf) {
   Remove-Item $KPF -Force
   if (Test-Path $KPF) { "the test copy's tfcoop.kpf couldn't be removed (in use?) - abort"; exit 1 }
 }
-& python -I "$SRC\mods-src\_coop\package.py" --kpf $KPF | Out-Null
+& python -I "$CO\package.py" --kpf $KPF | Out-Null
 Remove-Item "$G\res\menu" -Recurse -Force -ErrorAction SilentlyContinue
 # gold=own|shared|split: the host's shop money setting (both copies read this file; the host's applies)
 Remove-Item "$SG\tfcoop_kit*.txt" -ErrorAction SilentlyContinue
@@ -278,9 +289,11 @@ try {
     if ($args -contains 'modget') { $env:TFCOOP_MODGET_MISS = $modMiss; "modget: the client downloads $modMiss" }
   }
   $env:TFCOOP_NAME = 'Player Two'   # both copies share one Steam account: give the 2nd its own name
+  if ($plugTest) { $env:TFE_TEST_SKIP = 'coop_ping'; if (-not ($args -contains 'plugnodl')) { $env:TFCOOP_PLUGGET_MISS = 'coop_ping' } }   # v58 (the restarted copy inherits them: its next-start choice overrides the skip)
   if ($args -contains 'nosynch') { $env:TFCOOP_NOSYNCH = '1' }   # v20: the client never calls StartSynch
   & powershell -NoProfile -File $M launchB | Out-Null
   $env:TFCOOP_NOSYNCH = $null
+  $env:TFE_TEST_SKIP = $null; $env:TFCOOP_PLUGGET_MISS = $null
   $env:TFCOOP_FAKEMODS = $null; $env:TFCOOP_NAME = $null; $env:TFCOOP_FAKEFM = $null; $env:TFCOOP_FM_ARG = $null; $env:TFCOOP_FMGET_AS = $null; $env:TFCOOP_FMGET_AUTO = $null; $env:TFCOOP_FMGET_OPEN = $null; $env:TFCOOP_MODGET_MISS = $null
   $t0 = Get-Date; while (((Get-Date) - $t0).TotalSeconds -lt 40) { $ps = @(Get-Process -Name Thief1Remastered -ErrorAction SilentlyContinue | Sort-Object StartTime); if ($ps.Count -ge 2 -and $ps[-1].MainWindowHandle -ne 0) { break }; Start-Sleep -Milliseconds 200 }
   $B = (Get-Process -Name Thief1Remastered | Sort-Object StartTime | Select-Object -Last 1).Id; "client B pid $B"
@@ -338,6 +351,34 @@ try {
       WaitLog $B $markB 'mods: the game.s list now' 30 'client switched'
       "  cam_mod.ini now: $(ModPathLine)"
       Start-Sleep -Milliseconds 300; Shot $B 'client_switched'
+    }
+    if ($plugTest) {   # v58: refused over the plugin, the offer, (the download,) the restart, and the restarted copy joins by itself
+      WaitLog $B $markB 'plugget: offer' 20 'client offered the host''s plugins'
+      if ($args -contains 'plugshot') {   # (without fmauto) the mismatch box, its fix, the list of files it asks about; the run ends here
+        Start-Sleep -Milliseconds 1500; Shot $B 'client_mismatch'
+        KeyP $B left 1; Start-Sleep -Milliseconds 300; KeyP $B enter; Start-Sleep -Milliseconds 1500; Shot $B 'client_consent'
+        "plugshot: the run ends here"; return
+      }
+      if ($args -contains 'noaccept') { WaitLog $B $markB 'plugget: no offer' 20 'no offer (acceptPlugins off)'; Start-Sleep -Seconds 2; Shot $B 'client_noaccept'; "noaccept: the run ends here"; return }
+      if (-not ($args -contains 'plugnodl')) { WaitLog $B $markB 'plugget: all \d+ plugins downloaded' 40 'client downloaded'; WaitLog $A $markA 'has downloaded your plugins' 10 'host saw the download' }
+      WaitLog $B $markB 'plugget: restarting the game' 30 'client restarting'
+      $old = $B; $t0 = Get-Date
+      while (((Get-Date) - $t0).TotalSeconds -lt 30 -and (Get-Process -Id $old -ErrorAction SilentlyContinue)) { Start-Sleep -Milliseconds 300 }
+      "  client $old closed after {0:N1} s" -f ((Get-Date) - $t0).TotalSeconds
+      $t0 = Get-Date; $B = 0
+      while (((Get-Date) - $t0).TotalSeconds -lt 90 -and -not $B) {
+        $np = Get-Process -Name Thief1Remastered -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $A -and $_.Id -ne $old -and $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+        if ($np) { $B = $np.Id } else { Start-Sleep -Milliseconds 500 }
+      }
+      if (-not $B) { throw "the client didn't come back after its restart" }
+      "  client restarted: pid $B after {0:N1} s" -f ((Get-Date) - $t0).TotalSeconds
+      Start-Sleep -Seconds 6; Shot $B 'client_restarted'
+      $markB = 0
+      Start-Sleep -Seconds 3   # the engine's log of the restarted copy: which copy of coop_ping it loaded
+      $el = Get-ChildItem "$SG\tfengine_$B.log" -ErrorAction SilentlyContinue; if ($el) { "  engine: " + ((Get-Content $el.FullName | Select-String 'coop_ping') -join ' / ') } else { "  engine: no tfengine_$B.log" }
+      $rj = tgWaitLog "tfcoop_$B.log" 'main menu: back after the restart' 60 0
+      if (-not $rj) { "  restarted client did NOT rejoin in 60 s - the run ends here"; Shot $B 'client_norejoin'; "=== tfcoop client ($B):"; CoopLog $B; return }
+      "  restarted client rejoins by itself"
     }
     WaitLog $B $markB 'session: ready - Connected' 30 'client connected'
     WaitLog $A $markA 'session: ready - .* joined' 5 'host saw the join'
@@ -1395,6 +1436,10 @@ try {
       $same = if ((Test-Path $orig) -and $_.Name -notlike '*.part') { (Get-FileHash $_.FullName).Hash -eq (Get-FileHash $orig).Hash } else { 'n/a' }
       "cache file made by the run: $($_.Name) $($_.Length) bytes (identical to mods\: $same)"; Remove-Item $_.FullName -Force
     }
+  }
+  if ($plugTest) {   # v58: the client's plugin download cache, and what coop_ping logged on each copy
+    Get-ChildItem $PGD -File -ErrorAction SilentlyContinue | Where-Object { $pgdHad -notcontains $_.Name } | ForEach-Object { "plugin cache file made by the run: $($_.Name) $($_.Length) bytes"; Remove-Item $_.FullName -Force }
+    Get-ChildItem "$SG\coop_ping_*.log" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -Last 3 | ForEach-Object { "=== $($_.Name):"; Get-Content $_.FullName | Select-Object -Last 12 }
   }
   if ($fmGetAs) {   # the downloaded copy (and an unfinished one)
     foreach ($f in @("$G\fms\$fmGetAs", "$G\fms\$fmGetAs.part")) { if (Test-Path $f) { "download left: $f $((Get-Item $f).Length) bytes"; Remove-Item $f -Force } }

@@ -15,12 +15,14 @@ import sys
 import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SRC = os.path.dirname(HERE)
+# mods-src (build.py): this folder's parent, or TFCOOP_MODS_SRC for a checkout elsewhere (a git worktree); the package is
+# then this checkout's own tfcoop folder
+SRC = os.environ.get('TFCOOP_MODS_SRC') or os.path.dirname(HERE)
 sys.path.insert(0, SRC)
 import build  # noqa: E402  (mods-src/build.py: payload() and content() expand //@include lines)
 
-PKG = '_coop/tfcoop'
 ROOT = os.path.join(HERE, 'tfcoop')
+PKG = ROOT if os.environ.get('TFCOOP_MODS_SRC') else '_coop/tfcoop'
 DATE = (2026, 12, 9, 0, 0, 0)
 
 

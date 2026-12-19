@@ -1,6 +1,6 @@
 {
 	"title": "Taffer's Co-op",
 	"author": "Taffer",
-	"version": "0.22.0",
-	"description": "Play the campaign with up to three other players, mission after mission. One player hosts from main menu > Co-op and loads a save or starts a new game. The others join by Steam invite, the host's code or their address. Every player needs the same game version and mods; a player missing some of the host's mods can download them from the host. Needs the download's dxgi.dll (Taffer's Engine) in the game folder and its tfengine\\plugins\\tfcoop.dll; without them this package does nothing. Experimental."
+	"version": "0.23.0",
+	"description": "Play the campaign with up to three other players, mission after mission. One player hosts from main menu > Co-op and loads a save or starts a new game. The others join by Steam invite, the host's code or their address. Every player needs the same game version and mods; a player missing some of the host's mods can download them from the host, and plugins from a Steam friend's game when they allow it. Needs the download's dxgi.dll (Taffer's Engine) in the game folder and its tfengine\\plugins\\tfcoop.dll; without them this package does nothing. Experimental."
 }

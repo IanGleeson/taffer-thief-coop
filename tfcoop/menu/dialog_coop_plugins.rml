@@ -1,0 +1,16 @@
+<rml>
+    <!-- Taffer's Co-op 0.23.0: the plugins a Steam friend's game would send, each named with its size and SHA-256, before
+         anything is downloaded (coop.fm_get_click; tfc_plugget.c). A plugin runs with the player's full rights. -->
+    <head>
+        <link type="text/template" href="tpl_dialog.rml" />
+        <link type="text/rcss" href="rcss/coop.rcss" />
+    </head>
+    <body template="dialog" class="message orange" onload="coop.fill_plugins(document)">
+        <dialog_title>Plugins</dialog_title>
+        <dialog_message><span id="coop_plug_text"></span></dialog_message>
+        <dialog_links>
+            <dialog_link onclick="kex.close_dialog()" autofocus>Not now</dialog_link>
+            <dialog_link onclick="kex.close_dialog(); coop.plug_download()">Download</dialog_link>
+        </dialog_links>
+    </body>
+</rml>

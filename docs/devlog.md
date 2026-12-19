@@ -4,6 +4,71 @@ The working notes behind the mod: what each version does, how it was tested and 
 
 ## Status by step
 
+### Taffer's Co-op 0.23.0: plugins in co-op (v58, protocol 12; built on Taffer's Engine 1.10.0, plugin interface 5; 19 December 2026)
+
+The plan in [analysis/plugin-sharing.md](../analysis/plugin-sharing.md), all of it. Engine side: the plugin list, on/off
+switches, downloaded copies, the next start's choices, Provide / Find (engine devlog, v76). Co-op side, `tfc_plugget.c`:
+
+- **Join check.** The hello's `plugins` lists what this copy runs that every player needs: loaded, in, `TFE_COOP_MATCH`,
+  not tfcoop itself (`name:sha256:version`). `CompareHello` refuses a join when the lists differ and names the first
+  difference (only here / only on the other PC / another version / another build). `plugsend` gives the sizes.
+- **Offer** (`PlugOfferSet`, after the campaign's and the mods' offers, when the plugins are all that differs). For the
+  host's set at the next start: a copy here with the host's SHA-256 (installed, or downloaded earlier) is switched on, a
+  plugin the host doesn't run is left out, a missing one is downloaded. A download needs `acceptPlugins` on (Settings,
+  Connection; each player's own, default off), a Steam friend's game (`TunHostFriend`: the host's Steam id is a friend
+  per Steam; via `steam` or the test link; not a join from the public list, which the page now says with
+  `tfcoop_joinopen`), and the player's yes to `dialog_coop_plugins.rml` (name, version, size, SHA-256 of each file;
+  `PG_KNOWN`, the hashes of Taffer's own releases, skips it: empty for now, as tftweaks.dll is `TFE_COOP_LOCAL`).
+- **Download** over the fan mission's transfer, `fmKind` 2: `want=plugins:<name>:<sha256>,...`; the host serves only a
+  plugin it runs with that hash. Files land in `Saved Games\tfcoop_mods\plugins\` and go to the engine
+  (`PluginAdd` checks the hash and keeps the copy switched off in `tfengine\plugins_downloaded`).
+- **Restart** (`PgApply`: `PluginNextStart` per change, for one start; `dialog_coop_restart.rml`): `tfcoop_restart
+  <target>` keeps the game to join in `tfengine\tfcoop\rejoin.txt` and starts a hidden PowerShell that waits for this
+  process to end, then starts the game again: the exe with the same options when `steam_appid.txt` is in the game folder
+  (test copies), else `steam://rungameid/4200960`. The page then runs `quit`. At the next start the session thread turns
+  rejoin.txt (10 minutes) into `rejoin.lua`; the main menu's poll opens the Co-op page and joins as for a Steam invite,
+  and doesn't put the player's own mods back first. "Not now" (`tfcoop_plugcancel`) takes the next-start choices back.
+  The player's own plugin settings are never changed, so a leave needs nothing put back.
+- **Messages for other plugins** (`tfcoop_api.h`, `api->Provide("tfcoop")`): Session, Players (the roster), Send (any
+  thread, queued; the session loop sends), Listen (delivered in LoopExtra, so during missions). `M_PLUG` = to, from,
+  channel, data; the host forwards a client's message to the players it is for and sets the true sender.
+  `examples/coop_ping` sends pings and answers them (the test plugin).
+- Settings page: Connection tab ("Connection", was "When you host") gains Accept plugins; the rows' help says which are
+  the host's and which a joiner's.
+- Harness: `coop_run.ps1 plugtest` (coop_ping.dll on the host; the client starts with `TFE_TEST_SKIP=coop_ping`,
+  `TFCOOP_PLUGGET_MISS`, acceptPlugins on; follows the restarted client's new process), `plugnodl`, `noaccept`;
+  `TFCOOP_SRC` / `TFCOOP_DLLS` to run another checkout's build. Needs the `link` and `fmauto` options (an address join is
+  `direct`, which never gets plugins).
+- Taffer's Tweaks' tftweaks.dll declares `TFE_COOP_LOCAL` (mods-src branch tweaks-coop-local; until that build is out an
+  older tftweaks.dll counts as one every player needs).
+- Subagent review (read-only), fixed: an M_PLUG over 60000 bytes could overrun the host's send buffer when forwarded
+  (now dropped); a host's version text with `|` or `;`, or more plugins than the 2048-byte ask list holds, could leave a
+  downloaded file out of the consent list (the version is cleaned on receipt, an offer whose unknown files don't all fit
+  is refused, and the page allows Download only when it read every row); a stale `rejoin.lua` from a start that never
+  reached the menu (deleted at start-up); the next start's file was written before the player said Restart (now
+  `tfcoop_plugapply` writes it from the Restart button, which quits only when it was kept; closing the question leaves
+  the next start alone); copies that wouldn't run at the next start counted (Remove-marked or changed ones download again,
+  a copy that loads but stays out is named); a host listing `tfcoop` (never taken); rejoins after a mods switch or a
+  campaign load lost the public-list flag; an M_FMINFO twice leaked a handle; no free-space check; the hello could pass
+  the 32 KB pre-handshake limit (now 48 KB); `tfcoop.c`'s line endings (a sed had turned them to LF).
+- Checked offline: both DLLs and coop_ping build without warnings; the comparison (`PgParse` / `PgSame`) 11 of 11 cases;
+  the engine's side 20 of 20 (engine devlog); the restart helper's `-EncodedCommand` with quotes in the options.
+- **In the game (19 December 2026, test copy, one PC, `coop_run.ps1 ... menu link fmauto plugtest`):**
+  - pl1..pl1d found three faults on the way back after the restart: the main menu's poll ran before co-op's commands
+    existed (the Co-op page pushed then never showed; now it waits for `tfcoop_fmcur` to answer); a `rejoin.lua` written
+    at start-up was taken by the *host's* menu, as both copies share one game folder (now each copy asks its own DLL,
+    `tfcoop_rejoinget <nonce>`); a pending join that reached a freshly opened page before its state file was written was
+    dropped (now `coop.refresh` takes it as soon as the state is there; Steam invites had the same race).
+  - pl1e passed end to end: refused over coop_ping, offer, 155 KB download, restart in 2.6 s (the engine log: "coop_ping
+    loaded ... (downloaded) - for this start only"), rejoined by itself, joined, both loaded File 6, in the mission each copy
+    logged the other's pings and the pongs sent to it alone (host = player 1, client = player 2). Test save unchanged.
+  - pl2 (`plugnodl`): the client's own installed copy switched on for the start, no download, rejoined, 24 messages.
+  - pl3 (`noaccept`): no offer; the box says to turn on Accept plugins or install coop_ping (155 KB).
+  - pl5d (`plugshot`): the mismatch box with "Get Host's Plugins (155 KB)" and what the fix does, then the list: the
+    host's name, coop_ping 1.0.0, 155 KB, the SHA-256's start, the warning; Not now has the focus.
+  - Not tried: a real second PC and Steam friend, the Steam relaunch (`steam://rungameid`, normal installs), Not now /
+    Esc on the restart question, a damaged or Remove-marked copy in a real join.
+
 ### Taffer's Co-op 0.22.0: built on Taffer's Engine 1.9.0 (19 December 2026)
 
 The engine submodule moved from 0adc409 to a596c2a (Taffer's Engine 1.9.0, with its review fixes and button pages, v74: menu tabs, menu entries, template

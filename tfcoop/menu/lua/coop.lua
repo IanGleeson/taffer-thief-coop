@@ -294,6 +294,7 @@ function coop.join_to(addr, open)
     if string.sub(addr, 1, 6) ~= "steam:" then
         set_field("coop_addr", addr)
     end
+    kex.execute("tfcoop_joinopen " .. (open == true and "1" or "0"))   -- 0.23.0: no plugins from a game in the public list
     kex.execute("tfcoop_join " .. addr)
     coop.refresh()
 end
@@ -509,6 +510,7 @@ local CHOICES = {
     listing = { { "unlisted", "Private" }, { "listed", "Public" } },   -- v29
     lateJoin = { { "ask", "Ask me" }, { "yes", "Always" }, { "no", "Between missions" } },   -- v42
     shareMods = { { "on", "Any mod" }, { "off", "Taffer's only" } },
+    acceptPlugins = { { "off", "Off" }, { "on", "From Steam friends" } },   -- 0.23.0: plugins from a host (tfc_plugget.c)
     maxPlayers = { { "2", "2" }, { "3", "3" }, { "4", "4" } },   -- phase 2b
     partnerMarker = { { "both", "Name and arrow" }, { "tag", "Name" }, { "arrow", "Arrow" }, { "none", "Off" } },
     partnerDistance = { { "on", "On" }, { "off", "Off" } },
@@ -522,7 +524,7 @@ local CHOICES = {
 -- v43: Settings rows: the name shown, and what the help line says while the row has the focus
 local SETTING_NAME = {
     onDeath = "On death", respawnDelay = "Respawn delay", respawnAt = "Respawn at", gold = "Shop gold", shop = "Shop stock",
-    lateJoin = "Join in progress", maxPlayers = "Max players", listing = "Who can join", upnp = "UPnP port forwarding", shareMods = "Share mods",
+    lateJoin = "Join in progress", maxPlayers = "Max players", listing = "Who can join", upnp = "UPnP port forwarding", shareMods = "Share mods", acceptPlugins = "Accept plugins",
     skin = "Outfit", colour = "Colour", watchView = "Spectate view", partnerMarker = "Player markers", partnerDistance = "Distance",
 }
 local SETTING_HELP = {
@@ -534,8 +536,9 @@ local SETTING_HELP = {
     lateJoin = 'Whether players can join a mission that is already running. <coop_hk>Ask me:</coop_hk> you answer in the game menu.',
     maxPlayers = "How many players the lobby takes, you included. Players already in stay.",
     listing = '<coop_hk>Private:</coop_hk> players join with your lobby code or a Steam invite. <coop_hk>Public:</coop_hk> it is also listed under Public for players with the same game version and mods. Steam friends see it either way.',
-    upnp = "Asks your router to forward the co-op port while you host. Only needed when players join by address (Direct Connect).",
-    shareMods = '<coop_hk>Any mod:</coop_hk> a player who is missing one of your mods, or has another version, can download it from you. <coop_hk>Taffer\'s only:</coop_hk> only Taffer\'s packs are sent. Mods that come with the game never are.',
+    upnp = "When you host. Asks your router to forward the co-op port. Only needed when players join by address (Direct Connect).",
+    shareMods = 'When you host. <coop_hk>Any mod:</coop_hk> a player who is missing one of your mods, or has another version, can download it from you. <coop_hk>Taffer\'s only:</coop_hk> only Taffer\'s packs are sent. Mods that come with the game never are.',
+    acceptPlugins = 'When you join. Plugins are DLLs that run with full access to your PC. <coop_hk>From Steam friends:</coop_hk> in a game hosted by a Steam friend, you can download the plugins you are missing, after a list of them asks you. The game then restarts with them. <coop_hk>Off:</coop_hk> you install plugins yourself.',
     skin = "How the other players see you.",
     colour = "The outfit's colour. Some outfits come in one colour only.",
     watchView = "How you watch another player while you are dead.",
@@ -1196,6 +1199,11 @@ local function fm_offer_label(st)
         return "Load It and Join"
     elseif st.fmoffer == "reset" then
         return "Load the Original Campaign"
+    elseif st.fmoffer == "plugins" then   -- 0.23.0: the host's plugins (tfc_plugget.c): download what's missing, then restart
+        if st.plugget ~= nil and st.plugget ~= "" then
+            return "Get Host's Plugins" .. ((st.fmsize ~= nil and st.fmsize ~= "") and (" (" .. st.fmsize .. ")") or "")
+        end
+        return "Restart with Host's Plugins"
     elseif st.fmoffer == "mods" then   -- the host's mods (tfc_modget.c): download what's missing, or only switch
         if st.fmsize ~= nil and st.fmsize ~= "" then
             return "Get Host's Mods (" .. st.fmsize .. ")"
@@ -1208,6 +1216,17 @@ end
 -- A game from the public list (or an open game on this network) is anyone's: ask first (dialog_coop_fmget.rml)
 function coop.fm_get_click()
     local st = tfcoop.read_state() or {}
+    if st.fmoffer == "plugins" then   -- 0.23.0: every plugin that comes from the host is named and asked about first
+        if st.fmauto and (st.plugask or "") ~= "" then   -- test only (coop_run fmauto): as if Download was pressed
+            kex.execute("tfcoop_log page: test - the plugins asked about: " .. tostring(st.plugask))
+            coop.fm_get()
+        elseif (st.plugask or "") ~= "" then
+            kex.open_dialog("dialog_coop_plugins.rml")
+        else
+            coop.fm_get()
+        end
+        return
+    end
     if tfcoop.join_open and (st.fmoffer == "get" or (st.fmoffer == "mods" and (st.modget or "") ~= "")) then   -- (a Workshop item comes from Steam, not from the host)
         kex.open_dialog("dialog_coop_fmget.rml")
     else
@@ -1233,11 +1252,11 @@ end
 
 function coop.fm_get()
     local st = tfcoop.read_state()
-    if st == nil or (st.fmoffer ~= "get" and st.fmoffer ~= "wsget" and st.fmoffer ~= "wsupd" and st.fmoffer ~= "mods") then
+    if st == nil or (st.fmoffer ~= "get" and st.fmoffer ~= "wsget" and st.fmoffer ~= "wsupd" and st.fmoffer ~= "mods" and st.fmoffer ~= "plugins") then
         return
     end
     tfcoop.notice = nil
-    kex.execute("tfcoop_log page: downloading " .. tostring(st.fmlabel) .. ((st.fmoffer == "get" or st.fmoffer == "mods") and " from the host" or " from the Steam Workshop"))
+    kex.execute("tfcoop_log page: downloading " .. tostring(st.fmlabel) .. ((st.fmoffer == "get" or st.fmoffer == "mods" or st.fmoffer == "plugins") and " from the host" or " from the Steam Workshop"))
     kex.execute("tfcoop_fmget")
 end
 
@@ -1269,10 +1288,81 @@ end
 
 function coop.fm_act(st)
     st = st or tfcoop.read_state() or {}
-    if st.fmoffer == "get" or st.fmoffer == "wsget" or st.fmoffer == "wsupd" or st.fmoffer == "mods" then
+    if st.fmoffer == "get" or st.fmoffer == "wsget" or st.fmoffer == "wsupd" or st.fmoffer == "mods" or st.fmoffer == "plugins" then
         coop.fm_get_click()
     elseif st.fmoffer == "load" or st.fmoffer == "reset" then
         coop.fm_load()
+    end
+end
+
+-- 0.23.0: the plugins a host's game would send (dialog_coop_plugins.rml): each named, with its size and SHA-256, before
+-- anything is downloaded. A plugin is a DLL: it runs with the player's full rights, so this is the player's own yes.
+function coop.fill_plugins(doc)
+    local st = tfcoop.read_state() or {}
+    local el = doc:GetElementById("coop_plug_text")
+    if el == nil then return end
+    local rows, items = {}, 0
+    for item in string.gmatch(st.plugask or "", "[^;]+") do
+        items = items + 1
+        local name, ver, bytes, sha = string.match(item, "^([^|]*)|([^|]*)|([^|]*)|([^|]*)$")
+        if name ~= nil and name ~= "" and sha ~= "" then
+            local kb = math.floor((tonumber(bytes) or 0) / 1024 + 0.5)
+            rows[#rows + 1] = '<coop_hk>' .. esc(name) .. (ver ~= "" and (' ' .. esc(ver)) or '') .. '</coop_hk> (' .. tostring(kb) .. ' KB, SHA-256 ' .. esc(string.sub(sha, 1, 16)) .. '...)'
+        end
+    end
+    -- (review) Download only when every file the fix would fetch is named here
+    coop.plug_ok = #rows > 0 and #rows == items
+    if not coop.plug_ok then
+        el.inner_rml = "The list of the host's plugins couldn't be read, so nothing is downloaded. Install them yourself, or join again."
+        return
+    end
+    el.inner_rml = esc(st.plugfrom or "The host") .. "'s game runs " .. (#rows == 1 and "a plugin" or "plugins") .. " you don't have: " .. table.concat(rows, ", ") .. ". "
+        .. "A plugin is a program that runs with full access to your PC. Only download it if you trust " .. esc(st.plugfrom or "the host")
+        .. " and where they got it. The game then restarts with it and joins again; your own plugin settings count again the start after."
+end
+
+-- 0.23.0: the restart for the host's plugins (dialog_coop_restart.rml). Restart: the game to join is kept, a helper starts
+-- the game again once it has closed, and the game quits (kex "quit": the session is left first). Not now: the next start
+-- runs the player's own plugins, and the join is given up.
+function coop.plug_download()
+    if coop.plug_ok then
+        coop.fm_get()
+    end
+end
+-- (review) the next start's choices are written only now, on Restart; the game quits only when they were kept
+coop.plug_nonce = coop.plug_nonce or 0
+function coop.plug_restart()
+    local target = tfcoop.join_target or ""
+    coop.plug_nonce = coop.plug_nonce + 1
+    local nonce = tostring(coop.plug_nonce) .. "x" .. tostring(math.random(100000, 999999))
+    tfc_plugapply = nil
+    kex.execute("tfcoop_plugapply " .. nonce)
+    pcall(dofile, "tfengine/tfcoop/plugapply.lua")
+    local r = tfc_plugapply
+    if type(r) ~= "table" or r.nonce ~= nonce or not r.ok then
+        local why = (type(r) == "table" and r.nonce == nonce and r.why ~= nil and r.why ~= "") and r.why or "the co-op files didn't answer"
+        kex.execute("tfcoop_log page: no restart - " .. why)
+        tfcoop.notice = "Not restarted: " .. why .. "."
+        coop.refresh()
+        return
+    end
+    kex.execute("tfcoop_log page: restarting for the host's plugins, then joining " .. tostring(target))
+    kex.execute("tfcoop_restart " .. target)
+    kex.execute("quit")
+end
+function coop.plug_not_now()
+    kex.execute("tfcoop_plugcancel")
+    kex.execute("tfcoop_leave")
+    coop.mode = "join"
+    tfcoop.notice = "Not restarted. The downloaded plugins stay switched off (Extras > Taffer's Engine > Plugins)."
+    coop.info_notice = tfcoop.notice
+    coop.refresh()
+end
+function coop.fill_restart(doc)
+    local st = tfcoop.read_state() or {}
+    local el = doc:GetElementById("coop_restart_text")
+    if el ~= nil then
+        el.inner_rml = esc(st.msg or "The host's plugins are ready.") .. " The game closes and starts again by itself; this takes a moment."
     end
 end
 
@@ -1287,6 +1377,9 @@ function coop.fill_mismatch(doc)
             local t, rows = mod_table_html(st)
             html = html .. t
             tall = rows >= 2   -- one row fits the game's own box; more get the taller one
+        end
+        if st.fmoffer == "plugins" and st.modsum ~= nil and st.modsum ~= "" then   -- 0.23.0: what the plugins' fix does
+            html = html .. '<coop_help>' .. esc(st.modsum) .. '</coop_help>'
         end
         el.inner_rml = html
     end
@@ -1339,6 +1432,7 @@ function coop.fm_try()
         kex.execute("tfcoop_log page: the campaign " .. name .. " loaded (try " .. p.tries .. ")")
         if p.target ~= nil and p.target ~= "" then
             coop.mode = "join"
+            kex.execute("tfcoop_joinopen " .. (tfcoop.join_open and "1" or "0"))   -- (review) still the same game: public or not
             kex.execute("tfcoop_join " .. p.target)
         end
         tfcoop.fm_refill = p.target   -- the rebuilt page shows it in the code field (coop.on_load)
@@ -1372,6 +1466,7 @@ function coop.mods_switch()
     end
     if target ~= nil and target ~= "" then
         coop.mode = "join"
+        kex.execute("tfcoop_joinopen " .. (tfcoop.join_open and "1" or "0"))   -- (review) still the same game: public or not
         kex.execute("tfcoop_join " .. target)
     end
     tfcoop.fm_refill = target   -- the rebuilt page shows it in the code field (coop.on_load)
@@ -1815,13 +1910,13 @@ local TAB_KEYS = {
     rules = { "onDeath", "respawnDelay", "respawnAt", "gold", "shop", "lateJoin", "maxPlayers", "listing" },
     thief = { "skin", "colour" },
     mission = { "watchView", "partnerMarker", "partnerDistance" },
-    net = { "shareMods", "upnp" },
+    net = { "shareMods", "upnp", "acceptPlugins" },
 }
 local TAB_HEAD = {
     rules = "For everyone · the host decides",
     thief = "How the other players see you",
     mission = "During a mission",
-    net = "When you host",
+    net = "Connection",
 }
 
 local function settings_view(doc, st)
@@ -1842,7 +1937,7 @@ local function settings_view(doc, st)
         if key == "skin" then value = skin elseif key == "colour" then value = colour end
         if key == "lateJoin" then value = value or "ask" elseif key == "maxPlayers" then value = value or 4
         elseif key == "upnp" then value = value or "off" elseif key == "listing" then value = value or "unlisted"
-        elseif key == "shareMods" then value = value or "on" end
+        elseif key == "shareMods" then value = value or "on" elseif key == "acceptPlugins" then value = value or "off" end
         local fixed = client and coop.stab == "rules"
         if fixed then value = hs[key] end
         -- the respawn rows only with Respawn chosen (as before); a host's line a client doesn't have is left out
@@ -1892,6 +1987,14 @@ function coop.refresh()
         return
     end
     local st = tfcoop.read_state()
+    -- 0.23.0 (run pl1d): a join waiting from the main menu (a Steam invite, or the rejoin after a restart for the host's
+    -- plugins) that came while the page's state wasn't written yet: taken as soon as it is
+    if tfcoop.invite_pending ~= nil and st ~= nil then
+        local target = tfcoop.invite_pending
+        tfcoop.invite_pending = nil
+        coop.take_invite(st, target)
+        st = tfcoop.read_state()
+    end
 
     if st == nil then
         -- no answer from the proxy: dxgi.dll or tfcoop.dll missing, or not switched on
@@ -1961,6 +2064,18 @@ function coop.refresh()
             tfcoop.mod_done_seen = st.moddone
             if st.phase == "fmready" and st.modflow then   -- (not one left over from an earlier join)
                 coop.mods_switch()
+                return
+            end
+        end
+        -- 0.23.0: the host's plugins are set up for the next start: ask for the restart (once per offer)
+        if (st.plugready or 0) > (tfcoop.plug_ready_seen or 0) and st.phase == "restart" then
+            tfcoop.plug_ready_seen = st.plugready   -- (review) only once the question is really asked
+            if st.fmauto then   -- test only (coop_run fmauto): as if Restart Game was pressed
+                kex.execute("tfcoop_log page: test - restart taken by itself")
+                coop.plug_restart()
+                return
+            else
+                kex.open_dialog("dialog_coop_restart.rml")
                 return
             end
         end

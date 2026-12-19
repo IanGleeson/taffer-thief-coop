@@ -55,9 +55,11 @@
 #include <tlhelp32.h>
 #include <stdlib.h>
 #include <stddef.h>   // v30: offsetof
-#define COOP_PROXY_VERSION 56   // co-op's own number (v54: tfcoop.dll; v55: its pages in tfcoop.kpf; v56: built on plugin interface 3 (engine 1.5.0); the engine has its own version)
-#define COOP_VERSION_TEXT "0.22.0"   // v54: Taffer's Co-op's version (tfcoop/modinfo.json; package.py checks they agree)
+#define COOP_PROXY_VERSION 58   // co-op's own number (v58: plugins in co-op, tfc_plugget.c, plugin interface 5 (engine 1.10.0); v54: tfcoop.dll; v55: its pages in tfcoop.kpf; v56: built on plugin interface 3 (engine 1.5.0); the engine has its own version)
+#define COOP_VERSION_TEXT "0.23.0"   // v54: Taffer's Co-op's version (tfcoop/modinfo.json; package.py checks they agree)
 #include "tfe_api.h"    // v54: Taffer's Engine's plugin interface (engine/, built with /I engine)
+#include "tfcoop_api.h" // v58: co-op's interface for other plugins (tfc_plugget.c)
+#include <time.h>
 #include "tfc_sigs.h"   // v26: co-op's game addresses by byte pattern (sigs/make_sigs.py, sigs/sigs.txt; v53: the engine's are in tfe_sigs.h)
 #pragma comment(lib, "advapi32.lib")
 
@@ -600,8 +602,10 @@ static void CombatTick(void);   // v16
 static void VoTick(void);       // v45
 static void ResendTune(void);   // v22
 static void QuestSendHookInstall(void);   // v40
+static void PgDeliver(void);   // v58: other plugins' messages (tfc_plugget.c)
 static void __cdecl LoopExtra(unsigned char *loop, unsigned char *frameInfo)
 {
+    PgDeliver();
     GameReqRun();   // v40: what the session thread asked for
     if (!g_cmdsRegistered) RegisterCommands();   // game thread, after start-up registration
     QuestSendHookInstall();   // v40: once the quest service is up
@@ -1481,6 +1485,13 @@ static void KexLoadSlot(void) { char a[8]; KexArgs(a, sizeof a); CmdLoadSlot(a);
 // v37: tfcoop_reload <slot>|restart (menu, host in a co-op mission): Load Game / Restart for both players
 static void KexReload(void) { char a[16]; KexArgs(a, sizeof a); CmdReload(a); }
 static void KexJoinAnswer(void) { char a[8]; KexArgs(a, sizeof a); CmdJoinAnswer(a); }   // v42
+// v58 plugins (tfc_plugget.c): tfcoop_restart <the game to join>, tfcoop_plugcancel, tfcoop_joinopen 0|1, tfcoop_rejoined
+static void KexRestart(void) { char a[256]; KexArgs(a, sizeof a); CmdRestart(a); }
+static void KexPlugCancel(void) { CmdPlugCancel(); }
+static void KexPlugApply(void) { char a[32]; KexArgs(a, sizeof a); CmdPlugApply(a); }
+static void KexJoinOpen(void) { char a[8]; KexArgs(a, sizeof a); CmdJoinOpen(a); }
+static void KexRejoined(void) { CmdRejoined(); }
+static void KexRejoinGet(void) { char a[32]; KexArgs(a, sizeof a); CmdRejoinGet(a); }
 // tfcoop_kitarm (menu, client's Play on its own shop screen): this mission start is a shop run
 static void SesWhere(int w);
 // tfcoop_where 3|4|0 (menu): in our own briefing/shop, watching the campaign ending, or neither (the partner's page says so)
@@ -1561,6 +1572,8 @@ static KexCmd g_kexCmds[] = {   // v40: sized by its entries
     { "tfcoop_quit", NULL, KexQuit, NULL },   // v19
     { "tfcoop_reload", NULL, KexReload, NULL },   // v37
     { "tfcoop_joinanswer", NULL, KexJoinAnswer, NULL },   // v42
+    { "tfcoop_restart", NULL, KexRestart, NULL }, { "tfcoop_plugcancel", NULL, KexPlugCancel, NULL }, { "tfcoop_plugapply", NULL, KexPlugApply, NULL },   // v58
+    { "tfcoop_joinopen", NULL, KexJoinOpen, NULL }, { "tfcoop_rejoined", NULL, KexRejoined, NULL }, { "tfcoop_rejoinget", NULL, KexRejoinGet, NULL },
 };
 #define KEX_CMDS ((int)(sizeof g_kexCmds / sizeof g_kexCmds[0]))
 static int RegisterKexCommands(void)   // game thread only, once. v54: 2 = kept by the engine until the menus load
@@ -4107,5 +4120,6 @@ __declspec(dllexport) int TfePluginLoad(const TfeApi *api, TfePlugin *self)
         return 0;
     }
     CoopStart(viaArg, viaMod);
+    api->Provide(self, "tfcoop", (void *)&g_coApi);   // v58: other plugins' way in (tfcoop_api.h)
     return 1;
 }
