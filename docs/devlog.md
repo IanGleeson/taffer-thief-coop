@@ -4,6 +4,12 @@ The working notes behind the mod: what each version does, how it was tested and 
 
 ## Status by step
 
+### Taffer's Co-op 0.21.0: built on Taffer's Engine 1.8.0 (19 December 2026)
+
+The engine submodule moved from f595473 to 0adc409 (Taffer's Engine 1.8.0): map pages in any order (v70), page extensions
+on template pages (v71), TfEngine for mods' scripts (v72), keys for mods' actions in Options > Controls (v73). Plugin
+interface still 3; co-op's own code unchanged (v56). READMEs name the new engine features; version 0.21.0.
+
 ### Taffer's Co-op 0.20.0: built on Taffer's Engine 1.7.0 with v68 / v69 (18 December 2026)
 
 engine/ moves from 00df372 (1.6.0) to f595473: 1.7.0 (the shop opened to mods; the engine's own shop sort, boxes and
