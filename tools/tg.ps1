@@ -395,7 +395,7 @@ function tgCmd {
       $opened = $false
       for ($try = 0; $try -lt 2 -and -not $opened; $try++) {
         if ($try -gt 0) { if (-not (tgAtMenu)) { $opened = $true; break }; [void](tgMenuSettled) }   # the list opened late: press nothing more
-        for ($i = 0; $i -lt 3; $i++) { tgPress 0x148 }      # up to Continue
+        for ($i = 0; $i -lt 10; $i++) { tgPress 0x148 20 40 }   # up to Continue, from any row (the menu stops at the top; mods add rows)
         for ($i = 0; $i -lt 2; $i++) { tgPress 0x150 }      # New Game, Load Game
         tgPress 0x1C
         $opened = tgWaitFor { -not (tgAtMenu) } 4
@@ -422,7 +422,7 @@ function tgCmd {
       # a2 = path: saves a screenshot of the stats dialog (mission title) for checking. args[3] = stop: stay on objectives.
       tgFocus
       if (-not (tgMenuSettled)) { tgFail 1 "mission: not at the main menu" }
-      for ($i = 0; $i -lt 3; $i++) { tgPress 0x148 }; tgPress 0x150; tgPress 0x1C      # New Game
+      for ($i = 0; $i -lt 10; $i++) { tgPress 0x148 20 40 }; tgPress 0x150; tgPress 0x1C      # New Game (up to Continue from any row first)
       Start-Sleep -Milliseconds 1200
       tgPress 0x1F; Start-Sleep -Milliseconds 700                                       # S = stats dialog
       # The list starts at Training when the game launches, then remembers the last pick and wraps

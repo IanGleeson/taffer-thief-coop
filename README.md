@@ -4,7 +4,7 @@
 
 Two to four players play the campaign of Thief: The Dark Project Remastered together, each on their own PC, from one mission to the next. One player hosts and loads a save or starts a new game; the others join through a Steam invite, the lobby code, the list of public games or the host's address.
 
-Experimental. The current version is 0.21.0. Everything has been tested with two, three and four copies of the game on one PC; playing over the internet hasn't been tested yet.
+Experimental. The current version is 0.22.0. Everything has been tested with two, three and four copies of the game on one PC; playing over the internet hasn't been tested yet.
 
 **[Download the latest release](https://github.com/IanGleeson/taffer-thief-coop/releases)**
 
@@ -56,7 +56,7 @@ The download puts a file called `dxgi.dll` in the game folder, which Windows loa
   - Removing a script overlay item, such as a mod's HUD icon, no longer blanks or swaps the picture of another. Mods' scripts can have 256 overlay items instead of 64 and load 1024 pictures for them instead of 128, all of them get their pictures even when many are made at once, and an item keeps its picture when a mod skips drawing it for a while or the pause menu opens. Items made from pictures with soft edges or shadows keep them (the game kept little more than the fully opaque pixels), and a mod can take one of its overlay handlers away at any time (the game could crash).
   - Uncompressed 32-bit `.dds` textures (used by some texture packs and Thief II material) load with their own colours; the game swapped red and blue in them and could crash.
   - Shop rows scrolled into view with the mouse wheel get their item pictures.
-  - Mods can add their own actions to Options > Controls > Keyboard Bindings (saved with the game's keys), put map pages anywhere among a mission's pages, and their scripts can ask the engine for its version and settings.
+  - Mods can add their own actions to Options > Controls > Keyboard Bindings (saved with the game's keys), put map pages anywhere among a mission's pages, and their scripts can ask the engine for its version and settings. They can add tabs to the pause menu and Options, add buttons to the main menu, Extras and the pause menu, and bring their own text in every language.
   - With the small mod Taffer's Engine (`tfengine.kpf`) enabled: a settings page under Extras > Taffer's Engine, where other mods' settings appear, and other mods can add to the menus and the shop (Taffer's Tweaks sorts the shop and fits more rows on screen, Taffer's Economy shows its saved gold and the fence's cuts beside Cash). Without it, the settings are in `tfengine.txt`.
 - With a game version it doesn't recognise, co-op stays off, and so does each of those fixes whose code has moved; the settings page's Engine tab shows which ones are on.
 - All of the source is open, and you can build both yourself; see [Building](#building). Taffer's Engine is in its own repository (the `engine/` folder here); co-op's own code is `tfcoop.c` and the `tfc_*.c` files.

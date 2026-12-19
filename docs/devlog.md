@@ -4,6 +4,16 @@ The working notes behind the mod: what each version does, how it was tested and 
 
 ## Status by step
 
+### Taffer's Co-op 0.22.0: built on Taffer's Engine 1.9.0 (19 December 2026)
+
+The engine submodule moved from 0adc409 to 35c1f7e (Taffer's Engine 1.9.0, v74: menu tabs, menu entries, template
+extensions, the interface library, mods' translated text; plugin interface 4). The main menu's Co-op button is now a
+menu entry (tfcoop/tfengine/menu_entries.json: after Load Game) instead of being written into the page by
+modscript.lua (the invite poll stays there). Seen in the game with the engine's test runs: Co-op after Load Game.
+tools/tg.ps1: load and mission go up 10 rows to Continue first (3 was enough before mods could add rows: with Co-op
+above Options, a load started from Options' row landed on Co-op; the File 6 check refused it). Co-op's own code
+unchanged; version 0.22.0.
+
 ### Taffer's Co-op 0.21.0: built on Taffer's Engine 1.8.0 (19 December 2026)
 
 The engine submodule moved from f595473 to 0adc409 (Taffer's Engine 1.8.0): map pages in any order (v70), page extensions

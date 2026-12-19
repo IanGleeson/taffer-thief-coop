@@ -1,4 +1,4 @@
-TAFFER'S CO-OP  0.21.0  (experimental)
+TAFFER'S CO-OP  0.22.0  (experimental)
 =====================================
 
 WHAT IT DOES
@@ -287,10 +287,11 @@ INSTALLING
   handlers away at any time (the game could crash), uncompressed 32-bit
   .dds textures get their own colours, and shop rows scrolled in with the
   mouse wheel get their pictures. Mods can also add their own actions to
-  Options > Controls, put map pages anywhere among a mission's pages, and
-  ask the engine for its version and settings from their scripts. With a
-  game version it doesn't recognise, co-op stays off, and so does each fix
-  whose code has moved.
+  Options > Controls, put map pages anywhere among a mission's pages, ask
+  the engine for its version and settings from their scripts, add tabs to
+  the pause menu and Options and buttons to the menus, and bring their own
+  text in every language. With a game version it doesn't recognise, co-op
+  stays off, and so does each fix whose code has moved.
 
   Logs: %USERPROFILE%\Saved Games\Nightdive Studios\Thief Remastered\
   tfcoop_<number>.log for co-op and tfengine_<number>.log for Taffer's

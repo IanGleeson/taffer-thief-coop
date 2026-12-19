@@ -1,0 +1,5 @@
+{
+  "entries": [
+    { "menu": "main", "key": "coop", "label": "Co-op", "page": "coop.rml", "after": "loadGame" }
+  ]
+}

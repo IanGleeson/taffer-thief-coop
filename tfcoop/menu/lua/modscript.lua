@@ -886,7 +886,6 @@ if not tfcoop.wrapped and thief ~= nil then
     end
 end
 
--- Main menu: add "Co-op" below Load Game.
 -- v15: the mission's stats page in a co-op session. Each copy of the game only counts what its own player
 -- did, and on the host the stand-in purses for the partner's loot were counted as the host's. The proxy
 -- (tfcoop_stats) reads this player's numbers on the post-mission pages, takes the stand-ins off, swaps them
@@ -1234,32 +1233,7 @@ if main ~= nil and main.on_load ~= nil and main.tfcoop_wrapped == nil then
     main.on_load = function(doc)
         orig_on_load(doc)
 
-        local items = doc:QuerySelector("main_items")
-        if items == nil then
-            return
-        end
-
-        -- Insert before the Options link (the one after Load Game).
-        local before = nil
-        local links = doc:QuerySelectorAll("main_link")
-        for i = 1, #links do
-            local click = links[i].attributes.onclick
-            if click ~= nil and string.find(click, "push_options_menu", 1, true) then
-                before = links[i]
-                break
-            end
-        end
-
-        -- CreateElement returns an owning pointer; the element itself is what InsertBefore returns.
-        local ptr = doc:CreateElement("main_link")
-        local link
-        if before ~= nil then
-            link = items:InsertBefore(ptr, before)
-        else
-            link = items:AppendChild(ptr)
-        end
-        link.inner_rml = "<span>Co-op</span>"
-        link:SetAttribute("onclick", "kex.push_menu('coop.rml')")
+        -- The Co-op button: Taffer's Engine 1.9.0 puts it in after Load Game (tfcoop's tfengine/menu_entries.json).
 
         -- v18: look for Steam invites while the main menu is up
         local poll = doc:AppendChild(doc:CreateElement("tfc_poll"))
