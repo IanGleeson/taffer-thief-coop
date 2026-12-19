@@ -23,6 +23,7 @@ static int ModServeNext(void);
 static void ModInfo(const char *p, unsigned len);
 static void ModFileEnd(unsigned crc);
 static void ModReady(const char *msg);
+static void ModAfterFiles(void);
 
 // test only (coop_run fmauto): the page acts on an offer by itself, once (no clicking on one PC)
 static int g_fmAuto = -1;
@@ -384,12 +385,12 @@ static void __cdecl CmdFmGet(void)
     SesLock();
     int ws = !strcmp(S.fmOffer, "wsget") || !strcmp(S.fmOffer, "wsupd");
     int mods = !strcmp(S.fmOffer, "mods");   // the host's mods (tfc_modget.c)
-    int cached = mods && !S.modGet[0];       // every file is here already: nothing to download
+    int cached = mods && !S.modGet[0];       // every file is here already: nothing to download from the host
     int ok = ws || ((!strcmp(S.fmOffer, "get") || mods) && S.joinAddr[0]);
     SesUnlock();
     if (ws) { InterlockedExchange(&g_wsReq, 1); SesWake(); return; }   // from Steam, not the host
     if (!ok) { Log("fmget: tfcoop_fmget without an offer - ignored"); return; }
-    if (cached) { ModReady("Switching to the host's mods, then joining again..."); return; }
+    if (cached) { InterlockedExchange(&g_wsReq, 2); SesWake(); return; }   // v57: the session thread: Workshop mods, else the switch
     InterlockedExchange(&g_fmWant, mods ? 2 : 1);   // before the join is asked for: its hello says what it wants
     SesLock(); S.reqJoin = 1; SesUnlock();
     SesWake();
@@ -413,6 +414,8 @@ static void __cdecl CmdMenuReload(void)
 static uint64_t g_wsGetId;        // session thread: the item on its way (0 none)
 static ULONGLONG g_wsGetMoved, g_wsGetAsked;
 static uint64_t g_wsGetSeen;
+static int g_wsGetMods;           // v57: the item is one of the host's Workshop mods (S.modWs, from position g_wsModAt)
+static size_t g_wsModAt;
 
 static void WsGetBegin(void)   // session thread
 {
@@ -429,9 +432,40 @@ static void WsGetBegin(void)   // session thread
     SesLock(); S.fmWs = 1; S.xferDir = 2; S.xferDone = 0; S.xferTotal = 0; SesSet("downloading", "Downloading %s from the Steam Workshop...", label); SesUnlock();
 }
 
+// v57: the next of the host's Workshop mods (S.modWs from g_wsModAt): subscribed and downloaded as a fan mission is; none
+// left: the switch to the host's mods
+static void WsModNext(void)   // session thread
+{
+    char ws[sizeof S.modWs];
+    SesLock(); strcpy_s(ws, sizeof ws, S.modWs); SesUnlock();
+    const char *p = g_wsModAt < strlen(ws) ? ws + g_wsModAt : NULL;
+    uint64_t id = p ? _strtoui64(p, NULL, 10) : 0;
+    if (!id) {
+        g_wsGetMods = 0;
+        ModReady("Got the host's mods. Switching to them, then joining again...");
+        return;
+    }
+    const char *e = strchr(p, ',');
+    g_wsModAt = e ? (size_t)(e + 1 - ws) : strlen(ws);
+    if (!WsLoad()) { SesLock(); S.xferDir = 0; SesSet("failed", "Steam isn't answering, so the host's Workshop mods can't be got. Join again in a moment."); SesUnlock(); g_wsGetMods = 0; return; }
+    unsigned st = WsState(id);
+    __try {
+        if (!(st & WS_STATE_SUBSCRIBED)) { WS.Subscribe(WS.ugc, id); Log("modget: subscribed to Workshop mod %llu", (unsigned long long)id); }
+        WS.Download(WS.ugc, id, 1);
+    } __except (EXCEPTION_EXECUTE_HANDLER) { Log("modget: Steam's Workshop calls faulted"); }
+    char t[130]; WsInfo(id, t, sizeof t, NULL);
+    g_wsGetMods = 1; g_wsGetId = id; g_wsGetMoved = g_wsGetAsked = GetTickCount64(); g_wsGetSeen = 0;
+    SesLock(); S.fmWs = 1; S.xferDir = 2; S.xferDone = 0; S.xferTotal = 0;
+    if (t[0]) SesSet("downloading", "Getting %s from the Steam Workshop...", t); else SesSet("downloading", "Getting Workshop mod %llu from Steam...", (unsigned long long)id);
+    SesUnlock();
+}
+static void WsModsBegin(void) { g_wsModAt = 0; WsModNext(); }
+
 static void WsPump(void)   // session thread, every pass
 {
-    if (InterlockedExchange(&g_wsReq, 0)) WsGetBegin();
+    LONG req = InterlockedExchange(&g_wsReq, 0);
+    if (req == 1) WsGetBegin();
+    else if (req == 2) ModAfterFiles();   // v57: a mods fix with nothing from the host: the Workshop mods, else the switch
     FmWhyPump();
     {   // a Workshop offer waiting for its title and size (the details query answers after a moment)
         char kind[8], file[128], size[24];
@@ -452,6 +486,12 @@ static void WsPump(void)   // session thread, every pass
     if (done != g_wsGetSeen) { g_wsGetSeen = done; g_wsGetMoved = now; }
     while (total > 0xFFFF0000ull) { total >>= 4; done >>= 4; }   // the page's fields are 32-bit
     SesLock(); S.xferDone = (unsigned)done; S.xferTotal = (unsigned)total; S.dirty = 1; SesUnlock();
+    if ((st & WS_STATE_INSTALLED) && !(st & (WS_STATE_DOWNLOADING | WS_STATE_PENDING | WS_STATE_NEEDSUPDATE)) && g_wsGetMods) {
+        Log("modget: Workshop mod %llu installed (version %u)", (unsigned long long)g_wsGetId, WsInstalled(g_wsGetId, NULL, 0));
+        g_wsGetId = 0;
+        WsModNext();
+        return;
+    }
     if ((st & WS_STATE_INSTALLED) && !(st & (WS_STATE_DOWNLOADING | WS_STATE_PENDING | WS_STATE_NEEDSUPDATE))) {
         char file[128], label[300];
         _snprintf_s(file, sizeof file, _TRUNCATE, "workshop:%llu", (unsigned long long)g_wsGetId);
@@ -475,7 +515,7 @@ static void WsPump(void)   // session thread, every pass
     }
 }
 
-static void WsGetStop(void) { if (g_wsGetId) { Log("fmget: no longer waiting for Workshop item %llu (Steam carries on)", (unsigned long long)g_wsGetId); g_wsGetId = 0; } }
+static void WsGetStop(void) { if (g_wsGetId) { Log("fmget: no longer waiting for Workshop item %llu (Steam carries on)", (unsigned long long)g_wsGetId); g_wsGetId = 0; } g_wsGetMods = 0; }
 
 // Console: tfcoop_fmcur (the page, after loading a campaign): tfengine\tfcoop\fmcur.lua says the game's campaign now
 // (tfc_fmcur, "" = the original one) and, for a test, the campaign the host should load (coop_run campA=)

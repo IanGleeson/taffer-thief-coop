@@ -1,5 +1,5 @@
 {
   "entries": [
-    { "menu": "main", "key": "coop", "label": "Co-op", "page": "coop.rml", "after": "loadGame" }
+    { "menu": "main", "key": "coop", "label": "Co-op", "page": "coop.rml", "after": "loadGame", "place": "first" }
   ]
 }

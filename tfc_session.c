@@ -190,6 +190,7 @@ static struct {
     // whose file changes here (from the download or the cache), modTarget the host's list in order (name,name,...);
     // modFlow: the offer/download on the page is about mods; modDoneSeq: the files are here, the page switches
     char modGet[2048], modSwap[2048], modTarget[2048];
+    char modWs[1024];   // v57 (0.22.0): the host's Steam Workshop mods to get from Steam first ("<id>,<id>")
     char modSum[600];   // what the fix does, a sentence for the mismatch box
     int modFlow, modDoneSeq;
     char shareMods[4];   // host's choice: on = every mod it can send, off = only Taffer's packs (tp_coop.json shareMods)
@@ -843,7 +844,8 @@ static void BuildHelloEx(char *out, size_t n, const char *key, int keepMods)   /
         char kpf[MAX_PATH]; WIN32_FILE_ATTRIBUTE_DATA fa;
         _snprintf_s(kpf, sizeof kpf, _TRUNCATE, "%s\\mods\\%s.kpf", g_gameDir, name);
         unsigned long long bytes = 0;
-        if (GetFileAttributesExA(kpf, GetFileExInfoStandard, &fa)) bytes = ((unsigned long long)fa.nFileSizeHigh << 32) | fa.nFileSizeLow;
+        if (WsId(name)) bytes = WsInstalled(WsId(name), NULL, 0);   // v57: a Steam Workshop mod: the installed version's timestamp
+        else if (GetFileAttributesExA(kpf, GetFileExInfoStandard, &fa)) bytes = ((unsigned long long)fa.nFileSizeHigh << 32) | fa.nFileSizeLow;
         size_t at;
         if (!keepMods) {
             at = strlen(mods);
@@ -3218,7 +3220,7 @@ static void __cdecl CmdJoin(const char *arg)
     for (size_t n = strlen(p); n && p[n - 1] == ' '; n--) p[n - 1] = 0;
     S.reqJoin = 1;
     S.fmOffer[0] = 0; S.fmWs = 0; S.modFlow = 0;   // a join from the page: no download offer until its handshake says so
-    S.modGet[0] = S.modSwap[0] = S.modTarget[0] = S.modSum[0] = 0;   // (v44: nor an old host's list to switch to)
+    S.modGet[0] = S.modSwap[0] = S.modTarget[0] = S.modSum[0] = S.modWs[0] = 0;   // (v44: nor an old host's list to switch to)
     SesUnlock();
     InterlockedExchange(&g_fmWant, 0);
     SesWake();

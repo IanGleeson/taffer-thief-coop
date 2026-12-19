@@ -6,13 +6,26 @@ The working notes behind the mod: what each version does, how it was tested and 
 
 ### Taffer's Co-op 0.22.0: built on Taffer's Engine 1.9.0 (19 December 2026)
 
-The engine submodule moved from 0adc409 to 35c1f7e (Taffer's Engine 1.9.0, v74: menu tabs, menu entries, template
+The engine submodule moved from 0adc409 to a596c2a (Taffer's Engine 1.9.0, with its review fixes and button pages, v74: menu tabs, menu entries, template
 extensions, the interface library, mods' translated text; plugin interface 4). The main menu's Co-op button is now a
 menu entry (tfcoop/tfengine/menu_entries.json: after Load Game) instead of being written into the page by
 modscript.lua (the invite poll stays there). Seen in the game with the engine's test runs: Co-op after Load Game.
 tools/tg.ps1: load and mission go up 10 rows to Continue first (3 was enough before mods could add rows: with Co-op
 above Options, a load started from Options' row landed on Co-op; the File 6 check refused it). Co-op's own code
 unchanged; version 0.22.0.
+
+Later the same day (user): tftweaks joined MG_OURS (its kpf's size differs with the light gem built, so a host with
+Share mods off could never fix a joiner's copy); the Co-op entry asks for page 1 of the main menu (`"place": "first"`,
+the engine's button pages). Steam Workshop mods (v57; user: "if a user joins a fan mission, we want them to be able to
+play it themselves after"): a Workshop mod is `workshop:<id>` in mod_path; the hello now gives its installed version
+(Steam's timestamp, as for a Workshop fan mission) instead of 0. A joiner without it, or with another version, gets it
+in the mods fix from Steam (subscribe + high-priority download, one after another, after any files from the host:
+S.modWs, WsModNext in tfc_fmget.c), never from the host; the switch adds it as `workshop:<id>`. The subscription stays,
+so the mod stays the player's. The offer's sentence says "subscribes you to <title> on the Steam Workshop". Compiles
+clean (/W3) against engine 1.9.0's header. NOT tested: one PC's two copies share one Steam account (both are always
+subscribed), and mod_add of a `workshop:<id>` entry is from the engine's reading of the game's code (0x4A40A0), not seen
+in a run. Fan missions already stay the player's (fms\ file, or the Workshop subscription).
+
 
 ### Taffer's Co-op 0.21.0: built on Taffer's Engine 1.8.0 (19 December 2026)
 

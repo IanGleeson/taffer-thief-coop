@@ -27,7 +27,7 @@
 #define MG_PLAN_MAX 65536
 
 static const char *const MG_GAME[] = { "thiefee", "t1rsfx", "t1fixed", "ttm_hd", "tfcoop", NULL };   // never sent
-static const char *const MG_OURS[] = { "tftools", "tfecon", "tfmusic", "tfmaps", "tfwheel", "tfvis", "tfroutes", "tfupgr", "tfengine", NULL };
+static const char *const MG_OURS[] = { "tftools", "tfecon", "tfmusic", "tfmaps", "tfwheel", "tfvis", "tfroutes", "tfupgr", "tfengine", "tftweaks", NULL };   // (tftweaks since 0.22.0: its size differs with the light gem built)
 
 static int MgIn(const char *const *l, const char *n) { for (; *l; l++) if (!_stricmp(*l, n)) return 1; return 0; }
 
@@ -35,6 +35,7 @@ static int MgIn(const char *const *l, const char *n) { for (; *l; l++) if (!_str
 // a mod_path line (+): plain characters only
 static int ModNameOk(const char *n)
 {
+    if (WsId(n)) { for (const char *c = n + 9; *c; c++) if (!isdigit((unsigned char)*c)) return 0; return 1; }   // v57: "workshop:<id>"
     size_t k = strlen(n);
     if (!k || k > 80 || strstr(n, "..")) return 0;
     for (const char *c = n; *c; c++) if (!(isalnum((unsigned char)*c) || strchr(" _-.()'", *c))) return 0;
@@ -176,10 +177,12 @@ static void ModOfferSet(const char *mine, const char *theirs)
     if (!strcmp(a, b)) return;
     HelloField(theirs, "modsend", send, sizeof send);
     get[0] = swap[0] = target[0] = 0;
-    static char sGet[600], sOn[600], sOff[600];   // what the fix does, by kind (names; downloads with their size)
-    sGet[0] = sOn[0] = sOff[0] = 0;
+    static char ws[sizeof S.modWs];
+    ws[0] = 0;
+    static char sGet[600], sOn[600], sOff[600], sWs[600];   // what the fix does, by kind (names; downloads with their size)
+    sGet[0] = sOn[0] = sOff[0] = sWs[0] = 0;
     unsigned long long total = 0;
-    int nGet = 0, nCache = 0;
+    int nGet = 0, nCache = 0, nWs = 0;
     char bad[220] = "";
     for (char *ctx = NULL, *tok = strtok_s(b, ",", &ctx); tok && !bad[0]; tok = strtok_s(NULL, ",", &ctx)) {
         char *colon = strrchr(tok, ':');
@@ -190,6 +193,19 @@ static void ModOfferSet(const char *mine, const char *theirs)
         if (!ModNameOk(name)) { _snprintf_s(bad, sizeof bad, _TRUNCATE, "the host's mod \"%s\" can't be switched on from here", name); break; }
         if (strlen(target) + strlen(name) + 2 >= sizeof target) { strcpy_s(bad, sizeof bad, "the host's mod list is too long to copy"); break; }
         MgAppend(target, sizeof target, name);
+        if (WsId(name)) {   // v57: a Steam Workshop mod: the same version here, or Steam brings it (the host never sends one)
+            uint64_t id = WsId(name);
+            unsigned here = WsInstalled(id, NULL, 0);
+            if (here && here == bytes) { if (!MgListHas(a, name)) MgSayAdd(sOn, sizeof sOn, name, 0); continue; }
+            if (!WsLoad()) { _snprintf_s(bad, sizeof bad, _TRUNCATE, "the host's mod %s comes from the Steam Workshop, and Steam isn't answering here", name); break; }
+            char idt[24]; _snprintf_s(idt, sizeof idt, _TRUNCATE, "%llu", (unsigned long long)id);
+            if (strlen(ws) + strlen(idt) + 2 >= sizeof ws) { strcpy_s(bad, sizeof bad, "too many Workshop mods to get at once"); break; }
+            MgAppend(ws, sizeof ws, idt); nWs++;
+            char t[130]; WsInfo(id, t, sizeof t, NULL);
+            char item[200]; _snprintf_s(item, sizeof item, _TRUNCATE, "%s%s", t[0] ? t : name, here ? " (an update)" : "");
+            MgSayAdd(sWs, sizeof sWs, item, 0);
+            continue;
+        }
         char p[MAX_PATH]; MgModPath(name, p, sizeof p);
         unsigned long long here = MgSize(p);
         int missTest = MgMissTest(name);   // test only: as if this PC had no file for it
@@ -237,13 +253,18 @@ static void ModOfferSet(const char *mine, const char *theirs)
     }
     char size[24] = "";
     if (nGet) FmSizeText(total, size, sizeof size);
-    char sum[600] = "", part[3][620]; int np = 0;   // "It downloads a (15 MB), switches on b and switches off c."
+    char sum[600] = "", part[4][620]; int np = 0;   // "The fix downloads a (15 MB), gets b from the Steam Workshop, switches on c and switches off d."
     if (sGet[0]) _snprintf_s(part[np++], sizeof part[0], _TRUNCATE, "downloads %s", sGet);
+    if (sWs[0]) _snprintf_s(part[np++], sizeof part[0], _TRUNCATE, "subscribes you to %s on the Steam Workshop", sWs);
     if (sOn[0]) _snprintf_s(part[np++], sizeof part[0], _TRUNCATE, "switches on %s", sOn);
     if (sOff[0]) _snprintf_s(part[np++], sizeof part[0], _TRUNCATE, "switches off %s", sOff);
     if (np) {
-        _snprintf_s(sum, sizeof sum, _TRUNCATE, "The fix %s%s%s%s%s. Your own mods come back when you leave.", part[0],
-                    np == 3 ? ", " : np == 2 ? " and " : "", np >= 2 ? part[1] : "", np == 3 ? " and " : "", np == 3 ? part[2] : "");
+        char list[1300] = "";
+        for (int i = 0; i < np; i++) {
+            if (i) strncat_s(list, sizeof list, i == np - 1 ? " and " : ", ", _TRUNCATE);
+            strncat_s(list, sizeof list, part[i], _TRUNCATE);
+        }
+        _snprintf_s(sum, sizeof sum, _TRUNCATE, "The fix %s. Your own mods come back when you leave%s.", list, nWs ? "; Workshop mods stay subscribed" : "");
     } else strcpy_s(sum, sizeof sum, "The fix puts your mods in the host's order. Your own order comes back when you leave.");
     SesLock();
     strcpy_s(S.modSum, sizeof S.modSum, sum);
@@ -251,9 +272,19 @@ static void ModOfferSet(const char *mine, const char *theirs)
     strcpy_s(S.fmLabel, sizeof S.fmLabel, "the host's mods");
     S.fmFile[0] = 0; strcpy_s(S.fmSize, sizeof S.fmSize, size); S.fmBytes = total;
     strcpy_s(S.modGet, sizeof S.modGet, get); strcpy_s(S.modSwap, sizeof S.modSwap, swap); strcpy_s(S.modTarget, sizeof S.modTarget, target);
+    strcpy_s(S.modWs, sizeof S.modWs, ws);
     S.modFlow = 1; S.fmOfferSeq++; S.dirty = 1;
     SesUnlock();
-    Log("modget: offer - %d to download (%s), %d from the cache; the host's list: %s", nGet, nGet ? size : "nothing", nCache, target);
+    Log("modget: offer - %d to download (%s), %d from the cache, %d from the Steam Workshop (%s); the host's list: %s", nGet, nGet ? size : "nothing", nCache, nWs, nWs ? ws : "none", target);
+}
+
+static void WsModsBegin(void);   // tfc_fmget.c: the host's Workshop mods from Steam, one after another
+// The host's files are here (or none were needed): the Workshop mods from Steam next, or the switch
+static void ModAfterFiles(void)
+{
+    SesLock(); int ws = S.modWs[0] != 0; SesUnlock();
+    if (ws) { WsModsBegin(); return; }
+    ModReady("Downloaded the host's mods. Switching to them, then joining again...");
 }
 
 // The page has what it needs: switch (modscript.lua tfcoop.mods_use), then join again
@@ -419,8 +450,8 @@ static void ModFileEnd(unsigned crc)   // M_FMEND on a mods download, the file w
     char name[128]; unsigned long long b;
     if (MgNth(get, CUR.fmIdx, name, sizeof name, &b)) return;   // the next one comes
     CUR.fmDone = 1;
-    Log("modget: all %d mods downloaded - switching to them, then joining again", CUR.fmIdx);
-    ModReady("Downloaded the host's mods. Switching to them, then joining again...");
+    Log("modget: all %d mods downloaded", CUR.fmIdx);
+    ModAfterFiles();
     CloseConnGently(); TunStop();
 }
 
@@ -621,7 +652,10 @@ static void __cdecl CmdModPlan(const char *arg)
                 // the host's list, last first: mod_add puts each at the top
                 const char *names[80]; int n = 0;
                 for (char *ctx = NULL, *tok = strtok_s(target, ",", &ctx); tok && n < 80; tok = strtok_s(NULL, ",", &ctx)) names[n++] = tok;
-                for (int i = n - 1; i >= 0; i--) { char e[140]; _snprintf_s(e, sizeof e, _TRUNCATE, "kpf:/mods/%s", names[i]); MgCmd("mod_add \"%s\"", e); }
+                for (int i = n - 1; i >= 0; i--) {   // v57: a Steam Workshop mod's entry is "workshop:<id>" as it is
+                    char e[140]; _snprintf_s(e, sizeof e, _TRUNCATE, WsId(names[i]) ? "%s" : "kpf:/mods/%s", names[i]);
+                    MgCmd("mod_add \"%s\"", e);
+                }
                 MgCmd("%s", "mod_apply");
             }
         }

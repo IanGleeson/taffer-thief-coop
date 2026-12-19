@@ -193,6 +193,12 @@ PLAYING
   itself, are never sent: everyone needs the same game update and the
   same co-op release. For a game you found under Public it asks first,
   as mods bring their own scripts.
+  A host's mod from the Steam Workshop comes from Steam, not the host:
+  the fix subscribes you to it, Steam downloads it (or updates yours),
+  and then it switches. You stay subscribed afterwards, so the mod is
+  yours to use on your own in Extras > Mods.
+  Fan missions you get from a host are yours to keep too: the file stays
+  in your fms folder, or the Workshop subscription stays.
 
   Everyone also plays the same campaign: the original one, or the same
   fan mission, chosen with Campaign on the main menu. A player who loads
