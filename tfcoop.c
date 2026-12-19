@@ -56,7 +56,7 @@
 #include <stdlib.h>
 #include <stddef.h>   // v30: offsetof
 #define COOP_PROXY_VERSION 58   // co-op's own number (v58: plugins in co-op, tfc_plugget.c, plugin interface 5 (engine 1.10.0); v54: tfcoop.dll; v55: its pages in tfcoop.kpf; v56: built on plugin interface 3 (engine 1.5.0); the engine has its own version)
-#define COOP_VERSION_TEXT "0.23.0"   // v54: Taffer's Co-op's version (tfcoop/modinfo.json; package.py checks they agree)
+#define COOP_VERSION_TEXT "0.24.0"   // v54: Taffer's Co-op's version (tfcoop/modinfo.json; package.py checks they agree)
 #include "tfe_api.h"    // v54: Taffer's Engine's plugin interface (engine/, built with /I engine)
 #include "tfcoop_api.h" // v58: co-op's interface for other plugins (tfc_plugget.c)
 #include <time.h>

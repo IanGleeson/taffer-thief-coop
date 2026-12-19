@@ -1,4 +1,4 @@
-TAFFER'S CO-OP  0.22.0  (experimental)
+TAFFER'S CO-OP  0.24.0  (experimental)
 =====================================
 
 WHAT IT DOES
@@ -318,8 +318,12 @@ INSTALLING
   Options > Controls, put map pages anywhere among a mission's pages, ask
   the engine for its version and settings from their scripts, add tabs to
   the pause menu and Options and buttons to the menus, and bring their own
-  text in every language. With a game version it doesn't recognise, co-op
-  stays off, and so does each fix whose code has moved.
+  text in every language. Their page additions hear when a page is hidden
+  or closed, a setting or the language changes, a key is pressed or
+  something is bought, and their scripts hear when a mission starts, is
+  loaded or ends, when an objective changes and what was bought in the
+  shop. With a game version it doesn't recognise, co-op stays off, and so
+  does each fix whose code has moved.
 
   Logs: %USERPROFILE%\Saved Games\Nightdive Studios\Thief Remastered\
   tfcoop_<number>.log for co-op and tfengine_<number>.log for Taffer's

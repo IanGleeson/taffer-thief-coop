@@ -4,6 +4,14 @@ The working notes behind the mod: what each version does, how it was tested and 
 
 ## Status by step
 
+### Taffer's Co-op 0.24.0: built on Taffer's Engine 1.11.0 (19 December 2026)
+
+The engine submodule moved from 06adfac to 12c645b (Taffer's Engine 1.11.0, v77): page events hide / close / setting /
+language / input / buy / sell, and TfMission / TfObjective / TfSetting / TfShop for mods' scripts. Plugin interface still
+5; co-op's own code unchanged (v58). READMEs name the new engine features (and say 0.24.0: both still said 0.22.0 after
+0.23.0); version 0.24.0. Open: the client's shop run (a mission started for a moment before the host's save loads) gets
+the engine's "start" and TfShop; the real mission then gets "load".
+
 ### Taffer's Co-op 0.23.0: plugins in co-op (v58, protocol 12; built on Taffer's Engine 1.10.0, plugin interface 5; 19 December 2026)
 
 The plan in [analysis/plugin-sharing.md](../analysis/plugin-sharing.md), all of it. Engine side: the plugin list, on/off
